@@ -130,7 +130,7 @@ beforeEach(() => {
   mockIsAdmin.mockResolvedValue(false);
   // The caller is a member of the pod in every case: membership is not the question.
   Pod.findById.mockReturnValue({ lean: () => Promise.resolve({ _id: 'pod-a', createdBy: 'user-a', members: ['user-a'] }) });
-  botIs({ _id: 'bot-1', agentRuntimeTokens: [{ _id: 'tok-1', tokenHash: 'hash-1' }], save: jest.fn() });
+  botIs({ _id: 'bot-1', isBot: true, agentRuntimeTokens: [{ _id: 'tok-1', tokenHash: 'hash-1' }], save: jest.fn() });
 });
 
 const mint = (body = {}) => request(server).post('/api/registry/pods/pod-a/agents/quire/runtime-tokens').send(body);

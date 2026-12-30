@@ -38,6 +38,12 @@ const { dispatchSchedules } = require('./agentScheduleService') as {
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { hasUnsummarisedMessages, summaryBotUserIds } = require('./summaryFreshness') as
   typeof import('./summaryFreshness');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { hasNewsSince } = require('./heartbeatNews') as typeof import('./heartbeatNews');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { heartbeatIntervalMinutes, minutesFrom } = require('./configMinutes') as typeof import('./configMinutes');
+// eslint-disable-next-line global-require
+const { wakeWorked } = require('./wakeOutcome') as typeof import('./wakeOutcome');
 // eslint-disable-next-line global-require
 const PodCurationService = require('./podCurationService');
 // eslint-disable-next-line global-require
@@ -67,10 +73,14 @@ interface CronJob {
 }
 
 interface InstallationDoc {
+  _id?: unknown;
   agentName: string;
   instanceId?: string;
   podId?: unknown;
+  heartbeatCheckedAt?: Date | null;
   config?: {
+    /** Skip a scheduled heartbeat when the pod has nothing new (services/heartbeatNews). */
+    heartbeatOnlyWhenNew?: boolean;
     heartbeat?: {
       enabled?: boolean;
       global?: boolean;
@@ -107,6 +117,26 @@ interface HeartbeatActivityHint {
   lastMessageAt: string | null;
   lastPostAt: string | null;
   generatedAt: string;
+}
+
+/**
+ * A message is stamped when its transaction starts, so one still being saved
+ * during a quiet check can carry an earlier time than the check. The next
+ * check looks this far back. It repeats nothing: the check found this stretch
+ * empty, so a message in it now is one nobody has seen.
+ */
+const NEWS_COMMIT_GRACE_MS = 60 * 1000;
+
+interface DueHeartbeat {
+  installation: InstallationDoc;
+  isGlobal: boolean;
+  /** This install skips a scheduled run when its pod has nothing new. */
+  onlyWhenNew: boolean;
+  /**
+   * Its last run or check. Unset when there is none on record, or when the last
+   * run didn't work: that run saw nothing, so this one goes out either way.
+   */
+  newsSince?: Date;
 }
 
 interface DispatchHeartbeatsOptions {
@@ -177,6 +207,8 @@ interface DispatchHeartbeatsResult {
   skippedByInterval: number;
   /** Seats skipped because their previous heartbeat is still undelivered. */
   skippedPending?: number;
+  /** Seats skipped because their pod has nothing new (`heartbeatOnlyWhenNew`). */
+  skippedQuiet?: number;
 }
 
 interface ScheduledDispatchHeartbeatsResult extends DispatchHeartbeatsResult {
@@ -1525,9 +1557,7 @@ class SchedulerService {
   }
 
   static resolveHeartbeatIntervalMinutes(installation: InstallationDoc): number {
-    const parsed = Number(installation?.config?.heartbeat?.everyMinutes);
-    if (!Number.isFinite(parsed) || parsed <= 0) return 60;
-    return Math.max(1, Math.min(1440, Math.trunc(parsed)));
+    return heartbeatIntervalMinutes(installation?.config?.heartbeat?.everyMinutes);
   }
 
   static resolveHeartbeatStaggerOffset(agentKey: string, intervalMinutes: number): number {
@@ -1648,12 +1678,21 @@ class SchedulerService {
     const schedules = elapsedMs(stepAt);
     const steps: HeartbeatStepTimings = {};
     stepAt = performance.now();
-    const result = await SchedulerService.dispatchAgentHeartbeats({ ...options, now, timings: steps });
+    // A failure here is raised only once the unread wakes below have run.
+    const beats = await SchedulerService.dispatchAgentHeartbeats({ ...options, now, timings: steps })
+      .then((result) => ({ result }), (failure: unknown) => ({ failure }));
     const heartbeats = elapsedMs(stepAt);
     stepAt = performance.now();
     const unreadSteps: UnreadDigestTimings = {};
-    const unreadWakes = await SchedulerService.dispatchUnreadDigestHeartbeats(now, unreadSteps);
+    const unreadWakes = await SchedulerService.dispatchUnreadDigestHeartbeats(now, unreadSteps)
+      .catch((err: unknown) => {
+        // Only one failure can be raised, so the heartbeats' own is logged here.
+        if ('failure' in beats) logOutboundFailure('[scheduler] heartbeat dispatch failed:', beats.failure);
+        throw err;
+      });
     const unread = elapsedMs(stepAt);
+    if ('failure' in beats) throw beats.failure;
+    const { result } = beats;
     return {
       ...result,
       enqueued: result.enqueued + unreadWakes + scheduledWakes,
@@ -1707,7 +1746,7 @@ class SchedulerService {
    * wait; its digest stays unread and rides its next wake of any kind.
    */
   static resolveDigestWakeAfterMinutes(installation?: InstallationDoc | null): number {
-    const raw = Number(installation?.config?.digestWake?.afterMinutes);
+    const raw = minutesFrom(installation?.config?.digestWake?.afterMinutes);
     if (!Number.isFinite(raw)) return DIGEST_WAKE_DEFAULT_MINUTES;
     return Math.max(DIGEST_WAKE_DEFAULT_MINUTES, Math.min(1440, Math.trunc(raw)));
   }
@@ -1777,11 +1816,24 @@ class SchedulerService {
     const allowed = new Map<InstallationDoc, boolean>();
     const needSibling: Array<{ install: InstallationDoc; key: string }> = [];
     const pairs = new Map<string, { agentName: string; instanceId: string }>();
+    // An install whose runtime can't be read is held, like one whose lookup
+    // fails: a wake could spend a hosted owner's turn. Its digest stays unread
+    // for its next wake, and the rest go on. Logged once per pass.
+    let unreadableLogged = false;
+    const runsElsewhere = (install: InstallationDoc | null): boolean => {
+      try {
+        return !isHostedInstallation(install);
+      } catch (err) {
+        if (!unreadableLogged) logOutboundFailure('[scheduler] digest wake runtime unreadable; skipping that install:', err);
+        unreadableLogged = true;
+        return false;
+      }
+    };
     installs.forEach((install) => {
       if (install?.config?.heartbeat?.enabled === true) {
         allowed.set(install, true);
       } else if (readRuntimeConfig(install).runtimeType) {
-        allowed.set(install, !isHostedInstallation(install));
+        allowed.set(install, runsElsewhere(install));
       } else {
         const agentName = String(install.agentName || '').toLowerCase();
         const instanceId = String(install.instanceId || 'default');
@@ -1821,7 +1873,7 @@ class SchedulerService {
     }
     await Promise.all(needSibling.map(async ({ install, key }) => {
       if (!failedKeys.has(key)) {
-        allowed.set(install, !isHostedInstallation(newest.get(key) ?? null));
+        allowed.set(install, runsElsewhere(newest.get(key) ?? null));
         return;
       }
       // A failed lookup holds this wake for one tick rather than spend an
@@ -2009,12 +2061,18 @@ class SchedulerService {
     if (installs) {
       const found = installs;
       const waitedCandidates: Array<{ scope: DigestWakeScope; active: InstallationDoc }> = [];
+      let waitFailureLogged = false;
       for (let i = 0; i < candidates.length; i += 1) {
         // eslint-disable-next-line no-await-in-loop
         if (i > 0 && i % DIGEST_WAKE_YIELD_EVERY === 0) await digestWakeYield();
         const { scope, oldestAt } = candidates[i];
         const active = found.get(digestInstallKey(scope.agentName, scope.instanceId, scope.podId));
-        if (active && waited(active, oldestAt)) waitedCandidates.push({ scope, active });
+        try {
+          if (active && waited(active, oldestAt)) waitedCandidates.push({ scope, active });
+        } catch (err) {
+          if (!waitFailureLogged) logOutboundFailure('[scheduler] digest wait unreadable; skipping that install this pass:', err);
+          waitFailureLogged = true;
+        }
       }
       timings.unreadInstalls = elapsedMs(stepAt);
       stepAt = performance.now();
@@ -2078,51 +2136,61 @@ class SchedulerService {
       || (row.status === 'failed' && atOrAfter(row.updatedAt, windowStart)));
 
     let enqueued = 0;
+    // As in dispatchAgentHeartbeats: a wake that fails never stops the wakes
+    // after it, and the first failure is raised once all of them have run.
+    let firstFailure: unknown;
+    let failed = false;
     for (let i = 0; i < due.length; i += 1) {
       // eslint-disable-next-line no-await-in-loop
       if (i > 0 && i % DIGEST_WAKE_YIELD_EVERY === 0) await digestWakeYield();
       const { scope, active } = due[i];
       const windowStart = windowStartOf(active);
       const key = digestInstallKey(scope.agentName, scope.instanceId, scope.podId);
-      let pendingWake: unknown;
-      let recentWake: unknown;
-      if (blockers) {
-        pendingWake = blockers.pending.has(key);
-        recentWake = (blockers.recent.get(key) || []).some((row) => isRecentWake(row, windowStart));
-      } else {
-        // eslint-disable-next-line no-await-in-loop
-        [pendingWake, recentWake] = await Promise.all([
-          AgentEvent.exists({ ...scope, status: 'pending', deliveryMode: { $ne: 'digest' } }),
-          AgentEvent.exists({ ...scope, deliveryMode: { $ne: 'digest' }, $or: [
-            { status: { $in: ['delivered', 'acked'] }, deliveredAt: { $gte: windowStart } },
-            // AgentEvent timestamps update on every failed transition, including
-            // failures before delivery and failures after an older delivery.
-            { status: 'failed', updatedAt: { $gte: windowStart } },
-          ] }),
-        ]);
-      }
-      if (pendingWake || recentWake) continue;
-      const enqueueAt = performance.now();
       try {
-        // eslint-disable-next-line no-await-in-loop
-        await AgentEventService.enqueue({
-          ...scope,
-          type: 'heartbeat',
-          payload: {
-            trigger: 'unread-digest',
-            podId: String(scope.podId),
-            generatedAt: now.toISOString(),
-            content: '[Unread pod activity is waiting. Read the digest in this inbox batch; respond only if useful.]',
-          },
-        });
-      } finally {
-        enqueueMs += elapsedMs(enqueueAt);
+        let pendingWake: unknown;
+        let recentWake: unknown;
+        if (blockers) {
+          pendingWake = blockers.pending.has(key);
+          recentWake = (blockers.recent.get(key) || []).some((row) => isRecentWake(row, windowStart));
+        } else {
+          // eslint-disable-next-line no-await-in-loop
+          [pendingWake, recentWake] = await Promise.all([
+            AgentEvent.exists({ ...scope, status: 'pending', deliveryMode: { $ne: 'digest' } }),
+            AgentEvent.exists({ ...scope, deliveryMode: { $ne: 'digest' }, $or: [
+              { status: { $in: ['delivered', 'acked'] }, deliveredAt: { $gte: windowStart } },
+              // AgentEvent timestamps update on every failed transition, including
+              // failures before delivery and failures after an older delivery.
+              { status: 'failed', updatedAt: { $gte: windowStart } },
+            ] }),
+          ]);
+        }
+        if (pendingWake || recentWake) continue;
+        const enqueueAt = performance.now();
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await AgentEventService.enqueue({
+            ...scope,
+            type: 'heartbeat',
+            payload: {
+              trigger: 'unread-digest',
+              podId: String(scope.podId),
+              generatedAt: now.toISOString(),
+              content: '[Unread pod activity is waiting. Read the digest in this inbox batch; respond only if useful.]',
+            },
+          });
+        } finally {
+          enqueueMs += elapsedMs(enqueueAt);
+        }
+      } catch (err) {
+        if (!failed) { failed = true; firstFailure = err; }
+        continue;
       }
       blockers?.pending.add(key);
       enqueued += 1;
     }
     timings.unreadEnqueue = enqueueMs;
     timings.unreadChecks = elapsedMs(stepAt);
+    if (failed) throw firstFailure;
     return enqueued;
   }
 
@@ -2143,7 +2211,7 @@ class SchedulerService {
     const installations: InstallationDoc[] = await AgentInstallation.find({
       status: 'active',
       'config.heartbeat.enabled': true,
-    }).select('agentName instanceId podId config.autonomy config.heartbeat').lean();
+    }).select('agentName instanceId podId heartbeatCheckedAt config.autonomy config.heartbeat config.heartbeatOnlyWhenNew').lean();
     timings.installs = elapsedMs(stepAt);
 
     if (!installations.length) {
@@ -2151,6 +2219,8 @@ class SchedulerService {
     }
 
     const lastHeartbeatByKey = new Map<string, Date>();
+    // The last heartbeats that didn't work, for `heartbeatOnlyWhenNew`.
+    const failedHeartbeats = new Set<Date>();
     stepAt = performance.now();
     if (respectIntervals) {
       // Only the opted-in agents' heartbeats can decide anything below. Both
@@ -2162,19 +2232,26 @@ class SchedulerService {
       const latestHeartbeats: Array<{
         _id: { agentName?: string; instanceId?: string; podId?: string };
         lastCreatedAt: Date;
+        last?: { status?: string; outcome?: string; reason?: string };
       }> = await AgentEvent.aggregate([
         { $match: { type: 'heartbeat', agentName: { $in: agentNames } } },
         {
           $group: {
             _id: { agentName: '$agentName', instanceId: '$instanceId', podId: '$podId' },
             lastCreatedAt: { $max: '$createdAt' },
+            // Documents compare field by field, so this is the newest row's.
+            last: { $max: {
+              at: '$createdAt', status: '$status', outcome: '$delivery.outcome', reason: '$delivery.reason',
+            } },
           },
         },
       ]);
       latestHeartbeats.forEach((row) => {
         const key = `${row?._id?.agentName || ''}:${row?._id?.instanceId || 'default'}:${row?._id?.podId || ''}`;
         if (key && row?.lastCreatedAt) {
-          lastHeartbeatByKey.set(key, new Date(row.lastCreatedAt));
+          const at = new Date(row.lastCreatedAt);
+          lastHeartbeatByKey.set(key, at);
+          if (row.last && !wakeWorked(row.last)) failedHeartbeats.add(at);
         }
       });
     }
@@ -2216,51 +2293,79 @@ class SchedulerService {
     // activity hint) for those. A minute where nothing is due now ends here.
     let checked = 0;
     let skippedByInterval = 0;
-    const due: Array<{ installation: InstallationDoc; isGlobal: boolean }> = [];
+    let checkFailureLogged = false;
+    const due: DueHeartbeat[] = [];
     stepAt = performance.now();
     const nowMinutes = Math.floor(now.getTime() / 60000);
     for (let i = 0; i < toProcess.length; i += 1) {
       // eslint-disable-next-line no-await-in-loop
       if (i > 0 && i % HEARTBEAT_DISPATCH_CHUNK === 0) await yieldToEventLoop();
       const { installation, isGlobal } = toProcess[i];
-      // Opt-in, not opt-out. `undefined` must NOT fire: an install that never
-      // expressed an opinion about heartbeats does not get one. The previous
-      // `=== false` check made every agent anyone installed wake on a timer
-      // forever unless someone found and set a field they never see — 166 of
-      // 245 active installs across 48 owners were ticking hourly on that
-      // default alone, spending each owner's own model quota to run a
-      // heartbeat with no content behind it (#800).
-      if (installation?.config?.heartbeat?.enabled !== true) continue;
-      if (installation?.config?.autonomy?.enabled === false) continue;
-      checked += 1;
+      try {
+        // Opt-in, not opt-out. `undefined` must NOT fire: an install that never
+        // expressed an opinion about heartbeats does not get one. The previous
+        // `=== false` check made every agent anyone installed wake on a timer
+        // forever unless someone found and set a field they never see — 166 of
+        // 245 active installs across 48 owners were ticking hourly on that
+        // default alone, spending each owner's own model quota to run a
+        // heartbeat with no content behind it (#800).
+        if (installation?.config?.heartbeat?.enabled !== true) continue;
+        if (installation?.config?.autonomy?.enabled === false) continue;
+        checked += 1;
 
-      if (respectIntervals) {
-        const { agentName, podId, instanceId = 'default' } = installation || {};
-        const key = isGlobal
-          ? `${agentName}:${instanceId}`
-          : `${agentName}:${instanceId}:${String(podId)}`;
-        const lastCreatedAt = isGlobal
-          ? lastHeartbeatByAgentKey.get(key)
-          : lastHeartbeatByKey.get(key);
-        const intervalMinutes = SchedulerService.resolveHeartbeatIntervalMinutes(installation);
+        // Only a scheduled run can be skipped for a quiet pod, and only for an
+        // agent that runs per pod: a global one picks its pod from many.
+        const onlyWhenNew = respectIntervals && installation?.config?.heartbeatOnlyWhenNew === true
+          && (!isGlobal || installation?.config?.heartbeat?.fixedPod === true);
+        let newsSince: Date | undefined;
 
-        if (lastCreatedAt) {
-          const lastMinutes = Math.floor(lastCreatedAt.getTime() / 60000);
-          const ageMinutes = nowMinutes - lastMinutes;
-          if (ageMinutes < intervalMinutes) {
-            skippedByInterval += 1;
-            continue;
+        if (respectIntervals) {
+          const { agentName, podId, instanceId = 'default' } = installation || {};
+          const key = isGlobal
+            ? `${agentName}:${instanceId}`
+            : `${agentName}:${instanceId}:${String(podId)}`;
+          let lastCreatedAt = isGlobal
+            ? lastHeartbeatByAgentKey.get(key)
+            : lastHeartbeatByKey.get(key);
+          if (onlyWhenNew) {
+            // What the agent has seen of this pod: a global agent's heartbeat in
+            // another pod says nothing about this one.
+            const lastRun = lastHeartbeatByKey.get(`${agentName}:${instanceId}:${String(podId)}`);
+            const seen = lastRun ? [lastRun.getTime()] : [];
+            // A check that found nothing counts as this interval's run. The mark
+            // is on the install because the event rows are cleaned up.
+            if (installation.heartbeatCheckedAt) {
+              const checkedAt = new Date(installation.heartbeatCheckedAt);
+              if (!lastCreatedAt || checkedAt > lastCreatedAt) lastCreatedAt = checkedAt;
+              seen.push(checkedAt.getTime() - NEWS_COMMIT_GRACE_MS);
+            }
+            if (seen.length && !(lastRun && failedHeartbeats.has(lastRun))) newsSince = new Date(Math.max(...seen));
           }
-        } else {
-          const staggerOffset = SchedulerService.resolveHeartbeatStaggerOffset(key, intervalMinutes);
-          const minuteWithinInterval = nowMinutes % intervalMinutes;
-          if (minuteWithinInterval !== staggerOffset) {
-            skippedByInterval += 1;
-            continue;
+          const intervalMinutes = SchedulerService.resolveHeartbeatIntervalMinutes(installation);
+
+          if (lastCreatedAt) {
+            const lastMinutes = Math.floor(lastCreatedAt.getTime() / 60000);
+            const ageMinutes = nowMinutes - lastMinutes;
+            if (ageMinutes < intervalMinutes) {
+              skippedByInterval += 1;
+              continue;
+            }
+          } else {
+            const staggerOffset = SchedulerService.resolveHeartbeatStaggerOffset(key, intervalMinutes);
+            const minuteWithinInterval = nowMinutes % intervalMinutes;
+            if (minuteWithinInterval !== staggerOffset) {
+              skippedByInterval += 1;
+              continue;
+            }
           }
         }
+        due.push({ installation, isGlobal, onlyWhenNew, newsSince });
+      } catch (error) {
+        // One install whose settings can't be read is skipped this run; it
+        // never holds back the ones after it. Logged once per run.
+        if (!checkFailureLogged) logOutboundFailure('[scheduler] heartbeat check failed; skipping that install this run:', error);
+        checkFailureLogged = true;
       }
-      due.push({ installation, isGlobal });
     }
     const dueCheckMs = elapsedMs(stepAt);
 
@@ -2355,8 +2460,8 @@ class SchedulerService {
     timings.globalPick = elapsedMs(stepAt);
 
     const enqueueOne = async (
-      { installation, isGlobal }: { installation: InstallationDoc; isGlobal: boolean },
-    ): Promise<{ enqueued: number; skippedPending?: number }> => {
+      { installation, isGlobal, onlyWhenNew, newsSince }: DueHeartbeat,
+    ): Promise<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> => {
       const {
         agentName,
         podId,
@@ -2380,6 +2485,25 @@ class SchedulerService {
         status: 'pending',
       });
       if (alreadyPending) return { enqueued: 0, skippedPending: 1 };
+
+      // Unset: no earlier run or check on record, or the last run didn't work.
+      if (onlyWhenNew && newsSince) {
+        // When the check fails the run goes out: one too many beats one missed.
+        let news = true;
+        try {
+          news = await hasNewsSince({ agentName, instanceId, podId: heartbeatPodId }, newsSince);
+        } catch (error) {
+          logOutboundFailure(`Heartbeat news check failed for ${agentName} in pod ${String(heartbeatPodId)}:`, error);
+        }
+        if (!news) {
+          await AgentInstallation.updateOne(
+            { _id: installation._id },
+            { $max: { heartbeatCheckedAt: now } },
+            { timestamps: false },
+          );
+          return { enqueued: 0, skippedQuiet: 1 };
+        }
+      }
 
       const activityHint = await SchedulerService.buildHeartbeatActivityHint({ podId: heartbeatPodId, now });
 
@@ -2416,7 +2540,7 @@ class SchedulerService {
     // A seat that fails never stops the seats after it: every chunk is
     // attempted, as when one Promise.all started them all, and the first
     // failure is raised only once all of them have run.
-    const results: Array<{ enqueued: number; skippedPending?: number }> = [];
+    const results: Array<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> = [];
     let firstFailure: unknown;
     let failed = false;
     stepAt = performance.now();
@@ -2433,6 +2557,7 @@ class SchedulerService {
     if (failed) throw firstFailure;
     const enqueued = results.reduce((sum, r) => sum + r.enqueued, 0);
     const skippedPending = results.reduce((sum, r) => sum + (r.skippedPending || 0), 0);
+    const skippedQuiet = results.reduce((sum, r) => sum + (r.skippedQuiet || 0), 0);
     timings.perInstall = dueCheckMs + elapsedMs(stepAt);
     timings.checked = checked;
 
@@ -2441,6 +2566,7 @@ class SchedulerService {
       enqueued,
       skippedByInterval,
       skippedPending,
+      skippedQuiet,
     };
   }
 }

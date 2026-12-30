@@ -1,10 +1,15 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
 import { recordInstaller } from '../../repositories/agentInstallerRepository';
-import { logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue } from '../../services/auditService';
-import { adminKeyCheck, adminKeyRefusal } from '../../services/runtimeIdentityOwnership';
+import {
+  logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue, waitAtMost,
+} from '../../services/auditService';
+import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
 import { leaveChatsBeforeSelfRun } from '../../services/hostedAgentChats';
+import { adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
+import { randomUUID } from 'crypto';
+
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -13,6 +18,7 @@ const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const AgentEventService = require('../../services/agentEventService');
+const { endKeysOthersMade } = require('../../services/quietInstallationService');
 const { retireHostedRoomRows } = require('../../services/hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const { hash, randomSecret } = require('../../utils/secret');
@@ -37,15 +43,16 @@ const {
 const adminRouter = express.Router();
 
 // Taking an agent out, or ending its key, is an admin's on any pod. In a
-// private pod they aren't in, it is logged.
-const logRemoval = async (podId: unknown, userId: unknown) => {
+// private pod they aren't in, it is logged. The read of the pod counts toward
+// the log's wait, so a slow one doesn't hold up what follows.
+const logRemoval = (podId: unknown, userId: unknown): Promise<void> => waitAtMost((async () => {
   try {
     const pod = await Pod.findById(podId).select('_id publicRead createdBy members').lean();
     if (pod && !userHasPodAccess(pod, userId)) await logAdminPodRemoval(userId, pod);
   } catch (err) {
     console.error('Error logging an admin removal:', (err as Error).message);
   }
-};
+})());
 
 /**
  * GET /api/registry/admin/installations
@@ -70,8 +77,13 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
 
     if (q) {
       const regex = new RegExp(escapeRegExp(String(q).trim()), 'i');
-      // Not by the name of a personal pod: the list doesn't show it.
-      const matchedPods = await Pod.find({ name: regex, type: { $nin: [...PERSONAL_POD_TYPES] } }).select('_id').lean();
+      // Not by the name of a personal pod the admin isn't in: the list doesn't
+      // show it (adminRoleReachesPod).
+      const adminId = getUserId(req);
+      const matchedPods = await Pod.find({
+        name: regex,
+        $or: [{ type: { $nin: [...PERSONAL_POD_TYPES] } }, { members: adminId }, { createdBy: adminId }],
+      }).select('_id').lean();
       const matchedPodIds = (matchedPods as any[]).map((pod: any) => pod._id);
       filter.$or = [
         { agentName: regex },
@@ -273,8 +285,8 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
       return res.status(404).json({ error: 'Runtime token not found' });
     }
 
-    await logRemoval(installation.podId, getUserId(req));
     await revokeRuntimeTokenEverywhere(record.tokenHash);
+    await logRemoval(installation.podId, getUserId(req));
     return res.json({ success: true });
   } catch (error) {
     console.error('Error revoking admin runtime token:', error);
@@ -294,7 +306,7 @@ const finishUninstall = async (row: UninstalledRow) => {
   const instanceId = row.instanceId || 'default';
   await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
   await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
-  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
+  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId, { leftPodId: row.podId });
   await takeAgentOutOfPod(row.agentName, instanceId, row.podId);
 };
 
@@ -312,7 +324,9 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
 
     if (installation.status === 'uninstalled') {
       // A legacy row has no instanceId; it belongs to the default instance.
-      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default');
+      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default', {
+        leftPodId: installation.retiredWithAgentAt ? undefined : installation.podId,
+      });
       // A cleanup that failed partway (a read that rejected) leaves the row
       // uninstalled with the profile or membership still in the pod, and its
       // retry lands here. The pod step reads the current row first, so a
@@ -362,8 +376,9 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
       });
     }
 
-    await finishUninstall(installation);
+    // Before the cleanup: if that fails, its retry finds the row uninstalled.
     await logRemoval(installation.podId, getUserId(req));
+    await finishUninstall(installation);
 
     return res.json({ success: true });
   } catch (error) {
@@ -409,7 +424,6 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!keyCheck.allowed) {
       return res.status(403).json({ code: keyCheck.failure, error: adminKeyRefusal[keyCheck.failure] });
     }
-    if (!keyCheck.owner) await logAdminTokenIssue(getUserId(req), 'claude-code', instanceId);
 
     // Default to Commonly's existing `<Primary> (Context)` parenthetical naming
     // pattern — see live DB examples like 'Backend Engineer (Nova)', 'Dev PM (Theo)'.
@@ -458,12 +472,21 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // without restamping installedBy, so the ledger is the only place the
     // person attaching now is recorded. Auth sets req.user.id, not _id.
     const attachingUserId = getUserId(req);
+    // Whether this is a key to somebody else's agent, asked before the rows
+    // below name the admin. A session made here is nobody else's. An older row
+    // with no instance id is the default instance's.
+    // One whose account outlived its rows isn't the admin's either (keyCheck).
+    const someoneElses = !keyCheck.owner || (Boolean(await AgentInstallation.exists({
+      ...installationIdentityFilter('claude-code', String(instanceId)), installedBy: { $ne: attachingUserId },
+    }).collation(IDENTITY_COLLATION)) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
+      .then((check) => check.owned, () => false)));
     await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // The DM refusal above ran before the identity; this one holds for the
     // read below (an identity that left the DM in between).
     const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
+    let joinedNow = false;
     if (!isMember) {
       if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
         return res.status(403).json({ error: DM_ATTACH_REFUSED });
@@ -488,6 +511,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         if (!nowMember) return res.status(403).json({ error: DM_ATTACH_REFUSED });
         // Someone else added the agent meanwhile and mirrored their own add.
       } else {
+        joinedNow = true;
         // F183: best-effort PG mirror write; never fails the attach.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         await require('../../services/pgMirrorWrite').mirrorMemberAdded(String(pod._id), String(agentUser._id));
@@ -496,7 +520,21 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
 
     // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
     // Its installer went to the ledger above, before the pod gained a member.
-    await AgentInstallation.findOneAndUpdate(
+    // A row brought back from uninstalled is this admin's, as an install makes
+    // it (AgentInstallation.install). A DM's row keeps the name it has.
+    if (!DM_POD_TYPES_GUARD.has(String(pod.type))) {
+      await AgentInstallation.updateOne(
+        { agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'uninstalled' },
+        { $set: { installedBy: attachingUserId } },
+      );
+    }
+    // Waking a quiet place ends the keys other people made, as an install does.
+    const quiet = await AgentInstallation.findOne({
+      agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'stale',
+    }).select('installedBy').lean() as { installedBy?: unknown } | null;
+    if (quiet) await endKeysOthersMade('claude-code', instanceId, quiet.installedBy);
+    const attachOp = randomUUID();
+    const rowBefore = await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
         $setOnInsert: {
@@ -509,13 +547,12 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           scopes: ['context:read', 'messages:write', 'memory:read'],
           config: { runtime: { runtimeType: 'claude-code' } },
         },
-        $set: { status: 'active' },
-        // A failed resume's put-back matches its stamp; an attach clears it.
-        $unset: { resumeOp: 1 },
+        // This attach's own stamp, for its undo below. A failed resume's
+        // put-back matches its own, so it can't pause the row from here on.
+        $set: { status: 'active', resumeOp: attachOp },
       },
-      { upsert: true, returnDocument: 'after' },
+      { upsert: true, returnDocument: 'before' },
     );
-    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     // Always issue a fresh token for this session (never reuse — each session is independent)
     const expiresInSeconds = Number(expiresIn) || 86400; // default 24h
@@ -530,6 +567,55 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       expiresAt,
     });
     await agentUser.save();
+    // Somebody else can have taken the agent up since the check above.
+    const stillTheirs = await adminKeyCheck(attachingUserId, 'claude-code', instanceId)
+      .catch((error: unknown) => ({ allowed: false as const, error }));
+    if (!stillTheirs.allowed) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      // Nor does a row this attach made active stay: it would refuse the other
+      // person their own key. A quiet one is quiet again and a paused one paused.
+      // One that was active before is left, and so is one another attach, an
+      // install or a resume has made active since: each clears or replaces the stamp.
+      const rested = rowBefore?.status === 'stale' || rowBefore?.status === 'paused';
+      if (rowBefore?.status !== 'active') {
+        const undone = await AgentInstallation.updateOne(
+          {
+            agentName: 'claude-code',
+            podId: pod._id,
+            instanceId: { $eq: instanceId },
+            status: 'active',
+            installedBy: rested ? rowBefore.installedBy : attachingUserId,
+            resumeOp: { $eq: attachOp },
+          },
+          { $set: { status: rested ? rowBefore.status : 'uninstalled' } },
+        );
+        // It puts the agent back when another attach came in since the write above.
+        if (joinedNow && undone.modifiedCount) await takeAgentOutOfPod('claude-code', instanceId, pod._id);
+      }
+      if ('error' in stillTheirs) throw stillTheirs.error;
+      return res.status(409).json({
+        code: 'mint_authority_lost', error: 'This agent changed hands while its key was being made. Reload and try again.',
+      });
+    }
+    // The agent can have been removed or deleted before its key was stored, and
+    // the key would outlive that and bring its direct chats back.
+    const standing = await AgentInstallation.exists({
+      agentName: 'claude-code',
+      podId: pod._id,
+      instanceId: { $eq: instanceId },
+      status: 'active',
+      installGeneration: rowBefore?.installGeneration || { $in: [null, 0] },
+    }).catch((error: unknown) => ({ error }));
+    if (!standing || 'error' in standing) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      if (standing) throw standing.error;
+      return res.status(409).json({
+        code: 'installation_changed', error: 'This agent was changed elsewhere while its key was being made. Reload and try again.',
+      });
+    }
+    if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
+    // Its direct chats come back only now, so a refused attach wakes none.
+    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     console.log(`Issued claude-code session token: instanceId=${instanceId} pod=${pod.name} expires=${expiresAt.toISOString()}`);
 

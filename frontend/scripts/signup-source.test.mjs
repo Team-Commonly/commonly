@@ -2,19 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { renderStaticPage, buildPageDefinitions } from './generate-seo-pages.mjs';
+import { renderStaticPage, buildPageDefinitions, publicHitScript } from './generate-seo-pages.mjs';
 
 const script = await readFile(new URL('../public/signup-source.js', import.meta.url), 'utf8');
 const key = 'commonly.signupSource.v1';
 
-function visit(storage, url, referrer = '') {
+const inZone = (timeZone) => ({ DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone }) }) });
+
+function visit(storage, url, referrer = '', navigator = {}, intl = inZone('America/New_York')) {
   const location = new URL(url);
   vm.runInNewContext(script, {
     window: { location, localStorage: {
       getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
-    } }, document: { referrer }, URL, URLSearchParams, Date,
+      removeItem: (k) => storage.delete(k),
+    } }, navigator, document: { referrer }, URL, URLSearchParams, Date, Intl: intl,
   });
-  return JSON.parse(storage.get(key));
+  return JSON.parse(storage.get(key) || 'null');
 }
 
 test('captures first public-page touch without query, fragment, or credentials', () => {
@@ -27,6 +30,42 @@ test('captures first public-page touch without query, fragment, or credentials',
   assert.ok(Number.isFinite(Date.parse(first.firstSeenAt)));
   assert.deepEqual(visit(storage, 'https://commonly.me/v2/register?ref=later'), first);
   assert.equal(JSON.stringify(first).includes('secret'), false);
+});
+
+test('Do Not Track or Global Privacy Control keeps nothing and drops an earlier touch', () => {
+  for (const signal of [{ doNotTrack: '1' }, { globalPrivacyControl: true }]) {
+    const storage = new Map([['commonly.firstTouchRef', '{"ref":"x"}'], ['token', 't']]);
+    visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/');
+    assert.equal(visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/', signal), null);
+    assert.deepEqual([...storage.keys()], ['token']);
+  }
+  assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', { doNotTrack: '0' }).ref, 'x');
+});
+
+test('a European or unreadable time zone keeps nothing and drops an earlier touch', () => {
+  const unreadable = { DateTimeFormat() { throw Error('blocked'); } };
+  for (const intl of [inZone('Europe/Paris'), inZone('Atlantic/Canary'), inZone('Asia/Nicosia'),
+    inZone('Indian/Reunion'), inZone(undefined), unreadable]) {
+    const storage = new Map([['commonly.firstTouchRef', '{"ref":"x"}'], ['theme', 'dark']]);
+    visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/');
+    assert.equal(visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/', {}, intl), null);
+    assert.deepEqual([...storage.keys()], ['theme']);
+  }
+  assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', {}, inZone('Asia/Tokyo')).ref, 'x');
+});
+
+test('the app and the static pages use the same time-zone list', async () => {
+  const app = await readFile(new URL('../src/v2/utils/inEurope.ts', import.meta.url), 'utf8');
+  const list = (text) => text.match(/!zone ?\|\| ?(\/.*?\/)\.test\(zone\)/)?.[1];
+  assert.ok(list(script));
+  assert.equal(list(app), list(script));
+  assert.equal(list(publicHitScript('')), list(script));
+});
+
+test('a signed-in browser keeps no new touch', () => {
+  const storage = new Map([['token', 't']]);
+  assert.equal(visit(storage, 'https://commonly.me/?ref=x'), null);
+  assert.deepEqual([...storage.keys()], ['token']);
 });
 
 test('never captures invite capabilities in landing or referrer paths', () => {
@@ -54,9 +93,12 @@ test('a direct first visit stays direct; old browsers retain their existing clea
 });
 
 test('blocked storage cannot block a public page', () => {
+  let reads = 0;
   assert.doesNotThrow(() => vm.runInNewContext(script, {
-    window: { localStorage: { getItem() { throw Error('blocked'); } } },
+    window: { localStorage: { getItem() { reads += 1; throw Error('blocked'); } } },
+    navigator: {}, Intl: inZone('America/New_York'),
   }));
+  assert.equal(reads, 1);
 });
 
 test('static SEO pages preserve the capture script after removing the React entry', async () => {

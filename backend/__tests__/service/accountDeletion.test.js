@@ -490,6 +490,9 @@ describe('Self-serve account deletion', () => {
       podId: other._id, version: '1.0.0', installedBy: human._id });
     const otherInstallation = await AgentInstallation.create({ agentName: 'surviving-agent',
       podId: agent._id, version: '1.0.0', installedBy: other._id });
+    // Marked stale by an older server: left so, its key's next call would wake it.
+    const quietInstallation = await AgentInstallation.create({ agentName: 'quiet-agent',
+      podId: other._id, version: '1.0.0', installedBy: human._id, status: 'stale' });
     const credential = await AgentCredential.create({ tokenHash: 'delete-runtime-hash', kind: 'runtime',
       ownerUserId: human._id, agentUserId: agent._id, scopes: ['messages:write'] });
     const otherCredential = await AgentCredential.create({ tokenHash: 'keep-runtime-hash', kind: 'runtime',
@@ -520,6 +523,7 @@ describe('Self-serve account deletion', () => {
     expect(await User.findById(agent._id)).not.toBeNull();
     expect((await AgentMemory.findById(memory._id)).sections.long_term.content).toBe('Remember this');
     expect((await AgentInstallation.findById(ownInstallation._id)).status).toBe('paused');
+    expect((await AgentInstallation.findById(quietInstallation._id)).status).toBe('paused');
     expect((await AgentInstallation.findById(otherInstallation._id)).status).toBe('active');
     expect(await User.findById(other._id)).not.toBeNull();
     expect((await AgentCredential.findById(credential._id)).status).toBe('revoked');

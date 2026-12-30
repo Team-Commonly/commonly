@@ -43,7 +43,7 @@ describe('signup source over the public HTTP auth surface', () => {
     const source = { ref: 'HN', landingPath: `/${'%2F'.repeat(480)}?email=private`,
       referrer: `https://news.example/${'%2F'.repeat(480)}?token=private`, firstSeenAt: '2026-01-01T00:00:00.000Z' };
     expect(new URLSearchParams({ signupSource: JSON.stringify(source) }).toString().length).toBeGreaterThan(4096);
-    const response = await request(app).post('/api/auth/oauth/github/start').type('form')
+    const response = await request(app).post('/api/auth/oauth/github/start').set('cf-ipcountry', 'US').type('form')
       .send({ signupSource: JSON.stringify(source) }).expect(302);
     expect(response.headers.location).not.toMatch(/signupSource|landingPath|private/);
     const state = new URL(response.headers.location).searchParams.get('state');
@@ -65,8 +65,30 @@ describe('signup source over the public HTTP auth surface', () => {
     expect(await User.countDocuments({ email: 'source-http@example.com' })).toBe(1);
   });
 
+  // The usage setting's rule for someone who has made no choice yet.
+  it.each([
+    ['Do Not Track', { 'cf-ipcountry': 'US', dnt: '1' }],
+    ['Global Privacy Control', { 'cf-ipcountry': 'US', 'sec-gpc': '1' }],
+    ['a region where usage data is opt-in', { 'cf-ipcountry': 'DE' }],
+    ['no known region', {}],
+  ])('with %s, signs up by either way and keeps nothing about how they found us', async (_label, headers) => {
+    const source = { ref: 'hn', referrer: 'https://news.example', landingPath: '/guides/a' };
+    await request(app).post('/api/auth/register').set(headers).send({ email: 'quiet@example.com',
+      password: 'Password123!', signupRef: 'hn', signupSource: source }).expect(201);
+    const user = await User.findOne({ email: 'quiet@example.com' }).select('+signupSource');
+    expect(Object.keys(user.signupSource.toObject()).sort()).toEqual(['authMethod', 'recordedAt']);
+    expect(user.onboarding?.signupRef).toBeUndefined();
+
+    await request(app).post('/api/auth/oauth/github/start').set(headers).type('form')
+      .send({ ref: 'hn', signupSource: JSON.stringify(source) }).expect(302);
+    const state = await OAuthLoginState.findOne({}).lean();
+    expect(state.signupRef).toBe('');
+    expect(state.signupSource?.referrer).toBeUndefined();
+    expect(state.signupSource?.landingPath).toBeUndefined();
+  });
+
   it('writes the password source only at registration, and never returns it in an ordinary profile read', async () => {
-    await request(app).post('/api/auth/register').send({ email: 'password-source@example.com',
+    await request(app).post('/api/auth/register').set('cf-ipcountry', 'US').send({ email: 'password-source@example.com',
       password: 'Password123!', signupSource: { landingPath: '/v2/invite/SECRETinviteTOKEN123',
         referrer: 'https://news.example/v2/invite/SECRETinviteTOKEN123', ref: 'HN' } }).expect(201);
     const before = await User.findOne({ email: 'password-source@example.com' }).select('+signupSource');

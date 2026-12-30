@@ -19,6 +19,8 @@
  */
 const { Pool } = require('pg');
 const PGMessage = require('../../models/pg/Message');
+const User = require('../../models/User');
+const { resolveExpiringAuthorIds } = require('../../services/pgRetentionService');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 
 const RUN = process.env.INTEGRATION_TEST === 'true';
@@ -163,6 +165,37 @@ d('deleting a thread root, against a real database', () => {
       if (before === undefined) delete process.env.PG_RETENTION_EXEMPT_POD_IDS;
       else process.env.PG_RETENTION_EXEMPT_POD_IDS = before;
       await pool.query('DELETE FROM messages WHERE pod_id = $1', [STORED]);
+    }
+  });
+
+  test('only authors who wrote in a listed pod are told apart', async () => {
+    // The author lookup is SQL of its own: without its pod filter, everybody on
+    // the instance would be sorted into team and visitors.
+    const VISITOR = 'cccccccccccccccccccccc44';
+    const ELSEWHERE = 'eeeeeeeeeeeeeeeeeeeeee44';
+    const OTHER_POD = 'dddddddddddddddddddddd44';
+    const before = process.env.PG_RETENTION_TEAM_USER_IDS;
+    try {
+      await pool.query(
+        "INSERT INTO pods (id, name, type, created_by) VALUES ($1,'elsewhere','chat',$2) ON CONFLICT (id) DO NOTHING",
+        [OTHER_POD, USER],
+      );
+      await User.create({ _id: USER, username: 't43', email: 't43@example.com', password: 'not-a-real-password' });
+      await PGMessage.create(POD, USER, 'team', 'text', null);
+      // One stored the way a request typed it, in capitals.
+      await pool.query(
+        "INSERT INTO pods (id, name, type, created_by) VALUES ($1,'capitals','chat',$2) ON CONFLICT (id) DO NOTHING",
+        [POD.toUpperCase(), USER],
+      );
+      await PGMessage.create(POD.toUpperCase(), VISITOR, 'visitor', 'text', null);
+      await PGMessage.create(OTHER_POD, ELSEWHERE, 'elsewhere', 'text', null);
+      process.env.PG_RETENTION_TEAM_USER_IDS = USER;
+      expect(await resolveExpiringAuthorIds([POD])).toEqual([VISITOR]);
+    } finally {
+      if (before === undefined) delete process.env.PG_RETENTION_TEAM_USER_IDS;
+      else process.env.PG_RETENTION_TEAM_USER_IDS = before;
+      await User.deleteOne({ _id: USER });
+      await pool.query('DELETE FROM messages WHERE pod_id = ANY($1)', [[OTHER_POD, POD.toUpperCase()]]);
     }
   });
 

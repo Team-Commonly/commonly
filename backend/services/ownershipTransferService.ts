@@ -64,6 +64,7 @@ import type {
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
+import { hadAnotherPerson } from './agentHolder';
 import { isPlatformAgent } from './agentNames';
 import { recheckDirectChatViewers } from './sessionSocketService';
 import {
@@ -460,7 +461,9 @@ const agentContext = async (agentName: string, instanceId: string) => {
   const rows = await agentRows(name, instance);
   const podRows = rows.filter((row) => !isDmRow(row));
   // The platform's own agent belongs to nobody, so nobody can hand it over.
-  const ownerId = isPlatformAgent(name) ? null : agentOwner(bot, podRows);
+  let ownerId = isPlatformAgent(name) ? null : agentOwner(bot, podRows);
+  // Nor is whoever is left the owner of a built-in name two people have had.
+  if (ownerId && !bot.botMetadata?.ownerUserId && await hadAnotherPerson(ownerId, name, instance)) ownerId = null;
   return { name, instance, bot, rows, podRows, ownerId };
 };
 

@@ -48,6 +48,8 @@ const mockFindOneAndUpdate = jest.fn();
 jest.mock('../../../models/Task', () => ({
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
+  // The answer to a person's write reads the words an edit replaced.
+  findById: () => ({ select: () => ({ lean: async () => null }) }),
   find: jest.fn(),
 }));
 

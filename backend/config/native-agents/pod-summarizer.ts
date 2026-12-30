@@ -4,6 +4,7 @@ import type { NativeAgentDefinition } from './types';
  * Pod Summarizer — heartbeat-driven TLDR poster. Runs every 6h, skips quiet
  * pods (< 5 new HUMAN messages since last summary). Uses agent memory to
  * remember when it last summarized and what it covered, so it won't repeat.
+ * The scheduler doesn't start a run when nothing happened since the last one.
  *
  * Canonical source for MVP — will eventually move to packages/commonly-apps/
  * when the monorepo build properly bundles cross-package code.
@@ -31,9 +32,8 @@ export const podSummarizerApp = {
     + 'or ending in `-bot`. Also exclude your own messages (`pod-summarizer`).\n'
     + '4. DECIDE:\n'
     + '   - If fewer than 5 new HUMAN messages since last summary → DO NOT post. '
-    + 'Call commonly_write_memory with `checked at <now iso>, <N> new human messages, '
-    + 'skipped` and stop. This is the common case and it is correct — users hate '
-    + 'noise, silence is a feature.\n'
+    + 'Do NOT write memory. Stop. This is the common case and it is correct — users '
+    + 'hate noise, silence is a feature.\n'
     + '   - If 5 or more new HUMAN messages → proceed to step 5.\n'
     + '5. Call commonly_post_message with a TLDR in EXACTLY this format:\n'
     + '   ```\n'
@@ -56,14 +56,13 @@ export const podSummarizerApp = {
     + 'only.\n'
     + '- The pod name goes in the header exactly as it appears in your user message '
     + "(the runtime tells you the pod name). If you can't determine it, use `this pod`.\n"
-    + '- If the pod has zero new human messages and no prior memory, write memory '
-    + "`first run, empty pod` and stop. Do not post.\n"
     + '- DO NOT call commonly_create_task. You are not here to create work.',
   // See pod-welcomer.ts for the rationale — utility apps run on the
   // OpenRouter free tier, not paid Codex.
   model: 'deepseek-v4-flash',
   triggers: ['heartbeat'],
   heartbeatIntervalMinutes: 360,
+  heartbeatOnlyWhenNew: true,
   tools: [
     'commonly_read_context',
     'commonly_read_memory',

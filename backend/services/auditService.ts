@@ -13,7 +13,7 @@ import mongoose, { Types } from 'mongoose';
 import { recordAudit } from '../repositories/auditLogRepository';
 
 export const ACTION_ATTACHMENT_TOKEN_MINT = 'attachment.token.mint';
-/** An admin opened a private pod they aren't in, or acted on an agent there. */
+/** The role alone let an admin into a private pod, to read it or act in it. */
 export const ACTION_POD_ADMIN_ACCESS = 'pod.admin_access';
 /** An admin deleted a private pod, or removed an agent from one, that they aren't in. */
 export const ACTION_POD_ADMIN_REMOVAL = 'pod.admin_removal';
@@ -86,12 +86,15 @@ async function writeOncePerHour(action: string, adminId: string, target: string)
 
 // A slow store holds the read up by this much at most; the write goes on.
 const MAX_WAIT_MS = 1000;
-async function logOncePerHour(action: string, adminId: string, target: string): Promise<void> {
+export async function waitAtMost(work: Promise<void>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, MAX_WAIT_MS); });
-  await Promise.race([writeOncePerHour(action, adminId, target), waited]);
+  await Promise.race([work, waited]);
   if (timer) clearTimeout(timer);
 }
+const logOncePerHour = (action: string, adminId: string, target: string): Promise<void> => (
+  waitAtMost(writeOncePerHour(action, adminId, target))
+);
 
 /** A pod anyone can read without signing in is not a private one. */
 const isPublicPod = async (pod: { _id?: unknown; publicRead?: boolean }): Promise<boolean> => {
@@ -104,17 +107,24 @@ const isPublicPod = async (pod: { _id?: unknown; publicRead?: boolean }): Promis
   return row?.publicRead === true;
 };
 
-const logAdminPodEvent = async (
-  action: string, adminId: unknown, pod: { _id?: unknown; publicRead?: boolean } | null | undefined,
+const writeAdminPodEvent = async (
+  action: string, adminId: string, pod: { _id?: unknown; publicRead?: boolean },
 ): Promise<void> => {
-  if (!adminId || !pod?._id) return;
   try {
     if (await isPublicPod(pod)) return;
   } catch (err) {
     // Unknown counts as private: a row too many beats a row missing.
     console.warn('auditService: could not read whether the pod is public:', (err as Error).message);
   }
-  await logOncePerHour(action, String(adminId), String(pod._id));
+  await writeOncePerHour(action, adminId, String(pod._id));
+};
+
+// The public check is a read of the store too, so it counts toward the wait.
+const logAdminPodEvent = async (
+  action: string, adminId: unknown, pod: { _id?: unknown; publicRead?: boolean } | null | undefined,
+): Promise<void> => {
+  if (!adminId || !pod?._id) return;
+  await waitAtMost(writeAdminPodEvent(action, String(adminId), pod));
 };
 
 /** For a pod the admin isn't a member of; the caller has checked that. */

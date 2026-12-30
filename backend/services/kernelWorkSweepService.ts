@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { claimHolder, type TaskAuthorship } from './taskAuthorship';
 import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
 /**
  * Kernel work sweep (#1044).
@@ -102,6 +103,8 @@ interface TaskRow {
   status?: string;
   assignee?: string | null;
   claimedBy?: string | null;
+  claimedByUserId?: string | null;
+  authorship?: TaskAuthorship;
   rescueDeferrals?: number;
   lapsedFrom?: string | null;
 }
@@ -201,7 +204,7 @@ class KernelWorkSweepService {
     const { notifyLeaseWarning } = require('./taskEventService');
 
     const candidates = await Task.find({ $or: KernelWorkSweepService.lapsedConditions(now) })
-      .select('_id podId taskId title status assignee claimedBy rescueDeferrals')
+      .select('_id podId taskId title status assignee claimedBy claimedByUserId rescueDeferrals authorship.lapsedBy')
       .lean() as TaskRow[];
 
     const rescued: TaskRow[] = [];
@@ -281,6 +284,9 @@ class KernelWorkSweepService {
             // room that a finished PR was being re-advertised as unclaimed.
             // This field is the record that survives the clearing.
             lapsedFrom: provenance,
+            // Which account's claim it was, for the owner's record of the task
+            // (taskAuthorship.ts). `lapsedFrom` is a label.
+            'authorship.lapsedBy': claimHolder(t) || null,
           },
           $push: {
             updates: {

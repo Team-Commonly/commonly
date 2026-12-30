@@ -42,6 +42,7 @@ jest.mock('../../../routes/registry/helpers', () => ({
 jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   adminKeyCheck: jest.fn(async () => ({ allowed: true, owner: true })),
   adminKeyRefusal: {},
+  ownsRuntimeIdentity: jest.fn(async () => ({ owned: true })),
 }));
 
 const Pod = require('../../../models/Pod');

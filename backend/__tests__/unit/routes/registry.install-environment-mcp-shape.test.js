@@ -26,6 +26,8 @@ jest.mock('../../../services/outsiderGrantAgentJoinPolicy', () => ({
 jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   ...jest.requireActual('../../../services/runtimeIdentityOwnership'),
   identityHoldsRuntimeToken: () => Promise.resolve(false),
+  // The admin's rule is tested in service/adminAgentKey.test.js.
+  adminKeyCheck: () => Promise.resolve({ allowed: true, owner: true }),
 }));
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentRegistry: {
@@ -37,6 +39,8 @@ jest.mock('../../../models/AgentRegistry', () => ({
     rowInPod: jest.fn().mockResolvedValue(null),
     find: jest.fn(),
     install: jest.fn(),
+    exists: jest.fn().mockResolvedValue({ _id: 'install-1' }),
+    reviveDmRows: jest.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -218,6 +222,24 @@ describe('registry install environment mcp shape (TASK-071)', () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
+  });
+
+  it('refuses a heartbeat interval that is not a number, before the install', async () => {
+    const withHeartbeat = (everyMinutes) => {
+      const req = installRequest(undefined);
+      req.body.config = { heartbeat: { enabled: true, everyMinutes } };
+      return req;
+    };
+    const res = buildRes();
+    await installHandler(withHeartbeat({ value: 30 }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'invalid_config', fields: ['config.heartbeat.everyMinutes'],
+    }));
+    expect(AgentInstallation.install).not.toHaveBeenCalled();
+
+    await installHandler(withHeartbeat(30), buildRes());
+    expect(AgentInstallation.install).toHaveBeenCalled();
   });
 
   it('installs a conforming environment and an absent environment alike', async () => {

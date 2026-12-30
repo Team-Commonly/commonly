@@ -160,6 +160,14 @@ const podFrom = (pod) => (pod && typeof pod === 'object' ? {
   joinPolicy: pod.joinPolicy ?? null,
 } : null);
 
+/** The pod a seat's `/installations` row describes, or null with no row. */
+export const podFromInstallation = (installation) => (installation ? podFrom({
+  type: installation.podType ?? installation.type ?? null,
+  publicRead: installation.publicRead,
+  communityListed: installation.communityListed,
+  joinPolicy: installation.joinPolicy,
+}) : null);
+
 /** Facts from the server's stamp, or null when the event carries none this CLI reads. */
 export const factsFromStamp = (event) => {
   const stamp = event?.payload?.accountUse;
@@ -207,12 +215,6 @@ export const factsFromFallback = ({ event, installation, ownerUserId = null }) =
       if (id) ids.push(id); else identified = false;
     }
   }
-  const pod = installation ? podFrom({
-    type: installation.podType ?? installation.type ?? null,
-    publicRead: installation.publicRead,
-    communityListed: installation.communityListed,
-    joinPolicy: installation.joinPolicy,
-  }) : null;
   return {
     source: 'fallback',
     ownerUserId: idOf(ownerUserId),
@@ -221,7 +223,7 @@ export const factsFromFallback = ({ event, installation, ownerUserId = null }) =
     requesterKind: identified ? 'human' : 'unknown',
     // Nothing on an older server says this, so a DM fails closed.
     requesterSharesTeamPod: null,
-    pod,
+    pod: podFromInstallation(installation),
   };
 };
 

@@ -14,6 +14,7 @@ import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
+import { digestConsumedBy } from './wakeOutcome';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -74,20 +75,6 @@ const OBJECT_ID_HEX = /^[a-f\d]{24}$/i;
 
 // How many unread ambient rows a wake quotes; the rest are counted, not shown.
 const DIGEST_FRAME_ROWS = 8;
-
-// Whether a wake's outcome means its seat read the digest it carried: a post,
-// an ack, a plain decline, or a reply the server reduced to silence.
-// `silent_or_empty` is what agentMessageService returns for an intentional
-// NO_REPLY (a suppressed runtime failure is `runtime_*_suppressed` instead), so
-// it is the seat's decision, not a refusal. Treating it as unread left a
-// silent seat's digest pending, and the hourly unread-digest wake re-woke it to
-// be silent again. A turn that printed nothing acks as
-// `empty-output`, which is not a read: that is what a silently failing seat
-// sends every turn, and reading on it would drain a backlog nobody saw
-// (#2753).
-const digestConsumedBy = (outcome?: string, reason?: string): boolean => outcome === 'posted'
-  || outcome === 'acknowledged'
-  || (outcome === 'no_action' && (!reason || reason === 'silent_or_empty'));
 
 // F705: native stops the kernel makes on purpose: the owner's daily spend cap
 // and the per-user daily ceiling. The person who asked is told, when someone

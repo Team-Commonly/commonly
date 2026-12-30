@@ -321,7 +321,7 @@ router.get('/install-link/:podId', listIntegrationsRateLimit, auth, async (req: 
   }
 });
 
-router.get('/binding/:podId', auth, async (req: AuthReq, res: Res) => {
+router.get('/binding/:podId', listIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
     const canManage = await canManagePod(podId || '', req.user?.id || '');

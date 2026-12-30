@@ -789,19 +789,12 @@ export const deliverChatReply = async ({
   // turn, so the reply was lost and its 10 events re-ran. A retry without an
   // override cannot succeed — every rung posts to the same guarded route.
   //
-  // CTO ruling: on the FIRST hold of a delivery, re-read the pod tail once,
-  // then post with `continueAnyway: true`, and keep the override for every
-  // later post in THIS delivery (remaining chunks, later rungs). The re-read
-  // is GET /messages at the route's 50-row cap with no `before`/`threadRootId`
-  // — the read that records a seen cursor (AgentSendFreshness.recordRead). It
-  // advances the cursor only when the page holds EVERY message since the last
-  // recorded read. The wrapper's own post-turn snapshot is that same read at
-  // limit 10, which is why a 12-message gap stayed unseen. So a re-read alone
-  // passes a normal post only while the gap is ≤ 50 and nothing lands between
-  // read and post; the override is what delivers, and the read records what
-  // the wrapper saw, exactly as its snapshots already do. One re-read and one
-  // override per delivery; a post that still fails throws to the next rung as
-  // before. Nothing here loops.
+  // On the first hold, this post and every later one in the same delivery (the
+  // remaining chunks, the later rungs) go out with `continueAnyway: true`. The
+  // run loop has already compared the pod with how the turn began and decided
+  // what goes out (F839, lib/reply-recheck.js). Nothing here reads the pod: a
+  // read would tell the server the agent has seen messages it hasn't, and its
+  // next turn would open without the notice that they are there.
   let freshnessOverride = false;
   let receiptDelivered = !receipt;
   const postOnce = async (rawBody) => {
@@ -820,14 +813,8 @@ export const deliverChatReply = async ({
       const unseen = error.body?.unseenCount;
       log(
         `reply held: ${Number.isFinite(unseen) ? unseen : 'some'} unseen message(s) in pod ${podId} `
-        + 'arrived during the turn — re-reading the pod once, then posting with continueAnyway (TASK-535)',
+        + 'the agent has not read — posting with continueAnyway',
       );
-      try {
-        await client.get(messagesPath, { limit: 50 });
-      } catch (readError) {
-        // The re-read is bookkeeping, not permission: the override delivers.
-        log(`pod re-read before the continueAnyway post failed (${readError.message}) — posting anyway`);
-      }
       return client.post(messagesPath, { ...body, continueAnyway: true });
     }
   };

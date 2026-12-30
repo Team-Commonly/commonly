@@ -117,7 +117,7 @@ describe('dispatchScheduledAgentHeartbeats step timings', () => {
 
   it('direct dispatch keeps its result shape', async () => {
     const result = await SchedulerService.dispatchAgentHeartbeats({ now: NOW });
-    expect(Object.keys(result).sort()).toEqual(['enqueued', 'scanned', 'skippedByInterval', 'skippedPending']);
+    expect(Object.keys(result).sort()).toEqual(['enqueued', 'scanned', 'skippedByInterval', 'skippedPending', 'skippedQuiet']);
   });
 });
 

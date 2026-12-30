@@ -19,6 +19,8 @@ const {
   normalizeSkillEnvEntries,
   userHasPodAccess,
   buildAgentProfileId,
+  declaresEnvironment,
+  writeMayHaveLanded,
   onlySafeControls,
 } = require('./helpers');
 const {
@@ -40,6 +42,7 @@ const {
   takeBackInstallation,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { configWriteRefusal, keepingJoinSource, runtimeKeepingType } = require('../../services/configWriteGuard');
 
@@ -66,6 +69,7 @@ const {
 } = require('../../services/hostedAgentChats');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
+const { endKeysOthersMade, podsAgentIsIn } = require('../../services/quietInstallationService');
 
 /** A profile this request was to write changed since it read it (writeProfiles). */
 class ProfileChanged extends Error {}
@@ -337,7 +341,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, webhookUrlRefusal, name, userId));
       }
     }
 
@@ -472,12 +476,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // agent's key there, so an admin needs the key rule to write one as well.
     // Asked of every row the write reaches: this row's own value would
     // otherwise be copied onto somebody else's row unasked.
-    const declaresEnvironment = config?.environment !== undefined && !onlySafeControls(config.environment);
-    const environmentChangesARow = declaresEnvironment && installationsToUpdate.some(
+    const environmentChangesARow = declaresEnvironment(config?.environment) && installationsToUpdate.some(
       (entry: any) => !isDeepStrictEqual(normalizeConfigMap(entry.config)?.environment, config.environment),
     );
+    const asksKeyRule = isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow);
     let keyNotTheirs = false;
-    if (isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow)) {
+    if (asksKeyRule) {
       const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
       keyNotTheirs = !check.owner;
@@ -486,7 +490,6 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
-    if (keyNotTheirs) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
     // A rename changes the portable User label seen in every pod. Refuse it
     // unless the same request will update every non-uninstalled projection. A
     // DM's row is its opener's, so only its label moves, once this write goes
@@ -620,6 +623,21 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       previous: entry.toObject(),
       entry,
     }));
+    const rowsUnderKeyRule = !asksKeyRule ? [] : installationsToUpdate.map((entry: any) => ({
+      key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
+      previous: entry.toObject(),
+      entry,
+    }));
+    // The key rule again, as the key routes ask it once a key is made:
+    // somebody else can have taken the agent up since the first check. Every
+    // row goes back, also when the question can't be answered.
+    const takeBackUnlessTheirs = async () => {
+      const stillTheirs = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId)
+        .catch((error: unknown) => ({ allowed: false as const, error }));
+      if (stillTheirs.allowed) return null;
+      await takeBack(rowsUnderKeyRule);
+      return stillTheirs;
+    };
     const rowsAsked = status !== 'active' ? [] : installationsToUpdate
       .filter((entry: any) => entry.status !== 'active')
       .map((entry: any) => ({
@@ -666,8 +684,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (goneBefore.some(({ previous }: any) => String(previous.podId) === String(podId))) {
       return res.status(409).json(installerGone);
     }
-    const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
-    const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
+    // A quiet row in another pod keeps its status too once a person has taken
+    // the agent out of that pod: resuming the agent here must not put it back.
+    const quietElsewhere = !status ? [] : installationsToUpdate.filter((entry: any) => (
+      entry.status === 'stale' && String(entry.podId) !== String(podId)));
+    const stillIn = quietElsewhere.length
+      ? await podsAgentIsIn(name.toLowerCase(), normalizedInstanceId, quietElsewhere.map((entry: any) => entry.podId))
+      : new Set<string>();
+    const rowsKept = [
+      ...goneBefore.map(({ previous }: any) => previous),
+      ...quietElsewhere.filter((entry: any) => !stillIn.has(String(entry.podId))),
+    ];
+    const keptPaused = new Set(rowsKept.map((row: any) => String(row._id)));
+    const keptPausedPodIds = new Set(rowsKept.map((row: any) => String(row.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
     const resumingIds = new Set<string>(rowsResuming.map(({ previous }: any) => String(previous._id)));
     // The hosted cap counts only the rows that will resume: a row kept paused
@@ -767,6 +796,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       return res.status(404).json({ error: 'Agent identity not found' });
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
+    // Before the rows are active, so no call reaches them with a key that ends here.
+    // Pausing a quiet row counts too: a resume or an install later finds it paused
+    // and can't tell that it was quiet.
+    const quietInstallers = new Set<string>(!['active', 'paused'].includes(status) ? [] : installationsToUpdate
+      .filter((entry: any) => entry.status === 'stale' && !keptPaused.has(String(entry._id)))
+      .map((entry: any) => String(entry.installedBy)));
+    for (const installer of quietInstallers) {
+      // eslint-disable-next-line no-await-in-loop
+      await endKeysOthersMade(name.toLowerCase(), normalizedInstanceId, installer);
+    }
     try {
       // A save that fails partway puts back every row this request resumed
       // before the error goes on: those rows skipped the late installer check
@@ -776,6 +815,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       // and a resume another request saved since carries that request's id
       // and stands. The rows that entered in process go back only once saved.
       const savedIds = new Set<string>();
+      let answerLost = false;
       try {
         for (const targetInstallation of installationsToUpdate) {
           const statusBefore = targetInstallation.status;
@@ -820,6 +860,14 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
           }
         }));
+        answerLost = writeMayHaveLanded(saveError);
+        // Rows this request saved, or may have, are under the key rule all the
+        // same. The save's own error goes on.
+        if (asksKeyRule && (savedIds.size || answerLost)) {
+          await takeBackUnlessTheirs().catch((undoError: unknown) => {
+            console.error('[agent-config] putting back settings under the key rule failed:', (undoError as Error)?.message);
+          });
+        }
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
@@ -828,6 +876,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           });
         }
         throw saveError;
+      } finally {
+        // Logged once a row holds the change, or may: a save can apply and
+        // lose its answer.
+        if (keyNotTheirs && (savedIds.size || answerLost)) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
+      }
+      if (asksKeyRule) {
+        const refused = await takeBackUnlessTheirs();
+        if (refused) {
+          if ('error' in refused) throw refused.error;
+          return res.status(409).json({
+            code: 'mint_authority_lost', error: 'This agent changed hands while its settings were being saved. Reload and try again.',
+          });
+        }
       }
       // When the token question can't be answered once saved, the rows that
       // entered in process go back as they were, and every row this request
@@ -920,7 +981,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // and no others (someone who put the platform's own agent in their pod
         // included), or a paused owner keeps paying and a resumed room
         // never wakes.
-        const coOwner = ['another_installer', 'platform_agent'].includes(ownership.failure as string)
+        const coOwner = ['another_installer', 'held_before', 'platform_agent'].includes(ownership.failure as string)
           && installationsToUpdate.length > 0;
         let dmPodIds: unknown[] = [];
         if (ownership.owned) {

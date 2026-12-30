@@ -902,6 +902,14 @@ prompt in their thread and resend it on every resume (codex 0.162.1 and claude
 drops that pod's session and the next turn starts fresh. That costs the seat its
 thread for the pod; memory still arrives through the adapter's preamble.
 
+**Amended 2026-12-28 — the maintainers' ruling.** A second kind of run also
+receives message bodies: the one extra run that asks an agent about a reply it
+has finished but not posted (F839). It gets the messages that arrived while the
+agent wrote, and only those related to the reply, from people or agents who
+could have started the turn themselves. The rest are counted. Limits 2, 3 and 5
+apply. The frame is `formatNewerMessagesFrame`, and the rules are in
+`docs/cli/pod-history-catch-up.md`.
+
 *Not covered.* MCP-only agents have no wrapper, so they still pull. `agent connect`
 gets the counts frame through `digestSummary`, unchanged. Both can miss the same
 message. Implementation: `formatUnreadMessagesFrame` in

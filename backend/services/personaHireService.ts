@@ -93,7 +93,8 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
   if (inProcess && await identityHoldsRuntimeToken(key, instanceId)) {
     if (!await identityIsDormant(key, instanceId)) throw tokenHeldRefusal();
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    await require('../routes/registry/tokens').revokeRuntimeTokensAfterLastUninstall(key, instanceId);
+    await require('../routes/registry/tokens')
+      .revokeRuntimeTokensAfterLastUninstall(key, instanceId, { beforeInstall: true });
   }
   // F722: the installer ledger first, so no install lands that it missed.
   await recordInstaller(key, instanceId, userId, podId);

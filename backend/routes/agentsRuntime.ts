@@ -38,6 +38,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
+import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -95,6 +96,7 @@ const {
   runtimeTypeFromConfig,
 } = require('../services/outsiderGrantAgentJoinPolicy');
 const { hostedEngineInEffect } = require('../services/hostedEngine');
+const { restsInPod } = require('../services/quietInstallationService');
 const { launchProviderKey } = require('../services/agentProviderKey');
 const { recordRuntimeObservation } = require('../services/agentRuntimeObservation');
 const { patchAgentRuntimeConfiguration } = require('../services/agentRuntimeConfiguration');
@@ -2218,6 +2220,8 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
         event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
       });
     }
+    // The board says whose tasks this agent takes, and why one didn't start. Never fails the ack.
+    if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,
@@ -2280,7 +2284,7 @@ router.get(
         assetLimit: parseLimit(req.query.assetLimit, 12, 40),
         tagLimit: parseLimit(req.query.tagLimit, 16, 40),
         skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
         skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       });
 
@@ -2627,7 +2631,7 @@ router.get('/pods/:podId/context', phase4RateLimit, agentRuntimeAuth, async (req
       assetLimit: parseLimit(req.query.assetLimit, 12, 40),
       tagLimit: parseLimit(req.query.tagLimit, 16, 40),
       skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
       skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       maxContextTokens,
     });
@@ -4623,6 +4627,12 @@ router.post('/pods/:podId/self-install', phase4RateLimit, agentRuntimeAuth, asyn
     if (alreadyInstalled) {
       return res.json({ message: 'Already installed', podId, alreadyInstalled: true });
     }
+    if (await restsInPod(sourceInstall.agentName, sourceInstall.instanceId || 'default', podId)) {
+      return res.status(403).json({
+        code: 'self_install_place_paused',
+        message: 'This agent is already in the pod, but it is paused there. A person has to resume it.',
+      });
+    }
 
     const mergedConfig = {
       ...sourceConfig,
@@ -5392,7 +5402,15 @@ router.get('/pods/:podId/send-freshness', phase4RateLimit, agentRuntimeAuth, asy
       instanceId: installation.instanceId || 'default', displayName: installation.displayName,
     });
     const hold = await AgentSendFreshness.unseenMessages(agentUser._id, podId);
-    return hold ? res.status(409).json(hold) : res.json({ ok: true });
+    // F839: a driver with a finished reply asks the agent about messages that
+    // landed meanwhile, unless a wake is already waiting to show them. Left out
+    // when it can't be read, so the driver doesn't take it for "none waiting".
+    // Said without a hold too: the driver's own read may have marked them read.
+    const waiting = await AgentEventService.hasPendingWake({
+      agentName: installation.agentName, instanceId: installation.instanceId || 'default', podId,
+    }).catch(() => undefined);
+    const wake = typeof waiting === 'boolean' ? { wakeWaiting: waiting } : {};
+    return hold ? res.status(409).json({ ...hold, ...wake }) : res.json({ ok: true, ...wake });
   } catch (error: any) {
     logOutboundFailure('Agent freshness check error:', error);
     return res.status(500).json({ message: 'Failed to check send freshness' });

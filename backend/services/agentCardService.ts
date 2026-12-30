@@ -37,6 +37,7 @@ const User = require('../models/User');
 const Pod = require('../models/Pod');
 const DecisionRequest = require('../models/DecisionRequest');
 const DMService = require('./dmService');
+const { hadAnotherPerson } = require('./agentHolder');
 const AgentIdentityService = require('./agentIdentityService');
 const { AgentInstallation } = require('../models/AgentRegistry');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -224,7 +225,10 @@ const loadContext = async (input: { agentName: string; instanceId: string; viewe
   const pods = await Pod.find({ _id: { $in: podIds } })
     .select('_id name type members createdBy publicRead communityListed joinPolicy').lean() as PodRow[];
   const typeOf = new Map(pods.map((pod) => [idOf(pod._id), String(pod.type || '')]));
-  const ownerId = ownerOf(bot, rows, typeOf);
+  const soleHolder = ownerOf(bot, rows, typeOf);
+  // Whoever is left of a copy another person had isn't its owner.
+  const ownerId = soleHolder && !bot.botMetadata?.ownerUserId && await hadAnotherPerson(soleHolder, name, instance)
+    ? null : soleHolder;
 
   const viewerUser = await User.findById(input.viewerId).select('_id role').lean() as { role?: string } | null;
   const isAdmin = viewerUser?.role === 'admin';

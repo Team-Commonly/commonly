@@ -45,10 +45,11 @@
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { installationIdentityFilter, installationIdentityFilterForNames } from './agentInstallationIdentity';
-import { identityNames, isPlatformAgent, resolveAgentType } from './agentNames';
+import { identityNames, isPersonRunBuiltIn, isPlatformAgent, resolveAgentType } from './agentNames';
 import { PERSONAL_POD_TYPES } from './podTypePolicyService';
 
-export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent';
+export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent'
+  | 'held_before';
 
 type OwnershipCheck =
   | { owned: true }
@@ -74,7 +75,7 @@ const recordedOwner = async (agentName: string, instanceId: string): Promise<str
 };
 
 /** The owner on the bot's record while their account is here, else the registry's publisher. Neither is a guest. */
-const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+export const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
   const owner = await recordedOwner(agentName, instanceId);
   // One a publisher's reader installed, or was handed, is that person's.
   if (owner === String(userId)) return true;
@@ -175,10 +176,28 @@ export const goneInstallers = async (installerIds: unknown[]): Promise<Set<strin
   return gone;
 };
 
-/** Whether the agent is on record as someone else's who is still here. Their rows can go with a pod; the record stays. */
-const recordedToAnother = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+/**
+ * Why the agent's record keeps it from being `userId`'s, read once. It is on
+ * record as someone else's who is still here (their rows can go with a pod; the
+ * record stays), or it is a built-in name another person has had, where whoever
+ * is left doesn't become the owner (services/agentHolder, hadAnotherPerson).
+ */
+export const recordFailure = async (
+  userId: unknown, agentName: string, instanceId: string,
+): Promise<OwnershipFailure | null> => {
   const owner = await recordedOwner(agentName, instanceId);
-  return Boolean(owner) && owner !== String(userId) && !(await goneInstallers([owner])).has(String(owner));
+  if (owner === String(userId)) return null;
+  if (owner && !(await goneInstallers([owner])).has(owner)) return 'another_installer';
+  if (!isPersonRunBuiltIn(agentName)) return null;
+  // Required here, since agentHolder reads this file.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { hadAnotherPerson, ownerOnAccount } = require('./agentHolder');
+  if (!await hadAnotherPerson(userId, agentName, instanceId)) return null;
+  // An account that was never marked as an agent's can name an owner too, and recordedOwner doesn't read it.
+  const unmarkedOwner = await ownerOnAccount(agentName, instanceId);
+  // Handed to them since the first read.
+  if (unmarkedOwner === String(userId)) return null;
+  return unmarkedOwner && !(await goneInstallers([unmarkedOwner])).has(unmarkedOwner) ? 'another_installer' : 'held_before';
 };
 
 const pausedPodRowsOfOthers = async (
@@ -313,6 +332,23 @@ const plainConfig = (config: unknown): Record<string, unknown> => {
   if (config instanceof Map) return Object.fromEntries(config);
   return config && typeof config === 'object' ? { ...(config as Record<string, unknown>) } : {};
 };
+const isPlainObject = (value: unknown): value is Record<string, unknown> => (
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+  && !(value instanceof Map) && typeof (value as { toHexString?: unknown }).toHexString !== 'function'
+);
+/**
+ * `now` with what a write changed (`before` to `left`) put back, wherever `now` still holds what
+ * the write left. It looks inside objects, so a later edit of one setting doesn't keep its neighbours.
+ */
+const withoutWrite = (now: unknown, left: unknown, before: unknown): unknown => {
+  if (sameValue(now, left)) return before;
+  if (!isPlainObject(now) || !isPlainObject(left)) return now;
+  const was = isPlainObject(before) ? before : {};
+  const names = new Set([...Object.keys(now), ...Object.keys(left), ...Object.keys(was)]);
+  const kept = [...names].map((name) => [name, withoutWrite(now[name], left[name], was[name])] as const)
+    .filter(([, value]) => value !== undefined);
+  return kept.length || isPlainObject(before) ? Object.fromEntries(kept) : before;
+};
 /** The config keys that decide whether a row runs in process (hostedEngine.configRunsInProcess). */
 const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
 
@@ -323,8 +359,8 @@ const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
  * a change that landed since (a handover's cutover, a reinstall) stands.
  *
  * `asLeft`, the row as the write saved it, keeps a later write's edits: a
- * field (and each config key) goes back only while it still holds what the
- * write left. The undo writes only the fields it changes, each only while it
+ * field (and each setting inside a config key) goes back only while it still
+ * holds what the write left. The undo writes only the fields it changes, each only while it
  * still holds the value just read, so an edit that lands between that read
  * and the write (whatever its timestamp) stands, and the undo reads again. If what is left would still run in process when `previous` did
  * not, the runtime, the hosted engine and the status go back regardless, so
@@ -394,12 +430,16 @@ export const takeBackInstallation = async (
     });
     const now = plainConfig(current.config);
     const config: Record<string, unknown> = { ...now };
+    // The later write's own runtime decides whether the row would stay in
+    // process, so that is asked of each key as a whole first.
+    const wholeKeys: Record<string, unknown> = { ...now };
     new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(now)]).forEach((name) => {
-      if (!sameValue(now[name], left[name])) return;
-      if (before[name] === undefined) delete config[name];
-      else config[name] = before[name];
+      const value = withoutWrite(now[name], left[name], before[name]);
+      if (value === undefined) delete config[name];
+      else config[name] = value;
+      if (sameValue(now[name], left[name])) wholeKeys[name] = before[name];
     });
-    if (inService(next.status, config) && !inService(previous.status, before)) {
+    if ([config, wholeKeys].some((kept) => inService(next.status, kept)) && !inService(previous.status, before)) {
       IN_PROCESS_CONFIG_KEYS.forEach((name) => {
         if (before[name] === undefined) delete config[name];
         else config[name] = before[name];
@@ -430,7 +470,21 @@ export const takeBackInstallation = async (
     );
     if (written.matchedCount) return;
   }
-  // Still moving after three reads: if the row runs in process and did not
+  // Still moving after three reads. A webhook address or an environment the
+  // write brought goes back by itself, whatever changes around it: each write
+  // here depends on that one setting alone.
+  const brought = [['runtime', 'webhookUrl'], ...Object.keys(plainConfig(left.environment)).map((name) => ['environment', name])]
+    .map(([name, setting]) => ({
+      path: `config.${name}.${setting}`, value: plainConfig(left[name])[setting], was: plainConfig(before[name])[setting],
+    }))
+    .filter(({ path, value, was }) => path.split('.').length === 3 && !path.includes('$')
+      && value !== undefined && value !== null && !sameValue(value, was));
+  for (const { path, value, was } of brought) {
+    // eslint-disable-next-line no-await-in-loop
+    await AgentInstallation.updateOne({ $and: [row, { [path]: { $eq: value } }] }, was === undefined
+      ? { $unset: { [path]: 1 } } : { $set: { [path]: was } });
+  }
+  // If the row runs in process and did not
   // before, what decides that goes back, and the rest stays as the later
   // writes left it.
   if (inService(previous.status, before)) return;
@@ -487,8 +541,10 @@ const otherInstallerFailure = async (
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
     .find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
-  if (!others && await recordedToAnother(ownerUserId, agentName, instanceId)) return 'another_installer';
-  if (!others) return isPlatformAgent(agentName) ? 'platform_agent' : null;
+  if (!others) {
+    return await recordFailure(ownerUserId, agentName, instanceId)
+      || (isPlatformAgent(agentName) ? 'platform_agent' : null);
+  }
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
   if (!others.installedBy) return 'unknown_installer';
@@ -507,7 +563,8 @@ export const ownsRuntimeIdentity = async (
   const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   if (other) return { owned: false, failure: other.installedBy ? 'another_installer' : 'unknown_installer' };
-  if (await recordedToAnother(ownerUserId, agentName, instanceId)) return { owned: false, failure: 'another_installer' };
+  const failure = await recordFailure(ownerUserId, agentName, instanceId);
+  if (failure) return { owned: false, failure };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
@@ -533,13 +590,18 @@ export const isGuestOfIdentity = async (
  * The same rule for what belongs to the identity whichever pod it runs in, its
  * memory and its name, where paused rows count: a paused installation is still
  * somebody's. `unknown_installer` comes first so an owner hears what to repair.
+ * `agentsAccount` leaves out the rows the agent installed itself. Only a quiet
+ * agent's wake passes it: for a key or a setting those rows still count.
  */
 export const ownsIdentityCountingPaused = async (
   ownerUserId: unknown,
   agentName: string,
   instanceId: string,
+  agentsAccount?: unknown,
 ): Promise<OwnershipCheck> => {
-  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, PLACED_ROWS);
+  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, (
+    agentsAccount ? { ...PLACED_ROWS, installedBy: { $ne: agentsAccount } } : PLACED_ROWS
+  ));
   if (installations.some((installation) => !installation.installedBy)) {
     return { owned: false, failure: 'unknown_installer' };
   }
@@ -547,7 +609,8 @@ export const ownsIdentityCountingPaused = async (
     return { owned: false, failure: 'another_installer' };
   }
   if (!installations.length) return { owned: false, failure: 'owner_installation_missing' };
-  if (await recordedToAnother(ownerUserId, agentName, instanceId)) return { owned: false, failure: 'another_installer' };
+  const failure = await recordFailure(ownerUserId, agentName, instanceId);
+  if (failure) return { owned: false, failure };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
@@ -577,7 +640,7 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
-type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
+export type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
 
 /** The rows whose installer is gone by now (deleted, or a deletion under way). */
 const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
@@ -642,7 +705,7 @@ const askAgainOrPutBack = async <T>(resumed: MovingRow[], resumeOp: string, look
  * row beside a token, one a grant now keeps out of its pod, or a hosted row
  * past its owner's cap.
  */
-const rowMayResume = async (
+export const rowMayResume = async (
   agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
 ): Promise<boolean> => {
   if (row.installedBy && (await goneInstallers([row.installedBy])).has(String(row.installedBy))) return false;
@@ -862,10 +925,13 @@ export const adminKeyCheck = async (
   const Pod = require('../models/Pod');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentIdentityService = require('./agentIdentityService');
-  const bot = await User.findOne({
-    username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
-    isBot: true,
-  }).select('_id botMetadata.ownerUserId').lean();
+  const { buildAgentEmail, isAgentOwnedRow } = AgentIdentityService;
+  const type = resolveAgentType(agentName);
+  const named = await User.findOne({ username: AgentIdentityService.buildAgentUsername(type, instanceId) })
+    .select('_id isBot email botType botMetadata.agentName botMetadata.ownerUserId').lean();
+  // Accounts from before agents were marked `isBot` count too.
+  const bot = named && (named.isBot || named.botMetadata?.ownerUserId
+    || isAgentOwnedRow(named, buildAgentEmail(type, instanceId))) ? named : null;
   const recorded = bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
   if (recorded === String(adminId)) return { allowed: true, owner: true };
   if (recorded && !(await goneInstallers([recorded])).has(recorded)) {
@@ -893,11 +959,11 @@ export const adminKeyCheck = async (
     !(pod.members || []).some((member) => String(member) === String(adminId))
   ));
   if (without) return { allowed: false, failure: 'in_direct_chat' };
-  // An agent nobody has yet is about to be this admin's. A row a mention wrote
-  // is nobody's claim to it.
-  const theirs = inPods.some((row) => String(row.installedBy) === String(adminId)
-    && row.config?.autoJoinSource !== 'mention-resolution');
-  return { allowed: true, owner: !bot || theirs };
+  // An agent nobody has yet is about to be this admin's. Any other is theirs by
+  // the rule everybody else's keys take; one that can't be read is logged.
+  if (!bot && !others.length) return { allowed: true, owner: true };
+  const own = await ownsRuntimeIdentity(adminId, agentName, instanceId).then((check) => check.owned, () => false);
+  return { allowed: true, owner: own };
 };
 
 /** User-facing refusal for an admin, for a key, a webhook URL and an environment. */
@@ -910,8 +976,12 @@ export const adminKeyRefusal: Record<AdminKeyRefusal, string> = {
     'This agent is in a direct chat you are not in, so an administrator can\'t get its key, or set its webhook URL or environment.',
 };
 
+/** The same without a suggested name, for a route that answers in its own shape (services/ownershipRefusal has the full one). */
+const HELD_BEFORE = 'More than one person has used this agent, so nobody owns it. To run your own, install it under a different name.';
+
 /** User-facing refusal for the token routes. */
 export const runtimeCredentialRefusal: Record<OwnershipFailure, string> = {
+  held_before: HELD_BEFORE,
   owner_installation_missing: 'Only the user who installed this agent can issue or revoke its runtime tokens.',
   another_installer: 'This agent is also installed by another user, so no single user can hold its runtime tokens.',
   unknown_installer:
@@ -925,6 +995,7 @@ export const runtimeCredentialRefusal: Record<OwnershipFailure, string> = {
  * with `outcome: 'posted'` is posted AS the agent identity.
  */
 export const webhookUrlRefusal: Record<OwnershipFailure, string> = {
+  held_before: HELD_BEFORE,
   owner_installation_missing: 'Only the user who installed this agent can set its webhook URL.',
   another_installer: 'This agent is also installed by another user, so no single user can set its webhook URL. '
     + 'Install it under a different name to use your own webhook.',

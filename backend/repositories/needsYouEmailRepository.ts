@@ -153,12 +153,15 @@ export async function setNeedsYouEmailStatus(id: unknown, fields: NeedsYouStatus
  * delayed line in a digest, so the lookup does not read a copy that can lag.
  * In pg it reads Postgres, which is then the only store.
  */
-export async function findNeedsYouClick(token: string): Promise<{ _id: unknown; attentionItemId: unknown } | null> {
+export async function findNeedsYouClick(
+  token: string,
+): Promise<{ _id: unknown; attentionItemId: unknown; recipientUserId: unknown } | null> {
   const row = storeMode(NAME) !== 'pg'
-    ? await NeedsYouEmail.findOne({ clickToken: token }).select('+clickToken attentionItemId')
-    : await needsYouEmailStore().findOneWhere({ clickToken: token }, { fields: ['attentionItemId'] });
+    ? await NeedsYouEmail.findOne({ clickToken: token }).select('+clickToken attentionItemId recipientUserId')
+    : await needsYouEmailStore().findOneWhere({ clickToken: token }, { fields: ['attentionItemId', 'recipientUserId'] });
   if (!row) return null;
-  return { _id: row._id, attentionItemId: (row as { attentionItemId?: unknown }).attentionItemId };
+  const { attentionItemId, recipientUserId } = row as { attentionItemId?: unknown; recipientUserId?: unknown };
+  return { _id: row._id, attentionItemId, recipientUserId };
 }
 
 /**

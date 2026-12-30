@@ -40,12 +40,13 @@ const { UNKNOWN_TOKEN_SCOPES, tokenScopesFor } = require('../../services/agentTo
 const { hash: hashToken } = require('../../utils/secret');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
+const { logAdminTokenIssue } = require('../../services/auditService');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
 const { isPlatformAgent } = require('../../services/agentNames');
-const { logAdminTokenIssue } = require('../../services/auditService');
 const {
   adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity, runtimeCredentialRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 
 // Inlined per-route limiter on this DB-touching handler. The previous version
 // of this comment credited the clean CodeQL status to the query "only
@@ -202,17 +203,20 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     const stillAuthorized = async () => (callerIsAdmin
       ? (await adminCheck()).allowed
       : (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true);
-    let keyNotTheirs = false;
     if (callerIsAdmin) {
       const check = await adminCheck();
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
-      keyNotTheirs = !check.owner;
     } else {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: runtimeCredentialRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, runtimeCredentialRefusal, name, userId));
       }
     }
+    // A key an admin makes for an agent they don't own is logged once there is
+    // one. Whose it is gets read here, before anything is made.
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = callerIsAdmin && await ownsRuntimeIdentity(userId, keyName, normalizedInstanceId)
+      .then((check: { owned?: boolean }) => check?.owned !== true, () => true);
 
     // Refused before any token is minted or rotated. Nothing runs a moltbot any
     // more, so a provision would record an agent as provisioned that never starts.
@@ -222,7 +226,6 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       });
       return res.status(410).json(RUNTIME_RETIRED_BODY);
     }
-    if (keyNotTheirs) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
 
     let agentUser = await AgentIdentityService.getOrCreateAgentUser(name.toLowerCase(), {
       instanceId: normalizedInstanceId,
@@ -275,6 +278,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         if (runtimeIssued.token) await revokeRuntimeTokenEverywhere(hashToken(runtimeIssued.token));
         throw userTokenError;
       }
+    }
+    if (adminOnly && (runtimeIssued?.token || userIssued?.token)) {
+      await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     }
 
     let eagerDmPod = null;

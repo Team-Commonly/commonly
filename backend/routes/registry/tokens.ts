@@ -333,19 +333,92 @@ export const disconnectIdentity = (agentName: string, instanceId: string): void 
 };
 
 /**
+ * Ends the bearers of a quiet identity that weren't made by `ownerUserId` or an
+ * admin who may have its key (makersItAnswersTo). One with no maker on record ends too, unless
+ * `keepUnrecorded`: older keys have none, and the agent's own may be one.
+ */
+export const revokeIdentityTokensNotFor = async (
+  ownerUserId: string, agentName: string, instanceId: string,
+  { keepUnrecorded = false }: { keepUnrecorded?: boolean } = {},
+): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { makersItAnswersTo } = require('../../services/quietInstallationService');
+  const read = await readIdentityTokens(agentName, instanceId);
+  const records = await AgentCredential.find({
+    kind: 'runtime',
+    status: 'active',
+    $or: [{ tokenHash: { $in: read.runtime.hashes } }, { _id: { $in: read.runtime.ledgerIds } }],
+  }).select('_id tokenHash ownerUserId').lean() as Array<{ _id: unknown; tokenHash?: string; ownerUserId?: unknown }>;
+  const agentUser = read.userTokenHash
+    ? await User.findOne({ _id: read.agentUserId, apiTokenHash: read.userTokenHash }).select('apiTokenIssuedBy').lean()
+    : null;
+  const userTokenMaker = agentUser?.apiTokenIssuedBy;
+  const makers = [...records.map((row) => row.ownerUserId), userTokenMaker];
+  const kept = await makersItAnswersTo(agentName, instanceId, ownerUserId, makers);
+  // The agent itself made no key. It is on record as the installer of a pod it
+  // joined on its own, so such a record says nothing about who did.
+  const ends = (maker: unknown) => (
+    maker && String(maker) !== String(read.agentUserId) ? !kept.has(String(maker)) : !keepUnrecorded
+  );
+  const makerOfHash = new Map(records.map((row) => [row.tokenHash, row.ownerUserId]));
+  const makerOfId = new Map(records.map((row) => [String(row._id), row.ownerUserId]));
+  const runtime = {
+    hashes: read.runtime.hashes.filter((tokenHash) => ends(makerOfHash.get(tokenHash))),
+    ledgerIds: read.runtime.ledgerIds.filter((id) => ends(makerOfId.get(String(id)))),
+  };
+  const userTokenHash = read.userTokenHash && ends(userTokenMaker) ? read.userTokenHash : null;
+  if (!runtime.hashes.length && !runtime.ledgerIds.length && !userTokenHash) return;
+  await revokeIdentityTokensRead({ agentUserId: read.agentUserId, runtime, userTokenHash });
+  disconnectIdentity(agentName, instanceId);
+};
+
+/**
  * A portable identity keeps its User and memory, but no bearer after its last
  * uninstall. Every row counts, under each name the identity goes by: a row
  * from before instance ids were stored (no instanceId) is the default
  * instance's, and while one is active the bearer stays (F760).
+ *
+ * A quiet row the agent's next call would wake keeps the keys its owner made, or an
+ * admin who may have its key: removing the agent from another pod doesn't end that place. Only
+ * those: the last pod may have been someone else's install of the same name, and
+ * a key that person made must not wake this one. `leftPodId` is the pod a person just took the
+ * agent out of, where its quiet rows end as well. An install passes
+ * `beforeInstall`, and there nothing quiet counts: whoever installs the name may
+ * be someone else, and a key from before must not work in their pod.
  */
-export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, instanceId: string): Promise<void> => {
+export const revokeRuntimeTokensAfterLastUninstall = async (
+  agentName: string, instanceId: string,
+  { beforeInstall = false, leftPodId }: { beforeInstall?: boolean; leftPodId?: unknown } = {},
+): Promise<void> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { AgentInstallation } = require('../../models/AgentRegistry');
   const instance = instanceId || 'default';
-  const activeCount = await AgentInstallation.countDocuments({
-    ...installationIdentityFilterForNames(identityNames(agentName), instance), status: 'active',
-  }).collation(RUNTIME_INSTALLATION_COLLATION);
+  const rows = installationIdentityFilterForNames(identityNames(agentName), instance);
+  if (leftPodId) {
+    await AgentInstallation.updateMany(
+      { ...rows, podId: leftPodId, status: 'stale' }, { $set: { status: 'uninstalled' } },
+    ).collation(RUNTIME_INSTALLATION_COLLATION);
+  }
+  const activeCount = await AgentInstallation.countDocuments({ ...rows, status: 'active' })
+    .collation(RUNTIME_INSTALLATION_COLLATION);
   if (activeCount) return;
+  if (!beforeInstall) {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { wakeableAgent } = require('../../services/quietInstallationService');
+    for (const name of identityNames(agentName)) {
+      // eslint-disable-next-line no-await-in-loop
+      const quiet = await wakeableAgent(name, instance);
+      if (quiet) {
+        // eslint-disable-next-line no-await-in-loop
+        await revokeIdentityTokensNotFor(quiet.owner, agentName, instance);
+        return;
+      }
+    }
+  }
   await revokeEveryIdentityToken(agentName, instance);
   // F840: the User row stays, so why its last run stopped is cleared here.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -537,6 +610,15 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     existingToken = sibling?.token || null;
     backfillOwner = Boolean(sibling && issuer?.ownerUserId
       && String(sibling.installedBy) === String(issuer.ownerUserId));
+  }
+  // Nor while someone else has a quiet place under the name: the key may be
+  // theirs, and recorded as the caller's it couldn't wake it.
+  if (backfillOwner && issuer?.ownerUserId && installation?.agentName) {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { quietForSomeoneElse } = require('../../services/quietInstallationService');
+    backfillOwner = !(await quietForSomeoneElse(
+      installation.agentName, installation.instanceId || 'default', issuer.ownerUserId,
+    ));
   }
   if (existingToken) {
     // Backfill a credential row for the pre-substrate token so the existing
@@ -851,6 +933,7 @@ module.exports = {
   revokeEveryIdentityToken,
   readIdentityTokens,
   revokeIdentityTokensRead,
+  revokeIdentityTokensNotFor,
   disconnectIdentity,
   revokeAgentUserToken,
   issueRuntimeTokenForAgent,

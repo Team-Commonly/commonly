@@ -216,6 +216,47 @@ describe('PodContextService', () => {
     });
   });
 
+  // F823: a read that names no mode generates nothing. Generating is a model
+  // call that rewrites the pod's skills, so a caller asks for it by name.
+  it.each([
+    ['no skillMode', {}],
+    ['an undefined skillMode', { skillMode: undefined }],
+    ['a skillMode it does not know', { skillMode: 'llmm' }],
+  ])('generates no skills for %s, and still returns the installed and saved ones', async (_name, mode) => {
+    mockPodFindById({ _id: 'pod-1', name: 'Pod', type: 'chat', members: ['agent-user'] });
+    mockSummaryFind([]);
+    mockLatestSkill(null);
+    const installed = {
+      _id: 'skill-in', podId: 'pod-1', type: 'skill', title: 'Skill: deploys', content: 'how we deploy',
+      sourceType: 'imported-skill', metadata: { skillKey: 'deploys' },
+    };
+    const generated = {
+      _id: 'skill-gen', podId: 'pod-1', type: 'skill', title: 'Skill: guess', content: 'a generated one',
+      sourceType: 'llm-skill', metadata: { skillKey: 'guess' },
+    };
+    const saved = {
+      _id: 'skill-saved', podId: 'pod-1', type: 'skill', title: 'Skill: triage', content: 'how we triage',
+      sourceType: null,
+    };
+    PodAsset.find.mockImplementation((query) => {
+      if (query?.type === 'skill') {
+        if (query.sourceType === 'imported-skill') return buildFindChain([installed]);
+        const leftOut = query.sourceType?.$nin || [];
+        return buildFindChain([installed, generated, saved].filter((skill) => !leftOut.includes(skill.sourceType)));
+      }
+      return buildFindChain([]);
+    });
+
+    const result = await PodContextService.getPodContext({
+      podId: 'pod-1', userId: 'agent-user', task: 'deploy the site', ...mode,
+    });
+
+    expect(PodSkillService.synthesizeSkills).not.toHaveBeenCalled();
+    expect(result.skillModeUsed).toBe('none');
+    expect(result.skillWarnings).toEqual([]);
+    expect(result.skills.map((skill) => skill._id)).toEqual(['skill-in', 'skill-saved']);
+  });
+
   // Skills are visible to the whole pod, so an agent's private assets (its
   // own MEMORY.md above all, which now always leads the page) never feed them.
   it('keeps an agent\'s private assets out of skill synthesis', async () => {

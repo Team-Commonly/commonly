@@ -5,7 +5,7 @@ jest.mock('../../../middleware/apiTokenScopes', () => ({
   requireApiTokenScopes: () => (req, res, next) => next(),
 }));
 
-jest.mock('../../../services/agentEventService', () => ({}));
+jest.mock('../../../services/agentEventService', () => ({ hasPendingWake: jest.fn(async () => false) }));
 jest.mock('../../../services/agentIdentityService', () => ({
   buildAgentUsername: jest.fn((agentName, instanceId = 'default') => (
     instanceId === 'default' ? agentName : `${agentName}-${instanceId}`
@@ -59,6 +59,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
 const DMService = require('../../../services/dmService');
 const AgentMessageService = require('../../../services/agentMessageService');
 const AgentSendFreshness = require('../../../services/agentSendFreshness');
+const AgentEventService = require('../../../services/agentEventService');
 const PodContextService = require('../../../services/podContextService');
 const File = require('../../../models/File');
 const { getObjectStore } = require('../../../services/objectStore');
@@ -545,7 +546,39 @@ describe('attachment freshness', () => {
     const res = response();
     await handler(req, res);
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json).toHaveBeenCalledWith(hold);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining(hold));
+  });
+
+  // F839: a driver holding a finished reply asks here whether the agent is
+  // about to see the unread messages anyway, in a turn of their own.
+  describe('whether another wake is waiting', () => {
+    const hold = { code: 'unseen_messages', unseenCount: 1 };
+    const answer = async (unseen = hold) => {
+      AgentSendFreshness.unseenMessages.mockResolvedValueOnce(unseen);
+      const res = response();
+      await getRouteHandler('/pods/:podId/send-freshness', 'get')(req, res);
+      return res.json.mock.calls[0][0];
+    };
+
+    it.each([true, false])('the hold says %s, for this agent in this pod', async (waiting) => {
+      AgentEventService.hasPendingWake.mockResolvedValueOnce(waiting);
+      expect(await answer()).toEqual({ ...hold, wakeWaiting: waiting });
+      expect(AgentEventService.hasPendingWake).toHaveBeenCalledWith({
+        agentName: installation.agentName, instanceId: installation.instanceId || 'default', podId: 'pod-1',
+      });
+    });
+
+    it('a failed read leaves it out and still answers the hold', async () => {
+      AgentEventService.hasPendingWake.mockRejectedValueOnce(new Error('mongo down'));
+      expect(await answer()).toEqual(hold);
+    });
+
+    // The driver's own read may be what marked the messages read.
+    it('is said with nothing unread too, and left out when it cannot be read', async () => {
+      AgentEventService.hasPendingWake.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('mongo down'));
+      expect(await answer(null)).toEqual({ ok: true, wakeWaiting: true });
+      expect(await answer(null)).toEqual({ ok: true });
+    });
   });
 
   it('keeps a published file card outside any cleanup route', async () => {
@@ -678,7 +711,7 @@ describe('send freshness through real legacy-token HTTP authentication', () => {
   });
   it('resolves a canonical identity when legacy auth has no bot User and returns freshness', async () => {
     await request(app).get('/api/agents/runtime/pods/pod-1/send-freshness')
-      .set('Authorization', `Bearer ${token}`).expect(200, { ok: true });
+      .set('Authorization', `Bearer ${token}`).expect(200, { ok: true, wakeWaiting: false });
     expect(Identity.getOrCreateAgentUser).toHaveBeenCalledWith('openclaw', {
       instanceId: 'legacy', displayName: undefined,
     });

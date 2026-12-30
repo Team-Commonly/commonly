@@ -22,6 +22,7 @@ const {
   communityDiscoverQuery,
   defaultListingTypeFilter,
   isDirectlyJoinable,
+  withoutWorkingState,
 } = require('../services/podListing');
 const User = require('../models/User');
 const { validatePodParent } = require('../services/podParentService');
@@ -380,7 +381,9 @@ exports.getAllPods = async (req: any, res: any) => {
       }
     }
 
-    return res.json(pods);
+    // The admin listing says which pods there are, not what's in the ones the
+    // admin isn't in.
+    return res.json(isAdminListing ? pods.map((p: any) => withoutWorkingState(p, req.userId)) : pods);
   } catch (err: any) {
     console.error(err.message);
     return res.status(500).json({ error: 'Server Error' });
@@ -486,13 +489,16 @@ const withAgentLabels = (plain: any) => ({
 // official agent names nobody: whoever made the pod installed it. A gone owner
 // is left out. `ownedByViewer` tells the reader which agents are theirs, as a
 // flag: either owner counts (the installer here, or the identity's owner), and
-// nobody gets an owner's id.
+// nobody gets an owner's id. `tasksOnlyFrom` names the person whose tasks the
+// agent starts, for one that refuses anyone else's, so the board can say it
+// before a teammate edits one.
 const agentOwnersOf = async (podId: unknown, members: any[]): Promise<Map<string, AgentOwners>> => {
   const candidates = members.filter((member: any) => member?.isBot && !member.botMetadata?.officialAgent);
   return ownersForPod(podId, candidates);
 };
 const agentOwnerNames = async (ownerOf: Map<string, AgentOwners>): Promise<Map<string, string>> => {
-  const ownerIds = [...new Set([...ownerOf.values()].map(displayOwnerId).filter((id): id is string => Boolean(id)))];
+  const ownerIds = [...new Set([...ownerOf.values()].flatMap((owners) => [displayOwnerId(owners), owners.tasksOnlyFrom?.userId])
+    .filter((id): id is string => Boolean(id)))];
   if (!ownerIds.length) return new Map();
   const owners = await User.find({ _id: { $in: ownerIds } }).select('username displayName').lean() as Array<{
     _id: unknown; username?: string; displayName?: string;
@@ -509,7 +515,14 @@ const withAgentOwners = (
     const owners = ownerOf.get(String(member?._id));
     const ownerName = owners ? names.get(displayOwnerId(owners) || '') : undefined;
     if (!owners || !ownerName) return member;
-    return { ...member, ownerName, ...(isOwner(owners, viewerId) ? { ownedByViewer: true } : {}) };
+    const only = owners.tasksOnlyFrom;
+    const onlyName = only && names.get(only.userId);
+    return {
+      ...member,
+      ownerName,
+      ...(isOwner(owners, viewerId) ? { ownedByViewer: true } : {}),
+      ...(onlyName ? { tasksOnlyFrom: { name: onlyName, isYou: only.userId === viewerId, assignee: only.assignee } } : {}),
+    };
   }),
 });
 
@@ -706,7 +719,7 @@ exports.updatePodParent = async (req: any, res: any) => {
       }
       throw saveError;
     }
-    return res.json(pod);
+    return res.json(withoutWorkingState(pod, userId));
   } catch (err: any) {
     console.error('Error changing pod parent:', err.message);
     return res.status(500).json({ code: 'pod_parent_update_failed', msg: 'Server Error' });
@@ -1010,7 +1023,6 @@ exports.deletePod = async (req: any, res: any) => {
     if (!isCreator && !isGlobalAdmin) {
       return res.status(401).json({ msg: 'Not authorized to delete this pod' });
     }
-    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
 
     // F659: the delete claims the pod before anything goes, while the creator
     // read above still holds it, and never while another delete's claim
@@ -1046,6 +1058,9 @@ exports.deletePod = async (req: any, res: any) => {
         return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
       }
     }
+    // Once the pod is this delete's, and before the cascade: a delete that
+    // stops partway has removed things too.
+    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
     try {
       await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });
     } catch (cascadeError) {

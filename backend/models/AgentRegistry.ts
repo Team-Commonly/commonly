@@ -226,6 +226,8 @@ export interface IAgentInstallationRegistry extends Document {
   /** Set on an ended row Commonly ran, once the agent left its direct chats (hostedAgentChats). Gone when the row comes back. */
   hostedChatsLeftAt?: Date;
   lastFoundWorkAt?: Date | null;
+  /** When the scheduler last found nothing new here, for `config.heartbeatOnlyWhenNew`. */
+  heartbeatCheckedAt?: Date;
   installedBy: Types.ObjectId;
   /**
    * F659: the generation of the last handover run that rewrote installedBy.
@@ -310,6 +312,7 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     hostedChatsLeftAt: { type: Date },
     // CAS throttle for the kernel's unclaimed-work nudge, per seat and pod.
     lastFoundWorkAt: { type: Date, default: null },
+    heartbeatCheckedAt: { type: Date },
     installedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     ownershipFence: { type: Number },
     skillLoad: {
@@ -580,10 +583,14 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
    * read and the save is kept, not overwritten.
    */
   keepStoredConfig?: string[];
+  /** Leaves the DM rows the agent left with to the caller, who may still undo this install (reviveDmRows). */
+  leaveDmRows?: boolean;
+  /** The caller's own stamp for the row, so it can find what it wrote when the answer is lost. */
+  resumeOp?: string;
 }) {
   const {
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName, stampInstaller,
-    keepStoredConfig = [],
+    keepStoredConfig = [], leaveDmRows = false, resumeOp,
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
@@ -640,7 +647,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     // write, so a failed resume's put-back can't pause it again. Marked by
     // hand: when the row had no stamp at read, assigning undefined is no
     // change to the document, and a resume can stamp it before this save.
-    existing.resumeOp = undefined;
+    existing.resumeOp = resumeOp;
     existing.markModified('resumeOp');
     // Likewise: marked as left after this read, the mark would outlive the return.
     existing.hostedChatsLeftAt = undefined;
@@ -663,14 +670,14 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       existing.$where = previousWhere;
     }
     // eslint-disable-next-line no-await-in-loop
-    await reviveDmRows(this, agentName, instanceId, rowConfig);
+    if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, rowConfig);
     return saved;
   }
   const created = await this.create({
     agentName: agentName.toLowerCase(), podId, instanceId, displayName, version, config, scopes, installedBy,
-    githubIssueWrite: githubIssueWrite === true,
+    githubIssueWrite: githubIssueWrite === true, ...(resumeOp ? { resumeOp } : {}),
   });
-  await reviveDmRows(this, agentName, instanceId, config);
+  if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, config);
   return created;
 };
 

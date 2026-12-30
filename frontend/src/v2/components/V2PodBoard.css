@@ -548,6 +548,26 @@
   font-weight: 500;
 }
 
+.v2-board__title-row { display: flex; align-items: flex-start; gap: 12px; }
+.v2-board__title-row .v2-board__drawer-title { flex: 1; min-width: 0; }
+.v2-board__edit-button { position: relative; flex: none; }
+.v2-board__edit { display: grid; gap: 12px; }
+.v2-board__edit .v2-board__field { margin-bottom: 0; }
+.v2-board__edit textarea { resize: vertical; }
+.v2-board__edit-actions { display: flex; gap: 8px; }
+.v2-board__agent-line { margin: 0; font-size: 13px; line-height: 18px; color: var(--v2-text-secondary); }
+.v2-board__replaced summary { width: max-content; color: var(--v2-text-muted); cursor: pointer; }
+.v2-board__replaced summary:focus-visible { outline: none; box-shadow: var(--v2-focus-ring); }
+.v2-board__replaced .v2-board__replaced-remove { margin-top: 8px; }
+.v2-board__replaced-removed { display: block; width: fit-content; color: var(--v2-text-muted); }
+.v2-board__replaced-removed:focus-visible, .v2-board__changed:focus-visible { outline: none; box-shadow: var(--v2-focus-ring); }
+.v2-board__changed { display: grid; gap: 8px; }
+.v2-board__changed dl { display: grid; gap: 2px; margin: 0; font-size: 13px; line-height: 18px; }
+.v2-board__changed dt { font-size: 12px; font-weight: 600; color: var(--v2-text-secondary); }
+.v2-board__changed dd { margin: 0; color: var(--v2-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.v2-board__changed dd + dt { margin-top: 6px; }
+.v2-board__replaced p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .v2-board__detail-notes {
   font-size: 13.5px;
   color: var(--v2-text-secondary);
@@ -667,6 +687,10 @@
   .v2-feature--board .v2-modal.v2-board__drawer { width: 100%; height: auto; border-radius: 6px 6px 0 0; }
   .v2-root button.v2-board__status-option { min-height: 44px; padding: 0 14px; }
   .v2-root button.v2-board__updates-toggle { min-height: 44px; }
+  .v2-board__edit-button::after { content: ''; position: absolute; inset: -8px; }
+  .v2-feature--board .v2-board__edit-actions .v2-board__key { height: 44px; padding: 0 16px; }
+  .v2-board__replaced summary { padding: 13px 0; }
+  .v2-feature--board .v2-board__replaced .v2-board__replaced-remove { height: 44px; padding: 0 16px; }
   .v2-board__grab { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--v2-border-soft); margin: 8px auto 0; flex-shrink: 0; }
   .v2-board__ownership { grid-template-columns: 104px minmax(0, 1fr); }
   .v2-root button.v2-board__more-item { min-height: 44px; }

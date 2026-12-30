@@ -130,6 +130,11 @@ const LEGACY_RUNTIME_RENAME: Record<string, string> = {
 // runtime metadata without receiving the webhook signing secret.
 const AGENT_RUNTIME_SECRET_CONFIG_KEYS = ['webhookSecret'];
 
+// The user id of the person whose tasks an own-machine agent takes
+// (services/ownerTaskWakeService.ts). Every member of the pod can read this
+// projection, and nobody gets an agent owner's id from it.
+const AGENT_RUNTIME_OWNER_KEYS = ['tasksOnlyFrom'];
+
 const normalizeRuntimeIdentity = (rest: any, agentName?: string) => {
   let runtimeType: string | undefined = rest.runtimeType ? String(rest.runtimeType) : undefined;
   let host: 'cloud' | 'byo' | undefined = rest.host === 'byo' || rest.host === 'cloud' ? rest.host : undefined;
@@ -165,7 +170,7 @@ const normalizeRuntimeIdentity = (rest: any, agentName?: string) => {
 const sanitizeRuntimeConfig = (runtimeConfig: any, agentName?: string) => {
   const cfg = runtimeConfig && typeof runtimeConfig === 'object' ? runtimeConfig : {};
   const { authProfiles, skillEnv, ...rest } = cfg;
-  AGENT_RUNTIME_SECRET_CONFIG_KEYS.forEach((key) => { delete rest[key]; });
+  [...AGENT_RUNTIME_SECRET_CONFIG_KEYS, ...AGENT_RUNTIME_OWNER_KEYS].forEach((key) => { delete rest[key]; });
   const providers = authProfiles && typeof authProfiles === 'object'
     ? Array.from(new Set(
       Object.values(authProfiles)
@@ -693,7 +698,26 @@ const onlySafeControls = (environment: any): boolean => Boolean(environment && t
     && !Array.isArray(environment.sandbox)
     && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
 
+/**
+ * Whether this changes more than the model controls, so an admin needs the key
+ * rule to write it. An empty `sandbox` does: it takes the stored one away.
+ */
+const declaresEnvironment = (environment: any): boolean => environment !== undefined
+  && (!onlySafeControls(environment) || ('sandbox' in environment && !environment.sandbox));
+
+/**
+ * Whether a failed write of an installation may still have landed. A missed
+ * filter, a refused value, a duplicate and an active row all say it didn't;
+ * any other failure can be a lost answer.
+ */
+const writeMayHaveLanded = (error: any): boolean => (
+  !['DocumentNotFoundError', 'VersionError', 'ValidationError'].includes(error?.name)
+  && error?.code !== 11000 && error?.message !== 'Agent already installed'
+);
+
 module.exports = {
+  writeMayHaveLanded,
+  declaresEnvironment,
   onlySafeControls,
   parseVerifiedFilter,
   escapeRegExp,
