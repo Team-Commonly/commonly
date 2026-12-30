@@ -12,8 +12,8 @@ import { createHash } from 'crypto';
 import AgentCredential from '../models/AgentCredential';
 import Machine from '../models/Machine';
 import { AgentInstallation } from '../models/AgentRegistry';
-import { isPlatformAgent, platformAgentNames } from '../services/agentNames';
-import { ownsRuntimeIdentity, standingInstaller } from '../services/runtimeIdentityOwnership';
+import { platformAgentNames } from '../services/agentNames';
+import { ownsRuntimeIdentity } from '../services/runtimeIdentityOwnership';
 import { revokeRuntimeTokenEverywhere } from './registry/tokens';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -75,12 +75,9 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
       // authoritative. Import their metadata once so list/revoke can use the
       // same credential id and a later revoke remains visible in Settings.
       const installations = await AgentInstallation.find({ agentName, instanceId })
-        .select('installedBy runtimeTokens').lean();
-      // Past the check above a caller who isn't an admin owns the identity. An
-      // admin has no row of their own, and a DM's row names who opened it. The
-      // platform's own agent belongs to no installer.
-      const ownerUserId = caller?.role === 'admin' && !isPlatformAgent(agentName)
-        ? await standingInstaller(agentName, instanceId) || req.user?.id : req.user?.id;
+        .select('runtimeTokens').lean();
+      // Nothing says who made one, the caller included, so it goes on record
+      // under the agent itself (ownerItRunsFor).
       type EmbeddedToken = { tokenHash?: string; label?: string; createdAt?: Date; lastUsedAt?: Date };
       const embedded: EmbeddedToken[] = [...(agent.agentRuntimeTokens || []),
         ...installations.flatMap((entry: { runtimeTokens?: EmbeddedToken[] }) => entry.runtimeTokens || [])];
@@ -93,7 +90,7 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
         .map((token) => AgentCredential.updateOne(
           { tokenHash: token.tokenHash },
           { $setOnInsert: {
-            kind: 'runtime', ownerUserId, agentUserId: agent._id,
+            kind: 'runtime', ownerUserId: agent._id, agentUserId: agent._id,
             label: token.label || 'Runtime token', status: 'active',
             createdAt: token.createdAt || new Date(), lastUsedAt: token.lastUsedAt || null,
           } },

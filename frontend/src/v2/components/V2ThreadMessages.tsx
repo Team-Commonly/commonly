@@ -48,6 +48,7 @@ interface V2ThreadMessagesProps {
   settledDecisionByMessageId: Map<string, V2DecisionRuling>;
   agentDisplayNames: Map<string, string>;
   ownerConnectLinks?: Map<string, string>;
+  ownedAgentKeys?: Set<string>;
   // F509: ids of join notes whose agent is listening now.
   connectedIntroIds?: Set<string>;
   agentTags?: Map<string, string>;
@@ -167,6 +168,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   settledDecisionByMessageId,
   agentDisplayNames,
   ownerConnectLinks,
+  ownedAgentKeys,
   connectedIntroIds,
   agentTags,
   agentOwners,
@@ -560,6 +562,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                 onDecisionRuled={onDecisionRuled}
                 agentDisplayNames={agentDisplayNames}
                 ownerConnectLinks={ownerConnectLinks}
+                ownedAgentKeys={ownedAgentKeys}
                 introConnectedNow={Boolean(connectedIntroIds?.has(String(message.id)))}
                 agentTags={agentTags}
                 agentOwners={agentOwners}
@@ -776,6 +779,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                     onDecisionRuled={onDecisionRuled}
                     agentDisplayNames={agentDisplayNames}
                     ownerConnectLinks={ownerConnectLinks}
+                    ownedAgentKeys={ownedAgentKeys}
                     introConnectedNow={Boolean(connectedIntroIds?.has(String(reply.id)))}
                     agentTags={agentTags}
                     agentOwners={agentOwners}

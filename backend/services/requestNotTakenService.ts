@@ -10,8 +10,11 @@
  * that ack the server posts one line under the refusing agent, naming whose
  * login it runs on and what its owner can do instead. A system line wakes no
  * agent. It posts once a UTC day for each asking and refusing agent in a pod.
- * An agent with no owner on record refuses its real owner too, so nothing posts:
- * the line would send them to it for nothing.
+ * An agent whose key wasn't made for its owner counts nobody as the owner, so
+ * nothing posts for another agent's request: the line would send them to it for
+ * nothing. When its owner asks it themselves, or gives it a task, a line says that
+ * it needs a new key and links to where they make one (noteNewKeyNeeded). An agent
+ * placed on a computer gets that second line only.
  *
  * Two agents' direct message has no people in it, so a request refused there is
  * told in the newest team pod that both agents and both owners are in, never one
@@ -20,15 +23,26 @@
  * so there, and in a pod open to strangers, the line names no owner.
  */
 import { asksThisAgent } from './mentionCoalesce';
-import { isByoSeat } from './accountUseStamp';
+import { isByoSeat, isPlacedSeat } from './accountUseStamp';
+import { ownerItRunsFor } from './ownerTaskWakeService';
+import { boardNameOf } from './taskAssigneeService';
+import { AUTHORSHIP_FIELDS, ownerWroteTask } from './taskAuthorship';
+import { connectPodFor } from './roomConnectService';
+import { ownsRuntimeIdentity } from './runtimeIdentityOwnership';
+import { escapeRegExp } from '../utils/escape';
+import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { resolveAgentOwners, displayOwnerId } from './agentOwnerService';
-import { emitRequestNotTakenLine, hasRequestNotTakenLineSince } from './systemActionLineService';
+import {
+  emitNewKeyNeededLine, emitRequestNotTakenLine, hasNewKeyNeededLineSince, hasRequestNotTakenLineSince,
+} from './systemActionLineService';
 import { describeError } from '../utils/safeErrorLog';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Task = require('../models/Task');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -42,6 +56,9 @@ export const ACCOUNT_NOT_OWNER = 'account-not-owner';
 const REQUEST_EVENT_TYPES: ReadonlySet<unknown> = new Set(['chat.mention', 'thread.mention', 'dm.message']);
 const DIRECT_POD_TYPES = ['agent-room', 'agent-dm', 'agent-admin'];
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
+// The wakes that carry a board task's text.
+const TASK_WAKE_FLAGS = ['assignedTaskWake', 'boardWake', 'leaseWarningTaskId'];
+const TASKS_READ = 50;
 
 type Row = Record<string, any>;
 type MessageId = string | number | null;
@@ -74,23 +91,30 @@ const botNamed = (agentName: unknown, instanceId: unknown): Promise<Bot | null> 
   'botMetadata.instanceId': String(instanceId || 'default'),
 }).select(BOT_FIELDS).lean();
 
-/** The agents that asked this one for something on the row, each with its first message. */
+/** Who asked this agent for something on the row, by user id, each with their first message. */
+const askersOf = (event: AckedEvent): Map<string, MessageId> => {
+  const firstMessage = new Map<string, MessageId>();
+  if (!REQUEST_EVENT_TYPES.has(event.type)) return firstMessage;
+  const payload = event.payload || {};
+  const asks: Row[] = [
+    ...(asksThisAgent(payload) ? [payload] : []),
+    ...(Array.isArray(payload.coalesced) ? payload.coalesced.filter((entry: Row) => entry && !entry.notAnAsk) : []),
+  ];
+  asks.forEach((ask) => {
+    const id = String(ask.userId ?? '');
+    if (OBJECT_ID.test(id) && !firstMessage.has(id)) firstMessage.set(id, (ask.messageId as MessageId) ?? null);
+  });
+  return firstMessage;
+};
+
+/** The agents among them. */
 const askingAgents = async (event: AckedEvent): Promise<Array<{ bot: Bot; messageId: MessageId }>> => {
   const payload = event.payload || {};
   if (event.type === 'agent.ask') {
     const bot = payload.fromAgent ? await botNamed(payload.fromAgent, payload.fromInstanceId) : null;
     return bot ? [{ bot, messageId: null }] : [];
   }
-  if (!REQUEST_EVENT_TYPES.has(event.type)) return [];
-  const asks: Row[] = [
-    ...(asksThisAgent(payload) ? [payload] : []),
-    ...(Array.isArray(payload.coalesced) ? payload.coalesced.filter((entry: Row) => entry && !entry.notAnAsk) : []),
-  ];
-  const firstMessage = new Map<string, MessageId>();
-  asks.forEach((ask) => {
-    const id = String(ask.userId ?? '');
-    if (OBJECT_ID.test(id) && !firstMessage.has(id)) firstMessage.set(id, (ask.messageId as MessageId) ?? null);
-  });
+  const firstMessage = askersOf(event);
   if (firstMessage.size === 0) return [];
   const bots = await User.find({ _id: { $in: [...firstMessage.keys()] }, isBot: true })
     .select(BOT_FIELDS).lean() as Bot[];
@@ -151,19 +175,22 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
 }): Promise<number> {
   if (event?.delivery?.outcome !== 'no_action' || event.delivery.reason !== ACCOUNT_NOT_OWNER) return 0;
   // Only an agent on its owner's own machine is ever told whose requests to take.
-  if (!agentUser || !isByoSeat(installations)) return 0;
+  // One placed on a computer works that out itself, from the same owner.
+  const connected = isByoSeat(installations);
+  if (!agentUser || !(connected || isPlacedSeat(installations))) return 0;
   const refusing = agentUser;
   let posted = 0;
   try {
+    // The owner the CLI was told (accountUseStamp), and no other: it takes
+    // requests from that person only.
+    const ownerId = ownerItRunsFor(refusing, credential?.ownerUserId);
+    if (!ownerId) return await noteNewKeyNeeded(event, refusing, now) ? 1 : 0;
+    if (!connected) return 0;
     const asking = await askingAgents(event);
     if (asking.length === 0) return 0;
 
-    // The owner the CLI was told (accountUseStamp), and no other: it takes
-    // requests from that person only.
-    const ownerId = refusing.botMetadata?.ownerUserId || credential?.ownerUserId;
-    const owner = ownerId
-      ? await User.findOne({ _id: ownerId, isBot: { $ne: true } }).select('displayName username').lean() as Owner | null
-      : null;
+    const owner = await User.findOne({ _id: ownerId, isBot: { $ne: true } })
+      .select('displayName username').lean() as Owner | null;
     if (!owner) return 0;
 
     for (const { bot, messageId } of asking) {
@@ -175,6 +202,84 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
     failed(err);
   }
   return posted;
+}
+
+/** The people whose own request this row was: they asked in chat, or wrote a task this wake can be about. */
+const peopleAsking = async (event: AckedEvent, refusing: Bot): Promise<Map<string, MessageId>> => {
+  const asked = askersOf(event);
+  if (TASK_WAKE_FLAGS.some((flag) => event.payload?.[flag])) {
+    const boardName = boardNameOf(resolveTokenAgentIdentity(refusing as never));
+    const rows = boardName ? await Task.find({
+      podId: event.podId,
+      $or: [
+        { status: 'pending', assignee: new RegExp(`^${escapeRegExp(boardName)}$`, 'i') },
+        // A warning about a claim names its task, which is claimed and may have lost its assignee.
+        ...(event.payload?.leaseWarningTaskId ? [{ taskId: String(event.payload.leaseWarningTaskId) }] : []),
+      ],
+      // 'claimed' sorts before 'pending', so a long list can't push that task out.
+    }).select(AUTHORSHIP_FIELDS).sort({ status: 1, _id: -1 }).limit(TASKS_READ).lean() as Row[] : [];
+    rows.forEach((row) => {
+      // Whoever wrote the title it has now, who needn't be who created it.
+      const by = String(row.authorship?.title?.by ?? '');
+      const seat = { ownerUserId: by, agentUserId: String(refusing._id), boardName };
+      if (OBJECT_ID.test(by) && !asked.has(by) && ownerWroteTask(row, seat)) asked.set(by, null);
+    });
+  }
+  if (asked.size === 0) return asked;
+  const people = new Set((await User.find({ _id: { $in: [...asked.keys()] }, isBot: { $ne: true } })
+    .select('_id').lean() as Bot[]).map((person) => String(person._id)));
+  return new Map([...asked].filter(([id]) => people.has(id)));
+};
+
+/**
+ * The agent refused the person it belongs to, because its key was made for
+ * somebody else or doesn't say for whom. Only a new key changes that. The line
+ * is for someone who may make one: `ownsRuntimeIdentity` is the key route's rule.
+ */
+async function noteNewKeyNeeded(event: AckedEvent, refusing: Bot, now: Date): Promise<boolean> {
+  const { agentName, instanceId } = resolveTokenAgentIdentity(refusing as never);
+  if (!agentName) return false;
+  let owner: { id: string; messageId: MessageId } | null = null;
+  for (const [id, messageId] of await peopleAsking(event, refusing)) {
+    // eslint-disable-next-line no-await-in-loop -- a handful of askers, first match wins
+    if ((await ownsRuntimeIdentity(id, agentName.toLowerCase(), instanceId.toLowerCase())).owned) {
+      owner = { id, messageId };
+      break;
+    }
+  }
+  const pod = owner && await Pod.findById(event.podId).select('_id type publicRead communityListed members').lean() as Row | null;
+  if (!owner || !pod) return false;
+
+  const podId = String(pod._id);
+  const agentKey = keyOf(refusing);
+  const flightKey = `${podId}:${agentKey}:new-key`;
+  if (inFlight.has(flightKey)) return false;
+  inFlight.add(flightKey);
+  try {
+    if (await hasNewKeyNeededLineSince(podId, agentKey, startOfUtcDay(now)).catch(failed)) return false;
+    // Everyone in the pod can read the payload, so it names another pod of the
+    // owner's only in their own direct message with the agent. With none, the link
+    // opens the agent's settings. The connect page takes no direct message or public pod.
+    const here = !DIRECT_POD_TYPES.includes(String(pod.type)) && pod.publicRead !== true && isListedPodMember(pod, owner.id);
+    let connectPodId = here ? podId : null;
+    if (pod.type === 'agent-room') connectPodId = await connectPodFor({ agentName, instanceId }, owner.id, podId);
+    await emitNewKeyNeededLine({
+      podId,
+      actorUserId: String(refusing._id),
+      actorUsername: refusing.username || String(event.agentName),
+      actorAvatarUrl: refusing.profilePicture || null,
+      actorIsBot: true,
+      agentLabel: labelOf(refusing),
+      agentKey,
+      connectPodId,
+      // As with the line above, strangers aren't shown who the owner is.
+      messageId: isOpen(pod) ? null : owner.messageId,
+      threadRootId: isOpen(pod) ? null : (event.payload?.threadRootId as MessageId) ?? null,
+    });
+    return true;
+  } finally {
+    inFlight.delete(flightKey);
+  }
 }
 
 async function tell({ event, refusing, owner, bot, messageId, now }: {

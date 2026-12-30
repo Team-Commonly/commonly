@@ -13,9 +13,11 @@ let mockAuthorizedPodIds = ['pod-1'];
 let mockInstallations = null;
 let mockPods = [{ _id: 'pod-1', name: 'Connector room', type: 'team' }];
 let mockAgentUser = null;
+let mockKeyOwner = null;
 
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, _res, next) => {
   req.agentUser = mockAgentUser || { _id: 'agent-1', username: 'writer' };
+  req.agentCredential = mockKeyOwner && { ownerUserId: mockKeyOwner };
   req.agentInstallation = mockInstallation;
   req.agentInstallations = mockInstallations || [mockInstallation];
   req.agentAuthorizedPodIds = mockAuthorizedPodIds;
@@ -242,23 +244,28 @@ describe('GET /installations pod visibility', () => {
 // from senders it allows, and with no allowlist set that is the agent's owner.
 // The token's own identity is the only one this can name.
 describe('GET /installations owner', () => {
-  const withState = async ({ user = null, installations = null }, run) => {
-    [mockAgentUser, mockInstallations] = [user, installations];
+  const withState = async ({ user = null, installations = null, keyOwner = null }, run) => {
+    [mockAgentUser, mockInstallations, mockKeyOwner] = [user, installations, keyOwner];
     try {
       await run();
     } finally {
-      [mockAgentUser, mockInstallations] = [null, null];
+      [mockAgentUser, mockInstallations, mockKeyOwner] = [null, null, null];
     }
   };
   const row = (podId, installedBy) => ({ _id: podId, podId, instanceId: 'writer', status: 'active', installedBy, config: {} });
 
-  test('names the owner on record for a self-serve identity', async () => {
+  test.each([
+    ['names the owner on record when the key was made for them', 'owner-1', 'owner-1'],
+    ['names nobody when the key was made for someone else', 'owner-2', null],
+    ['names nobody when nothing says who the key was made for', null, null],
+  ])('%s', async (_name, keyOwner, named) => {
     await withState({
+      keyOwner,
       user: { _id: 'agent-1', username: 'writer', botMetadata: { ownerUserId: 'owner-1' } },
       installations: [row('pod-1', 'someone-else')],
     }, async () => {
       const response = await request(app).get('/api/agents/runtime/installations');
-      expect(response.body.ownerUserId).toBe('owner-1');
+      expect(response.body.ownerUserId).toBe(named);
     });
   });
 

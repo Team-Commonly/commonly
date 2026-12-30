@@ -9,7 +9,7 @@ import V2ApprovalCard from './V2ApprovalCard';
 import V2BYOHandoffCard from './V2BYOHandoffCard';
 import V2GigCard from './V2GigCard';
 import V2RunTraceLink from './V2RunTraceLink';
-import { normalizeAgentKey } from '../utils/agentConnectLink';
+import { newKeyLinkFor, normalizeAgentKey } from '../utils/agentConnectLink';
 import V2DecisionCard, {
   type V2DecisionCardData, type V2DecisionRuling, type V2HandBackMessageLinks,
 } from './V2DecisionCard';
@@ -43,6 +43,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'run-request-refused': 'runRequestRefused',
   'run-request-declined': 'runRequestDeclined',
   'request-not-taken': 'requestNotTaken',
+  'agent-needs-new-key': 'agentNeedsNewKey',
   'run-request-ended': 'runRequestEnded',
 };
 
@@ -106,6 +107,9 @@ interface V2MessageRowProps {
   // viewer owns and has never connected (F339). An agent-not-connected notice
   // for one of these tells its owner so and links there.
   ownerConnectLinks?: Map<string, string>;
+  // `agentName:instanceId` of the agents the viewer owns: a new-key notice links
+  // only its owner to where the key is made.
+  ownedAgentKeys?: Set<string>;
   // F509: this is an agent's join note, and that agent is listening now.
   introConnectedNow?: boolean;
   // Lowercased author key → runtime short name (`codex`, `claude`, …), the
@@ -574,7 +578,7 @@ const arrivedJustNow = (message: V2Message): boolean => (
   typeof message.liveArrivedAt === 'number' && Date.now() - message.liveArrivedAt < LIVE_ENTER_WINDOW_MS
 );
 
-const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
+const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, ownedAgentKeys, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
   const { currentUser } = useAuth();
   // Decided at mount and never again, so a re-render or a refetch that drops
   // the flag cannot replay the enter.
@@ -736,6 +740,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     // no way to, and new people left on it.
     const ownerConnectLink = noticeKey === 'agentNotConnected' && typeof message.payload?.agentKey === 'string'
       ? ownerConnectLinks?.get(normalizeAgentKey(message.payload.agentKey)) : undefined;
+    const newKeyLink = noticeKey === 'agentNeedsNewKey' ? newKeyLinkFor(message.payload, ownedAgentKeys) : '';
     let textKey = `podChat.systemActions.${noticeKey}`;
     if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'podChat.systemActions.agentMcpOnly';
     // F844: a computer starts a placed agent by itself, so nobody is told to connect it.
@@ -770,6 +775,12 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             asker: message.payload?.askerName || '',
             owner: message.payload?.ownerName || t('podChat.systemActions.requestNotTakenOwner'),
           })}
+          {newKeyLink && (
+            <>
+              {' '}
+              <Link className="v2-system-action-line__link" to={newKeyLink}>{t('podChat.systemActions.agentNeedsNewKeyLink')}</Link>
+            </>
+          )}
         </span>
         {time && <time dateTime={message.created_at}>{time}</time>}
       </div>

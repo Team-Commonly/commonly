@@ -35,7 +35,9 @@ const Pod = require('../../models/Pod');
 const Message = require('../../models/Message');
 const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
+const Task = require('../../models/Task');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const { authorshipOnCreate, authorshipOnChange } = require('../../services/taskAuthorship');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const AgentMentionService = require('../../services/agentMentionService');
@@ -104,7 +106,7 @@ beforeEach(async () => {
   });
   scout = await install(ana, 'scout', pod);
   builder = await install(bo, 'builder', pod);
-  await Promise.all([AgentEvent.deleteMany({}), Message.deleteMany({})]);
+  await Promise.all([AgentEvent.deleteMany({}), Message.deleteMany({}), Task.deleteMany({})]);
   await mockPool.query('DELETE FROM messages');
 });
 
@@ -207,6 +209,152 @@ test('nothing when no owner is on record: that agent refuses everyone, its real 
   await AgentCredential.updateMany({}, { $set: { ownerUserId: null } });
   await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
   expect(await lines()).toHaveLength(0);
+});
+
+test('nothing when its key was made for someone other than its owner on record: it refuses them both', async () => {
+  await AgentCredential.updateMany({}, { $set: { ownerUserId: new Types.ObjectId() } });
+  await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+  expect(await lines()).toHaveLength(0);
+});
+
+describe("an agent whose key wasn't made for its owner tells them it needs a new one", () => {
+  const NEW_KEY_LINE = "builder needs a new key before it can take its owner's requests. The key it runs on now doesn't "
+    + "show that it was made for them. Its owner can make a new one on the agent's connect page or in its settings.";
+  const askedBy = (person) => ({ userId: String(person._id), messageId: '41', threadRootId: '40', content: 'x' });
+  const keyNamesNobody = () => AgentCredential.updateMany({ agentUserId: builder._id }, { $set: { ownerUserId: builder._id } });
+
+  test.each([
+    ['names nobody', keyNamesNobody],
+    ['was made for someone else', () => AgentCredential.updateMany({ agentUserId: builder._id }, { $set: { ownerUserId: ana._id } })],
+    ['has no record', () => AgentCredential.deleteMany({ agentUserId: builder._id })],
+  ])('when the key %s: once a day, beside the request, with the way to make one', async (_why, change) => {
+    await change();
+    await refuse('builder', askedBy(bo));
+    await refuse('builder', { ...askedBy(bo), messageId: '42' });
+    const posted = await lines();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      pod_id: String(pod._id), user_id: String(builder._id), content: NEW_KEY_LINE, reply_to_message_id: 41, thread_root_id: 40,
+    });
+    expect(posted[0].payload).toEqual({
+      kind: 'system-action', action: 'agent-needs-new-key', actorName: 'builder', agentKey: 'builder:default',
+      connectPodId: String(pod._id),
+    });
+    expect(await AgentEvent.countDocuments({ status: 'pending' })).toBe(0);
+  });
+
+  test("not to anyone else, who couldn't make the key", async () => {
+    await keyNamesNobody();
+    await refuse('builder', askedBy(ana));
+    await refuse('builder', askedBy(scout));
+    expect(await lines()).toHaveLength(0);
+  });
+
+  test('in a direct message, it opens the connect page on a pod that page takes', async () => {
+    await keyNamesNobody();
+    const room = await Pod.create({ name: 'DM', type: 'agent-room', createdBy: bo._id, members: [bo._id, builder._id] });
+    await refuse('builder', { ...askedBy(bo), dmKind: 'user-agent' }, { podId: room._id });
+    const [line] = await lines();
+    expect(line.pod_id).toBe(String(room._id));
+    expect(line.payload.connectPodId).toBe(String(pod._id));
+  });
+
+  test.each([['open to strangers', { publicRead: true }], ['its owner has left', { members: [] }]])(
+    "in a pod %s, it names no other pod of the owner's", async (_kind, change) => {
+      await keyNamesNobody();
+      const other = await Pod.create({
+        name: 'Other', type: 'chat', joinPolicy: 'invite-only', createdBy: ana._id, members: [ana._id, bo._id, builder._id], ...change,
+      });
+      await refuse('builder', askedBy(bo), { podId: other._id });
+      const [line] = await lines();
+      expect(line.content).toBe(NEW_KEY_LINE);
+      expect(line.payload).not.toHaveProperty('connectPodId');
+      if (change.publicRead) expect(line).toMatchObject({ reply_to_message_id: null, thread_root_id: null });
+    },
+  );
+
+  test("in a listed pod, it doesn't point at the owner's message", async () => {
+    await keyNamesNobody();
+    await Pod.updateOne({ _id: pod._id }, { $set: { communityListed: true } });
+    await refuse('builder', askedBy(bo));
+    expect(await lines()).toEqual([expect.objectContaining({ reply_to_message_id: null, thread_root_id: null })]);
+  });
+
+  test('for a task its owner gave it, and not for one somebody else did', async () => {
+    await keyNamesNobody();
+    const give = (person, taskNum) => {
+      const task = { title: 'Add the tests', assignee: 'builder', status: 'pending' };
+      return Task.create({
+        ...task, podId: pod._id, taskNum, taskId: `TASK-${taskNum}`, createdByUserId: person._id, authorship: authorshipOnCreate(task, person._id),
+      });
+    };
+    const wake = { assignedTaskWake: true, triggerAuthor: 'kernel', content: 'x' };
+    await give(ana, 1);
+    await refuse('builder', wake);
+    expect(await lines()).toHaveLength(0);
+    await give(bo, 2);
+    await refuse('builder', wake);
+    expect((await lines()).map((line) => line.content)).toEqual([NEW_KEY_LINE]);
+  });
+
+  test('for a task they rewrote and gave it, whoever created it', async () => {
+    await keyNamesNobody();
+    const task = { title: 'Add the tests', notes: '', assignee: 'scout', status: 'pending' };
+    const row = await Task.create({
+      ...task, podId: pod._id, taskNum: 1, taskId: 'TASK-1', createdByUserId: ana._id, authorship: authorshipOnCreate(task, ana._id),
+    });
+    const wake = { assignedTaskWake: true, triggerAuthor: 'kernel', content: 'x' };
+    const change = async (changes) => {
+      const current = await Task.findById(row._id).select('+authorship').lean();
+      await Task.updateOne({ _id: row._id }, { $set: {
+        ...changes, ...authorshipOnChange(current, changes, bo._id, { isPerson: true, seen: { title: current.title } }),
+      } });
+    };
+    // The title is still someone else's words.
+    await change({ assignee: 'builder' });
+    await refuse('builder', wake);
+    expect(await lines()).toHaveLength(0);
+    await change({ title: 'Fix the tests' });
+    await refuse('builder', wake);
+    expect((await lines()).map((line) => line.content)).toEqual([NEW_KEY_LINE]);
+  });
+
+  test.each([['with its assignee', 'builder'], ['once its assignee was cleared', null]])(
+    'for the warning about a claim on their task, %s', async (_kind, assignee) => {
+      await keyNamesNobody();
+      const task = { title: 'Add the tests', assignee: 'builder', status: 'claimed' };
+      await Task.create({
+        ...task, assignee, podId: pod._id, taskNum: 1, taskId: 'TASK-1', createdByUserId: bo._id,
+        claimedBy: 'builder', claimedByUserId: String(builder._id), authorship: authorshipOnCreate(task, bo._id),
+      });
+      const warning = { triggerAuthor: 'kernel', content: 'x' };
+      await refuse('builder', { ...warning, leaseWarningTaskId: 'TASK-2' }, { type: 'message.posted' });
+      expect(await lines()).toHaveLength(0);
+      await refuse('builder', { ...warning, leaseWarningTaskId: 'TASK-1' }, { type: 'message.posted' });
+      expect((await lines()).map((line) => line.content)).toEqual([NEW_KEY_LINE]);
+    },
+  );
+
+  test('never when its key was made for them', async () => {
+    await refuse('builder', askedBy(bo));
+    expect(await lines()).toHaveLength(0);
+  });
+
+  test('also when it was placed on a computer, which gets this line and no other', async () => {
+    await AgentInstallation.updateMany({ agentName: 'builder' }, { $set: { 'config.runtime': { runtimeType: 'wrapper' } } });
+    await refuse('builder', askedBy(scout));
+    await refuse('builder', askedBy(bo));
+    expect(await lines()).toHaveLength(0);
+    await keyNamesNobody();
+    await refuse('builder', askedBy(scout));
+    expect(await lines()).toHaveLength(0);
+    const task = { title: 'Add the tests', assignee: 'builder', status: 'pending' };
+    await Task.create({
+      ...task, podId: pod._id, taskNum: 1, taskId: 'TASK-1', createdByUserId: bo._id, authorship: authorshipOnCreate(task, bo._id),
+    });
+    await refuse('builder', { assignedTaskWake: true, triggerAuthor: 'kernel', senderIsHuman: false, content: 'x' });
+    expect((await lines()).map((line) => line.content)).toEqual([NEW_KEY_LINE]);
+  });
 });
 
 test("nothing when the agent isn't on its owner's own machine: it has no owner-only rule to follow", async () => {

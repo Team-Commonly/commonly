@@ -72,6 +72,7 @@ const reqFor = (runtime) => ({
   agentInstallation: { agentName: 'claude', instanceId: 'sam', podId: POD, config: { runtime } },
   agentInstallations: [{ podId: POD, config: { runtime } }],
   agentUser,
+  agentCredential: { ownerUserId: OWNER },
 });
 
 const resMock = () => ({

@@ -50,13 +50,14 @@ describe('issueRuntimeTokenForAgent with a legacy key on a sibling installation'
     expect(result.token).toBeUndefined();
   });
 
-  it('records the caller as owner only of a sibling key the caller installed', async () => {
+  it('records a sibling key under the agent itself, whoever installed it', async () => {
     await installOf(podB, 'work', caller._id, legacy('own-legacy'));
     const installation = await installOf(podA, 'work', caller._id);
-    const result = await issueRuntimeTokenForAgent(await agentUser(), 'BYO', installation, { ownerUserId: caller._id });
+    const bot = await agentUser();
+    const result = await issueRuntimeTokenForAgent(bot, 'BYO', installation, { ownerUserId: caller._id });
     expect(result).toMatchObject({ existing: true });
     const row = await AgentCredential.findOne({ tokenHash: 'own-legacy' }).lean();
-    expect(String(row.ownerUserId)).toBe(String(caller._id));
+    expect(String(row.ownerUserId)).toBe(String(bot._id));
   });
 
   it('blocks a second mint on another person\'s sibling key without claiming it', async () => {
@@ -65,7 +66,6 @@ describe('issueRuntimeTokenForAgent with a legacy key on a sibling installation'
     const result = await issueRuntimeTokenForAgent(await agentUser(), 'BYO', installation, { ownerUserId: caller._id });
     expect(result).toMatchObject({ existing: true });
     expect(result.token).toBeUndefined();
-    expect(await AgentCredential.exists({ tokenHash: 'stranger-legacy' })).toBeNull();
     expect(await AgentCredential.countDocuments({ ownerUserId: new mongoose.Types.ObjectId(String(caller._id)) })).toBe(0);
   });
 });

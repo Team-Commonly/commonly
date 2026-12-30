@@ -264,7 +264,6 @@ describe('resolveSeatCredential', () => {
     const seat = await resolveSeatCredential({
       tokenHash: 'h',
       agentUserId: 'agent-user-id',
-      installedBy: 'installer-user-id',
       label: 'Runtime token',
     });
 
@@ -272,20 +271,11 @@ describe('resolveSeatCredential', () => {
     const [filter, update, options] = AgentCredential.updateOne.mock.calls[0];
     expect(filter).toEqual({ tokenHash: 'h' });
     expect(options).toEqual({ upsert: true });
-    expect(update.$setOnInsert.ownerUserId).toBe('installer-user-id');
+    expect(update.$setOnInsert.ownerUserId).toBe('agent-user-id');
     expect(update.$setOnInsert.agentUserId).toBe('agent-user-id');
     expect(update.$setOnInsert.status).toBe('active');
     expect(update.$set).toBeUndefined();
     expect(seat._id).toBe(SEAT_ID);
-  });
-
-  test('the backfill falls back to the agent user as owner when nothing installed it', async () => {
-    AgentCredential.findOne.mockReturnValueOnce(leanRow(null)).mockReturnValueOnce(leanRow(seatRow()));
-    AgentCredential.updateOne.mockResolvedValue({ upsertedCount: 1 });
-
-    await resolveSeatCredential({ tokenHash: 'h', agentUserId: 'agent-user-id' });
-
-    expect(AgentCredential.updateOne.mock.calls[0][1].$setOnInsert.ownerUserId).toBe('agent-user-id');
   });
 
   test('a row that cannot be resolved after the upsert is an error, not a child with a dangling parent', async () => {

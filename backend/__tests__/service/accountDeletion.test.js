@@ -1117,7 +1117,7 @@ describe('Self-serve account deletion', () => {
     expect(await AgentCredential.countDocuments()).toBe(0);
   });
 
-  it.each([false, true])('revokes a token minted or backfilled after deletion completed (%s)', async (existing) => {
+  it.each([false, true])('leaves nothing of theirs working after deletion completed, and an older key as it was (%s)', async (existing) => {
     const owner = await makeUser();
     const agent = await makeUser({ isBot: true, agentRuntimeTokens: existing ? [{ tokenHash: 'late-old-hash', label: 'old' }] : [] });
     let deletionStatus;
@@ -1131,7 +1131,8 @@ describe('Self-serve account deletion', () => {
     expect(deletionStatus).toBe(204);
     expect(outcome).toMatchObject({ code: 'account_deleting' });
     expect(await AgentCredential.countDocuments({ ownerUserId: owner._id, status: 'active' })).toBe(0);
-    expect((await User.findById(agent._id)).agentRuntimeTokens).toHaveLength(0);
+    // Nothing says who made the older key, so it isn't theirs to end.
+    expect((await User.findById(agent._id)).agentRuntimeTokens).toHaveLength(existing ? 1 : 0);
   });
 
   it('cleans a late legacy reprovision mint even when no issuer ledger was written', async () => {

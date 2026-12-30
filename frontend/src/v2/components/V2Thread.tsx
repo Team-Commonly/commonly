@@ -583,6 +583,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     .filter((row) => row.isOwner && row.state === 'never-connected')
     .map((row) => [agentKeyOf(row.agentName, row.instanceId), agentConnectLink(row)] as const)
     .filter(([, link]) => Boolean(link))), [agentStates]);
+  // A new-key notice links its agent's owner to where they make one.
+  const ownedAgentKeys = useMemo(() => new Set(agentStates
+    .filter((row) => row.isOwner)
+    .map((row) => agentKeyOf(row.agentName, row.instanceId))), [agentStates]);
   // F516: an agent the person made and never ran the command for. Get started
   // names it and opens its own connect page, where one click gives a new command.
   const pendingConnectAgent = useMemo(() => agentStates.find((row) => row.isOwner
@@ -2954,6 +2958,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             settledDecisionByMessageId={settledDecisionByMessageId}
             agentDisplayNames={agentDisplayNames}
             ownerConnectLinks={ownerConnectLinks}
+            ownedAgentKeys={ownedAgentKeys}
             connectedIntroIds={connectedIntroIds}
             agentTags={agentTags}
             agentOwners={agentOwners}

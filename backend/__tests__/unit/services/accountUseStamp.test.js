@@ -28,6 +28,8 @@ const agentUser = {
   isBot: true,
   botMetadata: { agentName: 'claude', instanceId: 'sam', ownerUserId: OWNER },
 };
+// The key it polls with, made for its owner.
+const credential = { ownerUserId: OWNER };
 const byoInstallations = [{ podId: POD, config: { runtime: { runtimeType: 'webhook', host: 'byo' } } }];
 
 const users = [
@@ -79,7 +81,7 @@ beforeEach(() => {
 });
 
 const stampOne = async (event) => {
-  const [out] = await stampAccountUse([event], { agentUser, installations: byoInstallations });
+  const [out] = await stampAccountUse([event], { agentUser, credential, installations: byoInstallations });
   return out.payload.accountUse;
 };
 
@@ -230,18 +232,24 @@ describe('stampAccountUse', () => {
     expect(User.find).toHaveBeenCalledTimes(1);
   });
 
-  it('the bot\'s own owner wins over the credential\'s', async () => {
-    const [out] = await stampAccountUse([ev({ userId: HUMAN_A })], {
-      agentUser, credential: { ownerUserId: HUMAN_B }, installations: byoInstallations,
+  it.each([
+    ['made for someone other than the owner on record', agentUser, { ownerUserId: HUMAN_B }],
+    ['with no row', agentUser, null],
+    ['on record under the agent itself', agentUser, { ownerUserId: SELF_BOT }],
+    ['on record under the agent itself, with no owner either',
+      { ...agentUser, botMetadata: { agentName: 'claude', instanceId: 'sam' } }, { ownerUserId: SELF_BOT }],
+  ])('names no owner for a key %s', async (_label, bot, key) => {
+    const [out] = await stampAccountUse([ev({ userId: OWNER })], {
+      agentUser: bot, credential: key, installations: byoInstallations,
     });
-    expect(out.payload.accountUse.ownerUserId).toBe(OWNER);
+    expect(out.payload.accountUse).toMatchObject({ ownerUserId: null, ownerName: null, requesterUserIds: [OWNER] });
   });
 
   it('a lookup that throws leaves the page unstamped and does not throw', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     User.find.mockImplementation(() => { throw new Error('mongo down'); });
     const events = [ev({ userId: HUMAN_A }), ev({ userId: PEER_BOT })];
-    const out = await stampAccountUse(events, { agentUser, installations: byoInstallations });
+    const out = await stampAccountUse(events, { agentUser, credential, installations: byoInstallations });
     expect(out).toHaveLength(2);
     out.forEach((e) => expect(e.payload.accountUse).toBeUndefined());
     expect(warn).toHaveBeenCalledTimes(1);
@@ -251,7 +259,7 @@ describe('stampAccountUse', () => {
   it('a rejected lean() leaves the page unstamped too', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     Pod.find.mockImplementation(() => ({ select: () => ({ lean: () => Promise.reject(new Error('x')) }) }));
-    const out = await stampAccountUse([ev({ userId: HUMAN_A })], { agentUser, installations: byoInstallations });
+    const out = await stampAccountUse([ev({ userId: HUMAN_A })], { agentUser, credential, installations: byoInstallations });
     expect(out[0].payload.accountUse).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
@@ -265,7 +273,7 @@ describe('stampAccountUse', () => {
     const digest = ev({ userId: HUMAN_B }, { deliveryMode: 'digest' });
     const placed = [{ podId: POD, config: { runtime: { runtimeType: 'wrapper' } } }];
     for (const installations of [byoInstallations, placed]) {
-      const serve = (events) => stampAccountUse(events, { agentUser, installations });
+      const serve = (events) => stampAccountUse(events, { agentUser, credential, installations });
       // eslint-disable-next-line no-await-in-loop
       expect(await serve([wake, mention, digest])).toEqual([mention, digest]);
       // eslint-disable-next-line no-await-in-loop
@@ -281,7 +289,7 @@ describe('stampAccountUse', () => {
       ev({ fromAgent: 'codex', fromInstanceId: 'pat' }, { type: 'agent.ask' }),
       ev({ userId: HUMAN_B, coalesced: [{ userId: HUMAN_A }] }),
     ];
-    await stampAccountUse(events, { agentUser, installations: byoInstallations });
+    await stampAccountUse(events, { agentUser, credential, installations: byoInstallations });
     expect(Pod.find).toHaveBeenCalledTimes(1);
     expect(User.find).toHaveBeenCalledTimes(1);
     const podQuery = Pod.find.mock.results[0].value;
@@ -293,7 +301,7 @@ describe('stampAccountUse', () => {
   });
 
   it('an empty page makes no query', async () => {
-    const out = await stampAccountUse([], { agentUser, installations: byoInstallations });
+    const out = await stampAccountUse([], { agentUser, credential, installations: byoInstallations });
     expect(out).toEqual([]);
     expect(Pod.find).not.toHaveBeenCalled();
     expect(User.find).not.toHaveBeenCalled();
@@ -440,7 +448,7 @@ describe('requesterSharesTeamPod (DMs)', () => {
   it('a page with no DM row makes no team-pod query', async () => {
     await stampAccountUse(
       [ev({ userId: STRANGER }), ev({ userId: LONER }, { podId: OPEN_POD })],
-      { agentUser, installations: byoInstallations },
+      { agentUser, credential, installations: byoInstallations },
     );
     expect(Pod.find).toHaveBeenCalledTimes(1);
     expect(Pod.aggregate).not.toHaveBeenCalled();
@@ -452,7 +460,7 @@ describe('requesterSharesTeamPod (DMs)', () => {
       ev({ userId: STRANGER }, { podId: ROOM }),
       ev({ fromAgent: 'codex', fromInstanceId: 'pat' }, { type: 'agent.ask', podId: AGENT_DM }),
       ev({ userId: HUMAN_B }),
-    ], { agentUser, installations: byoInstallations });
+    ], { agentUser, credential, installations: byoInstallations });
     expect(Pod.find).toHaveBeenCalledTimes(1);
     expect(Pod.aggregate).toHaveBeenCalledTimes(1);
     expect(User.find).toHaveBeenCalledTimes(1);

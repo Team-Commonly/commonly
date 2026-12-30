@@ -10,8 +10,8 @@
  *
  *   accountUse: {
  *     v: 1,
- *     ownerUserId, ownerName,      // the calling bot's botMetadata.ownerUserId, else its runtime
- *                                  // credential's ownerUserId; and that user's username
+ *     ownerUserId, ownerName,      // the person its runtime key was made for and that user's
+ *                                  // username; null when someone else is its owner on record
  *     requesterUserIds,            // the senders whose words are in the row: a person's id, or an
  *                                  // agent's own bot id (never its owner's); on a typed event,
  *                                  // who started it (TRIGGER_FIELDS: the ruler of a decision,
@@ -55,7 +55,7 @@ import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
-import { ownedSeatOf, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
+import { ownedSeatOf, ownerItRunsFor, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
 import { podVisibility, PodVisibility } from './podVisibility';
 import { describeError } from '../utils/safeErrorLog';
 
@@ -176,7 +176,7 @@ export const isByoSeat = (installations: Row[] | null | undefined): boolean => (
 );
 
 /** Whether this token's seat is an agent placed on a computer, and nothing else that `isByoSeat` covers. */
-const isPlacedSeat = (installations: Row[] | null | undefined): boolean => (
+export const isPlacedSeat = (installations: Row[] | null | undefined): boolean => (
   !isByoSeat(installations) && Array.isArray(installations)
   && installations.some((inst) => Boolean(inst) && keepsPlacedLimits(inst as never))
 );
@@ -208,10 +208,9 @@ const buildStamps = async (
   agentUser: Row | null | undefined,
   credential: Row | null | undefined,
 ): Promise<ServedStamp[]> => {
-  // botMetadata.ownerUserId is written when a person installs an agent they run,
-  // so an older account may have none; issuing a runtime key records the owner on the AgentCredential row, which agent auth
-  // has already loaded (req.agentCredential), so the fallback costs no query.
-  const ownerUserId = asId(agentUser?.botMetadata?.ownerUserId) || asId(credential?.ownerUserId);
+  // The key says whose account answers, and agent auth has already loaded its
+  // row (req.agentCredential), so this costs no query.
+  const ownerUserId = asId(ownerItRunsFor(agentUser, credential?.ownerUserId));
 
   const podIds = new Set<string>();
   const userIds = new Set<string>();
@@ -357,7 +356,7 @@ const buildStamps = async (
  * task wake that isn't proven gets no stamp on either, and a task wake nobody
  * asked for gets `payload.senderIsHuman: false` (`nobodyAsked`). Other seats, and
  * empty pages, are returned untouched without a query. `credential` is the runtime
- * credential agent auth already loaded (req.agentCredential), for the owner fallback.
+ * credential agent auth already loaded (req.agentCredential): it says whose the seat is.
  *
  * Returns what to serve; never throws. When the lookup fails, an owner's task wake
  * isn't in it: unstamped, a login would refuse the owner's own words for good, and
