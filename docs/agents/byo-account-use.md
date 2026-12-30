@@ -125,8 +125,10 @@ agent that refuses it doesn't tell the pod that it takes requests only from its
 owner, who may be the one who wrote the task.
 
 If the server can't read the tasks or the people when it serves the page, the wake
-isn't on it. It comes back after 10 to 20 minutes and is read again. The server gives
-back the try such a round used, so the round counts only if that write fails too.
+isn't on it. It goes back in the queue, after 10 to 20 minutes unless
+`AGENT_EVENT_REQUEUE_DELIVERED_MINUTES` or `AGENT_EVENT_GC_CRON` says otherwise, and
+the agent's next poll reads it again. The server gives back the try such a round used,
+so the round counts only if that write fails too.
 
 It is sent when the owner creates, assigns, starts or edits the task, when the agent's
 claim runs out, when a dependency the owner or this agent set is finished (at
@@ -137,8 +139,8 @@ The reminder normally waits until the agent has finished a run. For its owner's 
 tasks it doesn't: a new agent that never got its first wake, or whose first run
 failed, is reminded of them once nothing has reached it for five minutes. As for
 any agent, three runs that end in an error stop the reminders about a task. The
-run a new task starts by itself isn't one of the three, and neither is one the
-provider refuses, such as a login that has expired.
+run a new task starts by itself isn't one of the three. A reminder's run on a
+signed-out Claude Code is, and so is one whose content the model provider refuses.
 
 The reminder repeats an owner's task when the owner wrote on it, when its claim
 ran out or such a dependency was finished, when the owner or the agent finished
