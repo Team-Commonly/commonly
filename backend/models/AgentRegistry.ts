@@ -575,10 +575,12 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
   keepStoredConfig?: string[];
   /** Leaves the DM rows the agent left with to the caller, who may still undo this install (reviveDmRows). */
   leaveDmRows?: boolean;
+  /** The caller's own stamp for the row, so it can find what it wrote when the answer is lost. */
+  resumeOp?: string;
 }) {
   const {
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName, stampInstaller,
-    keepStoredConfig = [], leaveDmRows = false,
+    keepStoredConfig = [], leaveDmRows = false, resumeOp,
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
@@ -635,7 +637,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     // write, so a failed resume's put-back can't pause it again. Marked by
     // hand: when the row had no stamp at read, assigning undefined is no
     // change to the document, and a resume can stamp it before this save.
-    existing.resumeOp = undefined;
+    existing.resumeOp = resumeOp;
     existing.markModified('resumeOp');
     let saved;
     try {
@@ -660,7 +662,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
   }
   const created = await this.create({
     agentName: agentName.toLowerCase(), podId, instanceId, displayName, version, config, scopes, installedBy,
-    githubIssueWrite: githubIssueWrite === true,
+    githubIssueWrite: githubIssueWrite === true, ...(resumeOp ? { resumeOp } : {}),
   });
   if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, config);
   return created;

@@ -202,6 +202,65 @@ describe('reactivating an installation', () => {
       expect((await stored()).config.runtime).toEqual(elsewhere);
       expect((await stored()).scopes).toEqual(['context:read']);
     });
+
+    // A save that brought a webhook address and an environment, on a row that had a model.
+    const HOOK = 'https://refused.example.com/hook';
+    const mcp = [{ name: 'tool', transport: 'stdio', command: ['run-this'] }];
+    const savedHook = async () => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'active', version: '1.0.0',
+        config: { runtime: { runtimeType: 'webhook', adapter: 'claude' }, environment: { model: 'first' } },
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      await AgentInstallation.updateOne({ ...key, podId }, {
+        $set: {
+          'config.runtime': { runtimeType: 'webhook', adapter: 'claude', webhookUrl: HOOK },
+          'config.environment': { model: 'first', mcp },
+        },
+      });
+      return { previous, asLeft: await AgentInstallation.findOne({ ...key, podId }).lean() };
+    };
+
+    it('takes back a webhook address and an environment, and keeps later edits beside them', async () => {
+      const { previous, asLeft } = await savedHook();
+      await AgentInstallation.updateOne({ ...key, podId }, {
+        $set: {
+          'config.runtime': { runtimeType: 'webhook', adapter: 'codex', webhookUrl: HOOK },
+          'config.environment': { model: 'second', mcp },
+        },
+      });
+      await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      const { config } = await stored();
+      expect(config.runtime).toEqual({ runtimeType: 'webhook', adapter: 'codex' });
+      expect(config.environment).toEqual({ model: 'second' });
+    });
+
+    it('takes them back even when the row changes under every read', async () => {
+      const { previous, asLeft } = await savedHook();
+      const realFindOne = AgentInstallation.findOne.bind(AgentInstallation);
+      let reads = 0;
+      const spy = jest.spyOn(AgentInstallation, 'findOne').mockImplementation((...args) => {
+        const query = realFindOne(...args);
+        const { lean } = query;
+        query.lean = (...a) => lean.apply(query, a).then(async (read) => {
+          reads += 1;
+          await AgentInstallation.collection.updateOne({ _id: read._id }, {
+            $set: { 'config.runtime.adapter': `codex-${reads}`, 'config.environment.model': `model-${reads}` },
+          });
+          return read;
+        });
+        return query;
+      });
+      try {
+        await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reads).toBe(3);
+      const { config } = await stored();
+      expect(config.runtime).toEqual({ runtimeType: 'webhook', adapter: 'codex-3' });
+      expect(config.environment).toEqual({ model: 'model-3' });
+    });
   });
 
   it('an active row decides when a stopped row was stored first', async () => {

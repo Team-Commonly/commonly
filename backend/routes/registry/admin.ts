@@ -594,6 +594,22 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         code: 'mint_authority_lost', error: 'This agent changed hands while its key was being made. Reload and try again.',
       });
     }
+    // The agent can have been removed or deleted before its key was stored, and
+    // the key would outlive that and bring its direct chats back.
+    const standing = await AgentInstallation.exists({
+      agentName: 'claude-code',
+      podId: pod._id,
+      instanceId: { $eq: instanceId },
+      status: 'active',
+      installGeneration: rowBefore?.installGeneration || { $in: [null, 0] },
+    }).catch((error: unknown) => ({ error }));
+    if (!standing || 'error' in standing) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      if (standing) throw standing.error;
+      return res.status(409).json({
+        code: 'installation_changed', error: 'This agent was changed elsewhere while its key was being made. Reload and try again.',
+      });
+    }
     if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
     // Its direct chats come back only now, so a refused attach wakes none.
     await AgentInstallation.reviveDmRows('claude-code', instanceId);

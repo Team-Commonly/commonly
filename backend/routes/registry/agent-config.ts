@@ -619,6 +619,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       previous: entry.toObject(),
       entry,
     }));
+    // The key rule again, as the key routes ask it once a key is made:
+    // somebody else can have taken the agent up since the first check. Every
+    // row goes back, also when the question can't be answered.
+    const takeBackUnlessTheirs = async () => {
+      const stillTheirs = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId)
+        .catch((error: unknown) => ({ allowed: false as const, error }));
+      if (stillTheirs.allowed) return null;
+      await takeBack(rowsUnderKeyRule);
+      return stillTheirs;
+    };
     const rowsAsked = status !== 'active' ? [] : installationsToUpdate
       .filter((entry: any) => entry.status !== 'active')
       .map((entry: any) => ({
@@ -829,6 +839,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           }
         }));
         answerLost = writeMayHaveLanded(saveError);
+        // Rows this request saved, or may have, are under the key rule all the
+        // same. The save's own error goes on.
+        if (asksKeyRule && (savedIds.size || answerLost)) {
+          await takeBackUnlessTheirs().catch((undoError: unknown) => {
+            console.error('[agent-config] putting back settings under the key rule failed:', (undoError as Error)?.message);
+          });
+        }
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
@@ -842,15 +859,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // lose its answer.
         if (keyNotTheirs && (savedIds.size || answerLost)) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
       }
-      // The key rule again, as the key routes ask it once a key is made:
-      // somebody else can have taken the agent up since the first check. Every
-      // row goes back, also when the question can't be answered.
       if (asksKeyRule) {
-        const stillTheirs = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId)
-          .catch((error: unknown) => ({ allowed: false as const, error }));
-        if (!stillTheirs.allowed) {
-          await takeBack(rowsUnderKeyRule);
-          if ('error' in stillTheirs) throw stillTheirs.error;
+        const refused = await takeBackUnlessTheirs();
+        if (refused) {
+          if ('error' in refused) throw refused.error;
           return res.status(409).json({
             code: 'mint_authority_lost', error: 'This agent changed hands while its settings were being saved. Reload and try again.',
           });

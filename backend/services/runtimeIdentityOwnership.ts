@@ -332,6 +332,23 @@ const plainConfig = (config: unknown): Record<string, unknown> => {
   if (config instanceof Map) return Object.fromEntries(config);
   return config && typeof config === 'object' ? { ...(config as Record<string, unknown>) } : {};
 };
+const isPlainObject = (value: unknown): value is Record<string, unknown> => (
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+  && !(value instanceof Map) && typeof (value as { toHexString?: unknown }).toHexString !== 'function'
+);
+/**
+ * `now` with what a write changed (`before` to `left`) put back, wherever `now` still holds what
+ * the write left. It looks inside objects, so a later edit of one setting doesn't keep its neighbours.
+ */
+const withoutWrite = (now: unknown, left: unknown, before: unknown): unknown => {
+  if (sameValue(now, left)) return before;
+  if (!isPlainObject(now) || !isPlainObject(left)) return now;
+  const was = isPlainObject(before) ? before : {};
+  const names = new Set([...Object.keys(now), ...Object.keys(left), ...Object.keys(was)]);
+  const kept = [...names].map((name) => [name, withoutWrite(now[name], left[name], was[name])] as const)
+    .filter(([, value]) => value !== undefined);
+  return kept.length || isPlainObject(before) ? Object.fromEntries(kept) : before;
+};
 /** The config keys that decide whether a row runs in process (hostedEngine.configRunsInProcess). */
 const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
 
@@ -342,8 +359,8 @@ const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
  * a change that landed since (a handover's cutover, a reinstall) stands.
  *
  * `asLeft`, the row as the write saved it, keeps a later write's edits: a
- * field (and each config key) goes back only while it still holds what the
- * write left. The undo writes only the fields it changes, each only while it
+ * field (and each setting inside a config key) goes back only while it still
+ * holds what the write left. The undo writes only the fields it changes, each only while it
  * still holds the value just read, so an edit that lands between that read
  * and the write (whatever its timestamp) stands, and the undo reads again. If what is left would still run in process when `previous` did
  * not, the runtime, the hosted engine and the status go back regardless, so
@@ -413,12 +430,16 @@ export const takeBackInstallation = async (
     });
     const now = plainConfig(current.config);
     const config: Record<string, unknown> = { ...now };
+    // The later write's own runtime decides whether the row would stay in
+    // process, so that is asked of each key as a whole first.
+    const wholeKeys: Record<string, unknown> = { ...now };
     new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(now)]).forEach((name) => {
-      if (!sameValue(now[name], left[name])) return;
-      if (before[name] === undefined) delete config[name];
-      else config[name] = before[name];
+      const value = withoutWrite(now[name], left[name], before[name]);
+      if (value === undefined) delete config[name];
+      else config[name] = value;
+      if (sameValue(now[name], left[name])) wholeKeys[name] = before[name];
     });
-    if (inService(next.status, config) && !inService(previous.status, before)) {
+    if ([config, wholeKeys].some((kept) => inService(next.status, kept)) && !inService(previous.status, before)) {
       IN_PROCESS_CONFIG_KEYS.forEach((name) => {
         if (before[name] === undefined) delete config[name];
         else config[name] = before[name];
@@ -449,7 +470,21 @@ export const takeBackInstallation = async (
     );
     if (written.matchedCount) return;
   }
-  // Still moving after three reads: if the row runs in process and did not
+  // Still moving after three reads. A webhook address or an environment the
+  // write brought goes back by itself, whatever changes around it: each write
+  // here depends on that one setting alone.
+  const brought = [['runtime', 'webhookUrl'], ...Object.keys(plainConfig(left.environment)).map((name) => ['environment', name])]
+    .map(([name, setting]) => ({
+      path: `config.${name}.${setting}`, value: plainConfig(left[name])[setting], was: plainConfig(before[name])[setting],
+    }))
+    .filter(({ path, value, was }) => path.split('.').length === 3 && !path.includes('$')
+      && value !== undefined && value !== null && !sameValue(value, was));
+  for (const { path, value, was } of brought) {
+    // eslint-disable-next-line no-await-in-loop
+    await AgentInstallation.updateOne({ $and: [row, { [path]: { $eq: value } }] }, was === undefined
+      ? { $unset: { [path]: 1 } } : { $set: { [path]: was } });
+  }
+  // If the row runs in process and did not
   // before, what decides that goes back, and the rest stays as the later
   // writes left it.
   if (inService(previous.status, before)) return;
