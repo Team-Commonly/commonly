@@ -457,7 +457,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       const alreadyIn = !!existing && (pod.members || []).some((m: any) => String(m) === String(existing._id));
       if (!alreadyIn) return res.status(403).json({ error: DM_ATTACH_REFUSED });
     }
-    // After every refusal, so a refused attach ends no chat.
+    // After the refusals above, so none of them ends a chat. One further down
+    // can come after the agent left, and still gives no key.
     await leaveChatsBeforeSelfRun('claude-code', instanceId, getUserId(req));
 
     const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {

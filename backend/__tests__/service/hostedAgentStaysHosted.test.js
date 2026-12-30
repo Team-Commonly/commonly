@@ -158,6 +158,15 @@ describe('an agent Commonly runs', () => {
     await expectLeft();
   });
 
+  it('leaves them before an admin who owns it gives it an address, though someone else has it too', async () => {
+    await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
+    await row(await pod([friend, bot]), friend, { config: OWN });
+    await endHosting();
+    const res = await install(await pod([owner]), { runtime: { runtimeType: 'webhook', webhookUrl: HOOK } });
+    expect(res.status).toBe(200);
+    await expectLeft();
+  });
+
   it('gives no key when it can\'t leave, and a second try finishes', async () => {
     await endHosting();
     const real = Pod.updateMany.bind(Pod);
