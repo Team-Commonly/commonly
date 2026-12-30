@@ -56,6 +56,7 @@ const { queueOwnerTaskWake } = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
+const { notifyLeaseWarning } = taskEvents;
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
 // What an agent on a login does with each event: it runs 'run' and nothing else.
 const JUDGE = `
@@ -234,7 +235,7 @@ describe('a task the owner wrote for their agent', () => {
     await claim(task);
     await clear();
     const row = await Task.findOneAndUpdate({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 1000) } }, { returnDocument: 'after' });
-    await taskEvents.notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, row, 1, 3);
+    await notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, row, 1, 3);
     const events = await poll();
     expect(started(events)).toHaveLength(1);
     expect(events[0].text).toContain('Your claim on it has run out.');
