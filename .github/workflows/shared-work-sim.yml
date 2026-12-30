@@ -22,8 +22,8 @@ on:
       - 'backend/services/agentEventService.ts'
       - 'backend/services/taskEventService.ts'
       - 'backend/services/agentMentionService.ts'
-      - 'backend/services/mentionDampingService.ts'
-      - 'backend/services/parkedMentionService.ts'
+      - 'backend/services/agentWakeLimit.ts'
+      - 'backend/services/heldWakeService.ts'
   workflow_dispatch:
     inputs:
       seeds:

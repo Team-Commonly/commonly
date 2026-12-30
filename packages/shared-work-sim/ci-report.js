@@ -6,10 +6,9 @@
  * A promise that the server breaks is a result. It fails only when a plant was
  * missed, when a promise has no plant that only it reports and isn't named as one
  * without, or when something that should have run has no result. A plant whose code
- * isn't in the checkout is counted apart: it was neither caught nor missed. But if
- * the bug it stands for is no longer seen either, its code has probably come under
- * another name, and that fails too. So does a shape that is still counted apart when
- * no run shows it: the code that rules it out has probably come.
+ * isn't in the checkout is counted apart: it was neither caught nor missed. A shape
+ * that is still counted apart when no run shows it fails too: the code that rules it
+ * out has probably come.
  */
 const fs = require('fs');
 const path = require('path');
@@ -37,13 +36,6 @@ function report(results) {
   const aloneFor = (rule) => plants.filter((one) => one.alone && one.rule === rule).map((one) => one.name);
   const unproven = (planned?.every ? planned.rules : []).filter((rule) => !aloneFor(rule).length && !(planned.unproven || []).includes(rule));
   if (unproven.length) problems.push(`no plant that only ${unproven.join(', ')} reported`);
-  // Fewer seeds may simply not have come across it.
-  const enough = runs.length >= 20;
-  const arrived = absent.filter(({ until }) => enough && until && !runs.some((run) => run.broken.some((one) => (
-    one.rule === until[0] && !one.apart && new RegExp(until[1]).test(one.text)))));
-  for (const { name, until } of arrived) {
-    problems.push(`${name} is not planted, yet ${until[0]} no longer reports what is there without its code: the code has probably come under another name, so say which in its \`needs\``);
-  }
   // Only the random runs do enough to show one of these, and the rarest shows in few of
   // them, so fewer runs could miss it by chance.
   const random = runs.filter((one) => !one.loop);

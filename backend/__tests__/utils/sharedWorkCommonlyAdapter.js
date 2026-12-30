@@ -9,10 +9,16 @@
  * write that follows it, and the same seed meets the same way again. A server's
  * short wait before it tries again takes a turn in that queue too.
  *
- * What this can't produce: two commands inside Mongo at the same moment, two
+ * The counts for the limit on how often agents wake each other are in Postgres (F849).
+ * They are the one thing kept there, in pg-mem, and go through the same queue.
+ *
+ * What this can't produce: two commands inside one database at the same moment, two
  * servers whose clocks differ, anything held in one process's memory (both
- * "servers" are this process, so they share it), and the Postgres, socket and
- * hosted-runtime paths. A server restart drops the work in flight only.
+ * "servers" are this process, so they share it), and the other Postgres paths, the
+ * socket and the hosted-runtime ones. A server restart drops the work in flight only,
+ * and ends its time limits at once. Postgres has only the counts of F849's limit. So when
+ * a restart cuts off a person's post before it cleared them, F849's minute job can't
+ * find that message and clear them later.
  */
 const { AsyncLocalStorage } = require('async_hooks');
 const fs = require('fs');
@@ -27,6 +33,7 @@ const {
 
 const MINUTE = 60 * 1000;
 const realImmediate = setImmediate;
+const cancelImmediate = clearImmediate;
 const breathe = () => new Promise((resolve) => { realImmediate(resolve); });
 const UNKNOWN = { ok: false, unknown: true };
 // A restarted server's unfinished work never continues.
@@ -44,7 +51,8 @@ const LIMITS = {
   handoffsKept: true,
   // tasksApi: the agent that created a row may write over a live claim.
   makerMayOverride: true,
-  // None of the things a server may ask to be forgiven (rules.js) is set here.
+  // Of the things a server may ask to be forgiven (rules.js), only one, and only with
+  // F849: `startNewsMayWait`. createCommonly adds it where the wake counts are.
 };
 
 /**
@@ -88,17 +96,26 @@ function createQueue() {
   const calls = new AsyncLocalStorage();
   const original = Server.prototype.command;
   const realTimeout = global.setTimeout;
+  const realClear = global.clearTimeout;
   let random = createRandom(0);
   let waiting = [];
   let running = null;
   let epochs = [0, 0];
   let open = new Set(); // the calls in progress: { server, epoch, die }
   let dying = []; // the restarts under way: { server, after, done }
+  let timers = new Map(); // the time limits that calls have set: handle -> { from, ring }
 
   const kill = (one) => {
     epochs[one.server] += 1;
     dying = dying.filter((other) => other !== one);
     [...open].filter((call) => call.server === one.server).forEach((call) => call.die());
+    // Or the other server, which shares this memory, would wait for them in real time.
+    for (const [handle, { from, ring }] of [...timers]) {
+      if (from.server === one.server) {
+        realClear(handle);
+        calls.run(from, ring);
+      }
+    }
     one.done();
   };
   const run = async () => {
@@ -128,30 +145,53 @@ function createQueue() {
     return running;
   };
 
-  Server.prototype.command = function command(...args) {
+  const ask = (work) => {
     const from = calls.getStore();
     if (from && from.epoch !== epochs[from.server]) return never();
     return new Promise((resolve, reject) => {
-      waiting.push({ from, go: () => original.apply(this, args).then(resolve, reject) });
+      waiting.push({ from, go: () => work().then(resolve, reject) });
       wake();
     });
   };
+  Server.prototype.command = function command(...args) {
+    return ask(() => original.apply(this, args));
+  };
 
   // Or the real clock would decide who goes first. A longer timer is a time limit
-  // and stays real. The Mongo driver has its own timers, which this doesn't reach.
+  // and stays real, until its server restarts. The Mongo driver has its own timers,
+  // which this doesn't reach.
   global.setTimeout = (done, ms, ...args) => {
     const from = calls.getStore();
-    if (!from || !(ms < 50)) return realTimeout(done, ms, ...args);
-    waiting.push({ from, go: async () => done(...args) });
-    wake();
-    return undefined;
+    if (!from) return realTimeout(done, ms, ...args);
+    if (ms < 50) {
+      waiting.push({ from, go: async () => done(...args) });
+      wake();
+      return undefined;
+    }
+    let handle;
+    const ring = () => {
+      timers.delete(handle);
+      done(...args);
+    };
+    const gone = from.epoch !== epochs[from.server];
+    handle = gone ? realImmediate(ring) : realTimeout(ring, ms);
+    timers.set(handle, { from, ring, gone });
+    return handle;
+  };
+  global.clearTimeout = (handle) => {
+    const { gone } = timers.get(handle) || {};
+    timers.delete(handle);
+    return (gone ? cancelImmediate : realClear)(handle);
   };
 
   return {
+    /** Runs a query of the other database in its turn. That one has short timers of its own, so it runs outside the call. */
+    ask: (work) => ask(() => calls.run(undefined, work)),
     seed: (seed) => {
       random = createRandom(seed);
       epochs = [0, 0];
       open = new Set();
+      timers = new Map();
     },
     /** Runs `work` on one server. If that server restarts first, nobody answers. */
     as: async (server, work) => {
@@ -183,6 +223,7 @@ function createQueue() {
     restore: () => {
       Server.prototype.command = original;
       global.setTimeout = realTimeout;
+      global.clearTimeout = realClear;
     },
   };
 }
@@ -191,6 +232,24 @@ const AGENTS = ['sim-a0', 'sim-a1', 'sim-a2', 'sim-a3', 'sim-a4'];
 const nameOf = (agent) => `sim-${agent}`;
 const START = Date.parse('2030-01-01T00:00:00Z');
 const DAY = 24 * 60 * MINUTE;
+
+const BACKEND = path.join(__dirname, '../..');
+
+/**
+ * The wake counts, in a Postgres of their own. Null until F849 is here: before it,
+ * nothing that the simulator drives reads or writes Postgres.
+ */
+async function createCounts() {
+  if (!fs.existsSync(path.join(BACKEND, 'services/agentWakeLimit.ts'))) return null;
+  const folder = path.join(BACKEND, 'config/migrations');
+  const migration = fs.readdirSync(folder).filter((name) => name.endsWith('_agent_wake_limits.sql'));
+  if (migration.length !== 1) throw new Error(`found ${migration.length} migrations for the wake counts`);
+  // eslint-disable-next-line global-require
+  const { Pool } = require('pg-mem').newDb().adapters.createPg();
+  const counts = new Pool();
+  await counts.query(fs.readFileSync(path.join(folder, migration[0]), 'utf8'));
+  return counts;
+}
 
 /**
  * One factory per test file: the people and agents are made once, and every run
@@ -212,7 +271,13 @@ async function createCommonly() {
   const agentsRuntime = require('../../routes/agentsRuntime');
   // Sends the wakes that a saved change still owes.
   const { sendDueWakes } = require('../../services/taskOwedWakes');
+  const postgres = require('../../config/db-pg');
+  const counts = await createCounts();
+  // Sends the wakes that were held on, once their wait is over. The file comes with F849.
+  // eslint-disable-next-line import/extensions, import/no-unresolved
+  const { runHeldWakePass } = counts ? require('../../services/heldWakePassService') : {};
   /* eslint-enable global-require */
+  const limits = counts ? { ...LIMITS, startNewsMayWait: true } : LIMITS;
 
   const person = await User.create({
     username: 'sim-person', email: 'sim-person@test.com', password: 'Password123!', verified: true,
@@ -235,8 +300,15 @@ async function createCommonly() {
   await Promise.all([Task, AgentEvent].map((model) => model.init()));
   const queue = createQueue();
   let runs = 0;
-  // There is no Postgres here. The one thing read from it is whether a held
-  // message still exists.
+  // Only the counts are really there. Anything else that is asked of Postgres finds nothing.
+  const { pool } = postgres;
+  if (counts) {
+    postgres.pool = {
+      query: (sql, values) => (/\bagent_wake_limits\b/.test(sql) ? queue.ask(() => counts.query(sql, values))
+        : Promise.resolve({ rows: [], rowCount: 0 })),
+    };
+  }
+  // Messages aren't stored either. The one thing asked is whether a held one still exists.
   const stored = new Map();
   // By hand: jest.config's restoreMocks would undo a spy before the first test.
   const { findById } = PGMessage;
@@ -286,16 +358,17 @@ async function createCommonly() {
       events: deliveries.map((one) => ({ eventId: one.event, deliveryId: one.delivery })),
     });
     const refused = (out) => refusal(out, worldName);
+    // Whom the change didn't wake yet, because of the limit. Before F849 no answer says it.
+    const heldIn = ({ body }) => (body.held || []).map((one) => `a${AGENTS.indexOf(one.agentName)}`);
     const ops = {
       createTask: async (who, { after, to }) => {
         const title = `errand ${titles.size + 1} of ${who}`;
         const out = await handle(tasksApi, 'post', '/:podId', who, { podId }, {
           title, dep: after || undefined, assignee: to ? nameOf(to) : undefined,
         });
-        // Whether it kept a wake back, it doesn't say.
         if (out.status >= 400) return refused(out);
         titles.set(out.body.task.taskId, title);
-        return { ok: true, task: out.body.task.taskId, held: [] };
+        return { ok: true, task: out.body.task.taskId, held: heldIn(out) };
       },
       claim: async (who, { task, override }) => {
         const out = await onTask('post', '/claim', who, task, { continueAnyway: true, ignoreDependency: override });
@@ -309,19 +382,19 @@ async function createCommonly() {
       // The tool text tells an agent to release a task by setting it to pending.
       release: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { status: 'pending' });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       block: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { status: 'blocked' });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       setNotes: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { notes: `by ${who}` });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       complete: async (who, { task }) => {
         const out = await onTask('post', '/complete', who, task, { notes: `by ${who}` });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       board: async (who) => {
         const out = await handle(tasksApi, 'get', '/:podId', who, { podId });
@@ -388,8 +461,8 @@ async function createCommonly() {
           message: String(id),
           reached: has(result.enqueued) ? [to] : [],
           held: (result.held || []).some((one) => one.agentName === nameOf(to)) ? [to] : [],
-          // Not one that was dampened: that is for H1 to judge.
-          refused: has((result.skipped || []).filter((one) => !one.endsWith(':loop-dampened'))) ? [to] : [],
+          // Not one that the limit kept back: that is for H1 to judge.
+          refused: has((result.skipped || []).filter((one) => !/:(loop-dampened|held-over-limit)$/.test(one))) ? [to] : [],
         };
       },
       // As schedulerService queues an agent's own timed wake.
@@ -410,18 +483,20 @@ async function createCommonly() {
         await AgentEventService.garbageCollect();
         await KernelWorkSweepService.sweep();
         await dispatchAssignedTaskWakes();
+        if (runHeldWakePass) await runHeldWakePass();
         return { ok: true };
       },
     };
 
     return {
-      limits: LIMITS,
+      limits,
       start: async ({ agents, seed }) => {
         runs += 1;
         start = START + runs * 60 * DAY;
         jest.setSystemTime(start);
         await queue.idle();
         await Promise.all([Task, AgentEvent, AgentInstallation, Pod].map((model) => model.deleteMany({})));
+        if (counts) await counts.query('DELETE FROM agent_wake_limits');
         queue.seed(seed);
         stored.clear();
         titles = new Map();
@@ -463,6 +538,7 @@ async function createCommonly() {
     restore: () => {
       queue.restore();
       PGMessage.findById = findById;
+      postgres.pool = pool;
     },
   };
 }

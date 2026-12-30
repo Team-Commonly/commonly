@@ -28,6 +28,8 @@
  *   releases      once a person writes to anyone or makes a task, all that it kept back goes
  *                 out, also what a scheduled turn has read that still runs. With
  *                 timerReads 'returns' that turn's event has it no longer
+ *   startsWithin  news that a task can start counts toward the limits too. Past them it
+ *                 waits, and is dropped once somebody has claimed that task
  *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
@@ -46,7 +48,7 @@ const LIMITS = {
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
   closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
-  putsBack = false, leavesTaken = false, releases = false, redeliverMs = LIMITS.redeliverMs,
+  putsBack = false, leavesTaken = false, releases = false, startsWithin = false, redeliverMs = LIMITS.redeliverMs,
 } = {}) {
   let now = 0;
   let random;
@@ -79,7 +81,7 @@ function createReference({
   });
   const keep = (to, more) => {
     const had = kept.get(to) || {
-      handoffs: [], settled: [], tasks: [], newTasks: [],
+      handoffs: [], finished: [], settled: [], tasks: [], newTasks: [],
     };
     kept.set(to, Object.fromEntries(Object.entries(had).map(([key, list]) => [key, [...list, ...(more[key] || [])]])));
   };
@@ -112,6 +114,13 @@ function createReference({
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
+  const isFree = (one) => !['claimed', 'done'].includes(tasks.get(one.task).state);
+  /** Takes what was kept back for `to`, without what is no longer true. */
+  const takeKept = (to) => {
+    const news = kept.get(to);
+    kept.delete(to);
+    return news && { ...news, finished: news.finished.filter(isFree) };
+  };
   const without = (event, news) => { for (const [key, list] of Object.entries(news)) event[key] = event[key].filter((one) => !list.includes(one)); };
   const personWrites = (who) => {
     if (who !== 'person') return;
@@ -125,8 +134,7 @@ function createReference({
     }
     // It has put the news back, forgets that a turn has it, and tells it again and again.
     if (broken === 'heldStays') return;
-    for (const [to, news] of kept) wake(to, news);
-    kept.clear();
+    for (const to of [...kept.keys()]) wake(to, takeKept(to));
   };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
@@ -218,13 +226,16 @@ function createReference({
       const may = task.by === who || raced || (live(task) && task.holder === who);
       if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
       Object.assign(task, { state: 'done', holder: null, olderNotes: task.notesBy, notesBy: who, finisher: who });
+      const later = [];
       for (const next of tasks.values()) {
         if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
         if (next.state === 'claimed' && next.override) continue;
-        if (broken !== 'noWake') wake(next.to, { finished: [{ task: next.id, after: id }] });
+        if (startsWithin) {
+          if (!wakeWithin(who, next.to, { finished: [{ task: next.id, after: id }] })) later.push(next.to);
+        } else if (broken !== 'noWake') wake(next.to, { finished: [{ task: next.id, after: id }] });
         if (broken === 'twoWakes') wake(next.to, { finished: [{ task: next.id, after: id }] });
       }
-      return { ok: true, held: tellMaker(who, task, 'done') };
+      return { ok: true, held: [...later, ...tellMaker(who, task, 'done')] };
     },
     board: () => ({ ok: true, tasks: [...tasks.values()].map((task) => ({ task: task.id, state: task.state, holder: task.holder, until: task.until, notesBy: task.notesBy })) }),
     poll: async (who) => {
@@ -234,14 +245,13 @@ function createReference({
       const fresh = page.find((event) => !event.count && !(timerReads && event.timer))
         || (timerReads !== 'never' && page.find((event) => !event.count));
       if (fresh && broken !== 'keepsHeld') {
-        fresh.along = kept.get(who);
-        for (const [key, list] of Object.entries(kept.get(who) || {})) fresh[key].push(...list);
-        kept.delete(who);
+        fresh.along = takeKept(who);
+        for (const [key, list] of Object.entries(fresh.along || {})) fresh[key].push(...list);
       }
       return {
         ok: true,
         events: page.map((event) => {
-          if (leavesTaken && !event.count) event.finished = event.finished.filter((one) => !['claimed', 'done'].includes(tasks.get(one.task).state));
+          if (leavesTaken && !event.count) event.finished = event.finished.filter(isFree);
           Object.assign(event, { state: 'delivered', delivery: newId('d'), count: event.count + 1, at: now });
           return {
             event: event.id,
@@ -320,7 +330,7 @@ function createReference({
 
   return {
     limits: {
-      ...LIMITS, redeliverMs, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
+      ...LIMITS, redeliverMs, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}), ...(startsWithin ? { startNewsMayWait: true } : {}),
     },
     start: async ({ seed }) => {
       random = createRandom(seed);

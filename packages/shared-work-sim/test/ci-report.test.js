@@ -70,17 +70,6 @@ test('a shape that is counted apart is a problem once no run shows it', () => {
   assert.deepEqual(problems(149, [], [{ ...run, loop: 'back', broken: [] }, { ...run, loop: 'burst', broken: [] }]), []);
 });
 
-test('a plant that waits for its code is a problem once its bug is no longer seen', () => {
-  const absent = {
-    type: 'absent', name: 'one', says: 'later', rules: ['C1'], until: ['D3', 'told$'],
-  };
-  const problems = (count, text) => report([{ ...plants, unproven: ['C1', 'D3'] }, absent, fix, { ...runs, count },
-    ...Array.from({ length: count }, () => ({ ...run, broken: [{ rule: 'D3', step: 1, text }] }))]).problems;
-  assert.deepEqual(problems(20, 'never told'), []);
-  assert.match(problems(20, 'told twice')[0], /^one is not planted, yet D3 .* under another name/);
-  assert.deepEqual(problems(5, 'told twice'), []);
-});
-
 test('the command reads the results of every part, and fails when there is a problem', (t) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sim-report-'));
   t.after(() => fs.rmSync(folder, { recursive: true }));

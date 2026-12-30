@@ -11,8 +11,8 @@ const M = 60000;
 const CUT = { ok: false, unknown: true };
 const OK = { ok: true };
 
-/** Calls one after another. `at` is [step, minute]. */
-function write(calls) {
+/** Calls one after another. `at` is [step, minute]. `more` is what else the server states. */
+function write(calls, more = {}) {
   const history = [];
   let sequence = 0;
   const add = ([step, minute], op, who, args, answer, more) => {
@@ -26,7 +26,7 @@ function write(calls) {
     board: (at, tasks) => add(at, 'board', 'person', {}, { ok: true, tasks }),
     end: (at) => add(at, 'end', 'world', { quiet: true }, OK),
   });
-  return check(history, limits);
+  return check(history, { ...limits, ...more });
 }
 const rules = (broken) => broken.map((one) => one.rule);
 const row = (state, holder = null, until = 0, notesBy = null, task = 't1') => ({
@@ -519,6 +519,83 @@ test('D2: an agent need not hear that its task can start once somebody has claim
     assert.deepEqual(unsaid(who, false), []);
     assert.deepEqual(unsaid(who, true), ['D2']);
   }
+});
+
+/**
+ * t2 is a1's and waits for t1, which a0 finishes with this answer. Then come `next`, each
+ * a minute after the last: 'person' writes to a1, 'turn' is a turn of a1 that says nothing
+ * of t2, 'told' one that does, and 'claim' is a1 taking t2. 'finished again' is a0
+ * sending another finish of t1 that gets no answer, and 'put back' is a0 opening t1
+ * again and claiming it.
+ */
+const afterFinish = (answer, next, limitsToo) => rules(write((w) => {
+  claimed(w, 'a0');
+  w.add([1, 0], 'createTask', 'person', { after: 't1', to: 'a1' }, { ok: true, task: 't2', held: [] });
+  w.add([2, 1], 'complete', 'a0', { task: 't1' }, answer);
+  let second = row('open', null, 0, null, 't2');
+  let first = row('done', null, 0, 'a0');
+  const board = (at) => w.board(at, [first, second]);
+  board([2, 1]);
+  next.forEach((what, n) => {
+    const at = [n + 3, n + 2];
+    const id = `e${n}`;
+    if (what === 'person') {
+      w.add(at, 'post', 'person', { to: 'a1' }, { ok: true, message: `m${n}`, reached: ['a1'] });
+    } else if (what === 'finished again') {
+      w.add(at, 'complete', 'a0', { task: 't1' }, CUT);
+      first = row('done', null, 0, 'a0');
+      board(at);
+    } else if (what === 'put back') {
+      w.add(at, 'release', 'a0', { task: 't1' }, OK);
+      first = row('open');
+      board(at);
+      w.add(at, 'claim', 'a0', { task: 't1' }, { ok: true, until: (n + 32) * M, claimedAt: (n + 2) * M });
+      first = row('claimed', 'a0', n + 32);
+      board(at);
+    } else if (what === 'claim') {
+      w.add(at, 'claim', 'a1', { task: 't2' }, { ok: true, until: (n + 32) * M, claimedAt: (n + 2) * M });
+      second = row('claimed', 'a1', n + 32, null, 't2');
+      board(at);
+    } else {
+      const handoffs = next[n - 1] === 'person' ? [{ message: `m${n - 1}`, from: 'person' }] : [];
+      const finished = what === 'told' ? [{ task: 't2', after: 't1' }] : [];
+      w.add(at, 'poll', 'a1', {}, { ok: true, events: handoffs.length || finished.length ? [event(id, `d${n}`, { handoffs, finished })] : [] });
+      if (handoffs.length || finished.length) w.add(at, 'ack', 'a1', { event: id, delivery: `d${n}` }, OK);
+    }
+  });
+  const at = [next.length + 3, next.length + 2];
+  if (second.state === 'open') w.add(at, 'claim', 'a1', { task: 't2' }, { ok: true, until: (next.length + 32) * M, claimedAt: (next.length + 2) * M });
+  w.add(at, 'complete', 'a1', { task: 't2' }, OK);
+  second = row('done', null, 0, 'a1', 't2');
+  board(at);
+  w.end([next.length + 4, next.length + 3]);
+}, limitsToo));
+const HELD = { ok: true, held: ['a1'] };
+test('D2: news that a task can start, once it was kept back, is due when a person has written', () => {
+  assert.deepEqual(afterFinish(OK, ['turn']), ['D2']);
+  assert.deepEqual(afterFinish(HELD, ['turn']), []);
+  assert.deepEqual(afterFinish(HELD, ['turn', 'claim', 'person', 'turn']), []);
+  assert.deepEqual(afterFinish(HELD, ['turn', 'person', 'turn']), ['D2']);
+  assert.deepEqual(afterFinish(HELD, ['turn', 'person', 'told']), []);
+  // Another agent's wake was kept back, and not this one's.
+  assert.deepEqual(afterFinish({ ok: true, held: ['a0'] }, ['turn']), ['D2']);
+});
+test('D2: a finish that got no answer may have kept the news back, on a server that states it may', () => {
+  const mayWait = { startNewsMayWait: true };
+  assert.deepEqual(afterFinish(CUT, ['turn']), ['D2']);
+  assert.deepEqual(afterFinish(CUT, ['turn'], mayWait), []);
+  assert.deepEqual(afterFinish(CUT, ['turn', 'person', 'turn'], mayWait), ['D2']);
+  // It says so whenever it can.
+  assert.deepEqual(afterFinish(OK, ['turn'], mayWait), ['D2']);
+  // By then t1 was done, so that finish has kept nothing back.
+  assert.deepEqual(afterFinish(OK, ['finished again', 'turn'], mayWait), ['D2']);
+  // Unless t1 was put back before that. Then it's a finish like any other.
+  assert.deepEqual(afterFinish(OK, ['put back', 'finished again', 'turn'], mayWait), []);
+});
+test('D2: news that was kept back is still told only once', () => {
+  assert.deepEqual(afterFinish(OK, ['told', 'told']), ['D2']);
+  assert.deepEqual(afterFinish(HELD, ['told', 'told']), ['D2']);
+  assert.deepEqual(afterFinish(HELD, ['told', 'person', 'told']), ['D2']);
 });
 
 test('C2: a second claim that was cut off takes nothing from the turn that has said it is done with the event', () => {
@@ -1177,6 +1254,61 @@ const toldAgain = (kind, ended, copy = null, resent = null) => rules(write((w) =
   if (fails) ends([5, 5], 'e4', 'd5');
   w.end([6, 6]);
 }));
+/**
+ * a1 has two looks open at once. Both bring m1: the one for e1, and the one for e2, whose
+ * answer comes last. `first` is the one that began first. e1 is handed back before or after
+ * the look for e2 was over, or its turn worked.
+ */
+const twoLooks = (first, e1) => rules(write((w) => {
+  const news = { handoffs: [{ message: 'm1', from: 'person' }] };
+  const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+  const ends = (at, id, delivery) => w.add(at, 'ack', 'a1', { event: id, delivery }, OK);
+  const handBack = () => w.add([1, 1], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+  w.add([0, 0], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: ['a1'], held: [], refused: [] });
+  const look = poll([1, 1], event('e1', 'd1', news));
+  if (e1 === 'back before') handBack();
+  poll([1, 1], event('e2', 'd2', news)).start = look.start + (first === 'e1' ? 0.5 : -0.5);
+  if (e1 === 'back after') handBack();
+  if (e1 === 'worked') ends([2, 2], 'e1', 'd1');
+  else {
+    poll([2, 2], event('e1', 'd3', {}));
+    ends([2, 2], 'e1', 'd3');
+  }
+  ends([3, 3], 'e2', 'd2');
+  w.board([4, 4], []);
+  w.end([4, 4]);
+}));
+test('H2: news may come in a look that was open when the turn that had it was handed back', () => {
+  for (const first of ['e1', 'e2']) {
+    assert.deepEqual(twoLooks(first, 'back before'), [], first);
+    // Here both looks were answered before that, or nothing failed: it was sent twice.
+    for (const e1 of ['back after', 'worked']) assert.deepEqual(twoLooks(first, e1), ['H2'], `${first} ${e1}`);
+  }
+});
+test('H2: a turn that failed in between does not hide that two others worked', () => {
+  /** e1 has the message in a long look. e2 has it too, and is handed back. Then e3 has it, or a copy does. */
+  const three = (between) => rules(write((w) => {
+    const news = { handoffs: [{ message: 'm1', from: 'person' }] };
+    const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+    const ends = (at, id, delivery) => w.add(at, 'ack', 'a1', { event: id, delivery }, OK);
+    w.add([0, 0], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: ['a1'], held: [], refused: [] });
+    const long = poll([1, 1], event('e1', 'd1', news));
+    if (between) {
+      poll([1, 1], event('e2', 'd2', news));
+      w.add([1, 1], 'handBack', 'a1', { deliveries: [{ event: 'e2', delivery: 'd2' }] }, { ok: true, returned: ['e2'] });
+    }
+    long.end = ends([1, 1], 'e3', poll([1, 1], event('e3', 'd3', news)).answer.events[0].delivery).end + 0.5;
+    ends([2, 2], 'e1', 'd1');
+    if (between) {
+      poll([3, 3], event('e2', 'd4', {}));
+      ends([3, 3], 'e2', 'd4');
+    }
+    w.board([4, 4], []);
+    w.end([4, 4]);
+  }));
+  assert.deepEqual(three(false), ['H2']);
+  assert.deepEqual(three(true), ['H2']);
+});
 test('H2: news that a turn has told is held no longer, so a second scheduled turn may not send it out again', () => {
   for (const kind of ['message', 'task']) {
     assert.deepEqual(toldAgain(kind, 'before'), ['H2'], kind);
