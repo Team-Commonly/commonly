@@ -453,6 +453,40 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
       expect(JSON.stringify(events)).not.toContain('hunter2');
     });
 
+    test('deleted while a later read was copying the ruling, it still loses its words when that read cannot check', async () => {
+      const { sweepLeavingAnswers } = require('../../services/decisionAnswerText');
+      const { id, decisionId } = (await sendPlan()).body.handBack;
+      const spies = [
+        jest.spyOn(console, 'warn').mockImplementation(() => {}),
+        jest.spyOn(repo, 'transition').mockRejectedValueOnce(new Error('pg blip')),
+      ];
+      try {
+        await choose(bob, decisionId, { value: 'Accept', reason: 'the password is hunter2' }).expect(200);
+        spies[1].mockRestore();
+        const real = repo.transition;
+        // The card has been read. The whole delete happens now, and then the store fails once.
+        spies.push(jest.spyOn(repo, 'transition').mockImplementationOnce(async (...args) => {
+          await PGMessage().delete(await replyTo(decisionId));
+          spies.push(jest.spyOn(repo, 'rewriteRuling').mockRejectedValueOnce(new Error('pg blip')));
+          return real(...args);
+        }));
+        await request(app).get(`/api/agents/runtime/hand-backs/${id}`)
+          .set('Authorization', `Bearer ${tokens.claude}`).expect(200);
+        expect((await record(id)).planRuling.reason).toContain('hunter2');
+
+        const { matchedCount } = await DecisionRequest.updateOne(
+          { _id: decisionId, 'ruling.replyLeavingSince': { $exists: true } },
+          { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - 5 * 60 * 1000) } },
+        );
+        expect(matchedCount).toBe(1);
+        await sweepLeavingAnswers();
+        expect((await record(id)).planRuling).toMatchObject({ verdict: 'Accept', reason: GONE, replyDeleted: true });
+        expect((await DecisionRequest.findById(decisionId).lean()).ruling).not.toHaveProperty('replyLeavingSince');
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
+
     test('deleted before the record copied the ruling, it is copied without its words', async () => {
       const { id, decisionId } = (await sendPlan()).body.handBack;
       const spy = jest.spyOn(repo, 'transition').mockRejectedValueOnce(new Error('pg blip'));

@@ -40,7 +40,10 @@ export interface DecisionRuling {
   byRole?: 'owner_only_human';
   /** The reply was deleted by hand, so nothing writes its words here again. */
   replyDeleted?: boolean;
-  /** Since when the reply is being deleted. It goes once every copy of its words has gone. */
+  /**
+   * Set with the ruling, and again when a delete of the reply starts. The sweep then
+   * looks whether the reply is still there, and takes its words from every copy if not.
+   */
   replyLeavingSince?: Date;
 }
 

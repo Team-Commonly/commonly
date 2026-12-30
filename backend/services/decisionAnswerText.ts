@@ -117,7 +117,10 @@ export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<Ruled[]
   rewrite(messageIds, withoutWords, true)
 );
 
-/** Every minute: takes the words that a deleted reply left behind when something failed. */
+/**
+ * Every minute: looks once at the reply behind each new ruling and each delete, and
+ * takes the words that a deleted one left behind when something failed.
+ */
 export const sweepLeavingAnswers = async (): Promise<void> => {
   const rows: Ruled[] = await DecisionRequest
     .find({ 'ruling.replyLeavingSince': { $lt: new Date(Date.now() - SETTLE_MS) } })
@@ -140,7 +143,8 @@ export const sweepLeavingAnswers = async (): Promise<void> => {
  * edit or delete the reply while that happens, and their own change then comes
  * too early for the decision. The reply also stands in the pod a moment before
  * the ruling is saved. So look at the reply again, until the decision has what
- * it says. Returns the decision if that changed it. Never throws, as above.
+ * it says. Returns the decision if that changed it. Never throws, as above. If it
+ * fails for a deleted reply, the sweep does it: a ruling is saved with its mark.
  */
 export const settleDecisionAnswer = async (messageIds: unknown[], written: unknown): Promise<Ruled | null> => {
   let decision: Ruled | null = null;
@@ -149,9 +153,6 @@ export const settleDecisionAnswer = async (messageIds: unknown[], written: unkno
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- goes round again only if the reply changed meanwhile
       const reply = await require('../models/pg/Message').findById(String(messageIds[0]));
       if (!reply || isDeletedMessage(reply)) {
-        // It went before there was a ruling to mark, so mark it for the sweep now.
-        // eslint-disable-next-line no-await-in-loop
-        await markAnswerLeaving(messageIds).catch(() => undefined);
         // eslint-disable-next-line no-await-in-loop
         return (await dropDecisionAnswer(messageIds))[0] || decision;
       }

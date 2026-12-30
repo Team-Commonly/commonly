@@ -1775,7 +1775,7 @@ const TELL_FOR_MS = 24 * 60 * 60 * 1000;
 /**
  * Tells the pod that these requests ended with their message, beside what is left
  * of it. Never throws: one that couldn't be told stays marked for the sweep. It is
- * told twice only if the server stops right after the line was posted.
+ * told twice only if the mark can't be cleared right after the line was posted.
  */
 export const noteDeletedRequests = async (untold: IApprovalAction[]): Promise<void> => {
   for (const row of untold) {
@@ -1799,6 +1799,8 @@ export const noteDeletedRequests = async (untold: IApprovalAction[]): Promise<vo
 
 /** Every minute: tells the pods that a deletion couldn't tell. It gives that deletion the time to do it itself. */
 export const sweepUntoldRequests = async (): Promise<void> => {
+  // The line is a chat message in PostgreSQL. Without one, no pod can ever be told.
+  if (!process.env.PG_HOST) return;
   const now = Date.now();
   await noteDeletedRequests(await ApprovalAction.find({
     actionType: 'run_request',

@@ -14,6 +14,9 @@ jest.mock('../../../services/podWriteFence', () => ({
   refuseIfPodClosed: async () => {},
   PodClosedError: class PodClosedError extends Error {},
 }));
+// No database here. The mark on a decision that the message answered is tested
+// on real stores in deleteMessage.pg.test.js.
+jest.mock('../../../services/decisionAnswerText', () => ({ markAnswerLeaving: jest.fn(async () => {}) }));
 jest.mock('../../../models/Pod');
 jest.mock('../../../services/agentMentionService');
 jest.mock('../../../models/AgentRegistry');

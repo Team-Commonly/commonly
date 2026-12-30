@@ -756,7 +756,17 @@ export const applyRuling = async (decision: any): Promise<{ handBack: { id: stri
 /** The reviewer edited or deleted the reply that gave their reason, so the record's copy of it follows. */
 const applyAnswerChange = async (decision: any): Promise<void> => {
   const ruling = rulingCopy(decision);
-  if (ruling) await repo.rewriteRuling(String(decision.subject.id), decision.subject.stage, String(decision._id), ruling);
+  if (!ruling) return;
+  const { id, stage } = decision.subject;
+  const decisionId = String(decision._id);
+  // Read first, so a copy made after this read counts as not made yet.
+  const record = await repo.findById(String(id));
+  await repo.rewriteRuling(String(id), stage, decisionId, ruling);
+  const waiting = stage === 'plan'
+    ? record?.status === 'plan_sent' && record.planDecisionId === decisionId
+    : record?.status === 'handed_back' && record.handbackDecisionId === decisionId;
+  // Someone may be copying the old words right now. The sweep comes back for a deleted reply.
+  if (waiting) throw new Error('the hand-back has no copy of this answer yet');
 };
 
 /** The stage check chooseDecision runs for a `hand_back` card (ADR-037 §2). */

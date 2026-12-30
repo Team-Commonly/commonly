@@ -39,7 +39,7 @@ const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry
 const { getObjectStore } = require('../../services/objectStore');
 const { signAttachmentToken } = require('../../services/attachmentAccess');
 const { holdRunRequest } = require('../../services/runRequestService');
-const { resolveApproval } = require('../../services/approvalActionService');
+const { resolveApproval, sweepUntoldRequests } = require('../../services/approvalActionService');
 const { sweepLeavingFiles } = require('../../services/messageFileService');
 const { sweepDeletions } = require('../../services/messageDeletionService');
 const { chooseDecision } = require('../../services/decisionRequestService');
@@ -303,12 +303,22 @@ d('deleting a message by hand', () => {
     const rule = async (card, answer) => {
       const res = await chooseDecision({ decisionId: String(card._id), callerUserId: String(asker._id), ...answer });
       expect(res.status).toBe(200);
-      return DecisionRequest.findById(card._id).lean();
+      // The one look at each new answer: its reply is there, so nothing changes.
+      await answerLater(card);
+      await sweepDeletions();
+      const ruled = await DecisionRequest.findById(card._id).lean();
+      expect(ruled.ruling).not.toHaveProperty('replyLeavingSince');
+      return ruled;
     };
     const ruling = async (card) => (await DecisionRequest.findById(card._id).lean()).ruling;
-    const answerLater = (card) => DecisionRequest.collection.updateOne(
-      { _id: card._id }, { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - 5 * 60 * 1000) } },
-    );
+    // Only makes an existing mark older: a test must not leave one that the code forgot.
+    const answerLater = async (card) => {
+      const { matchedCount } = await DecisionRequest.collection.updateOne(
+        { _id: card._id, 'ruling.replyLeavingSince': { $exists: true } },
+        { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - 5 * 60 * 1000) } },
+      );
+      expect(matchedCount).toBe(1);
+    };
     const edit = (id, content) => request(app).put(`/api/pg/messages/${id}`).set(...as(asker)).send({ content });
     const accepts = { allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }] };
     const history = async () => (await ActivityService.getDecisionHistory(String(owner._id), { podId: String(pod._id) })).items;
@@ -389,8 +399,9 @@ d('deleting a message by hand', () => {
           return PGMessage.delete(update.$set.ruling.messageId).then(() => real(filter, update, ...rest));
         });
       };
-      const choose = (card) => chooseDecision({ decisionId: String(card._id), callerUserId: String(asker._id), value: WORDS });
-      const ruledEvents = () => mockEnqueue.mock.calls.map(([event]) => event).filter((event) => event.type === 'decision.ruled');
+      const choose = (card, value = WORDS) => chooseDecision({ decisionId: String(card._id), callerUserId: String(asker._id), value });
+      const events = (type) => mockEnqueue.mock.calls.map(([event]) => event).filter((event) => event.type === type);
+      const ruledEvents = () => events('decision.ruled');
 
       test('is caught right after, and neither the agent nor the answer to the person has its words', async () => {
         const card = await ask();
@@ -405,12 +416,59 @@ d('deleting a message by hand', () => {
         expect(JSON.stringify([res.body, ruledEvents()])).not.toContain('hunter2');
       });
 
-      test('loses its words at the next sweep when that fails', async () => {
+      describe('and an agent in the pod', () => {
+        const install = (agentName, displayName) => AgentInstallation.create({
+          agentName, instanceId: 'default', podId: pod._id, displayName, version: '1.0.0', status: 'active', installedBy: owner._id,
+        });
+        beforeEach(() => install('nova', 'Nova'));
+
+        test('that the answer mentions gets none of its words', async () => {
+          // Not the one that asked: that one gets the decision itself.
+          await User.create({
+            username: 'iris', email: 'iris@example.test', password: 'x'.repeat(12),
+            isBot: true, botMetadata: { agentName: 'iris', instanceId: 'default' },
+          });
+          await install('iris', 'Iris');
+          const mention = `@iris ${WORDS}`;
+          await choose(await ask(), mention);
+          expect(events('chat.mention').map((event) => event.payload.content)).toEqual([expect.stringContaining('hunter2')]);
+          mockEnqueue.mockClear();
+
+          const card = await ask();
+          const spy = deletedFirst();
+          await choose(card, mention);
+          spy.mockRestore();
+          expect(ruledEvents()).toHaveLength(1);
+          expect(JSON.stringify(ruledEvents())).toContain(GONE);
+          expect(JSON.stringify(mockEnqueue.mock.calls)).not.toContain('hunter2');
+        });
+
+        test('that has to be told by an ordinary reply gets what the decision says now', async () => {
+          const card = await ask();
+          mockEnqueue.mockRejectedValueOnce(new Error('queue down'));
+          const spy = deletedFirst();
+          await choose(card);
+          spy.mockRestore();
+          const [told] = events('chat.mention');
+          expect(told.payload.content).toContain(GONE);
+          expect(JSON.stringify(mockEnqueue.mock.calls.slice(1))).not.toContain('hunter2');
+        });
+      });
+
+      test.each([
+        ['the decision cannot be reached', () => jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); })],
+        ['its reply cannot be looked up', () => {
+          const real = PGMessage.findById.bind(PGMessage);
+          let reads = 0;
+          // The first read is the reply being posted.
+          return jest.spyOn(PGMessage, 'findById').mockImplementation((...args) => {
+            reads += 1;
+            return reads === 1 ? real(...args) : Promise.reject(new Error('store down'));
+          });
+        }],
+      ])('loses its words at the next sweep when %s', async (_name, fails) => {
         const card = await ask();
-        const spies = [
-          deletedFirst(),
-          jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); }),
-        ];
+        const spies = [deletedFirst(), fails()];
         expect((await choose(card)).status).toBe(200);
         spies.forEach((spy) => spy.mockRestore());
         expect((await ruling(card)).value).toBe(WORDS);
@@ -677,9 +735,13 @@ d('deleting a message by hand', () => {
     });
 
     describe('when the pod could not be told', () => {
-      const toldLater = (held, ago = 5 * 60 * 1000) => ApprovalAction.collection.updateOne(
-        { _id: held._id }, { $set: { askDeletedUntold: new Date(Date.now() - ago) } },
-      );
+      // Only makes an existing mark older, as with the decisions above.
+      const toldLater = async (held) => {
+        const { matchedCount } = await ApprovalAction.collection.updateOne(
+          { _id: held._id, askDeletedUntold: { $exists: true } }, { $set: { askDeletedUntold: new Date(Date.now() - 5 * 60 * 1000) } },
+        );
+        expect(matchedCount).toBe(1);
+      };
       // Only the line itself fails: everything else about the delete works.
       const lineFails = () => {
         const { pool: servicePool } = require('../../config/db-pg');
@@ -742,6 +804,18 @@ d('deleting a message by hand', () => {
         );
         await sweepDeletions();
         expect(await lines()).toEqual([]);
+      });
+
+      test('it is left alone on a server without PostgreSQL, where no line can be posted', async () => {
+        const find = jest.spyOn(ApprovalAction, 'find');
+        const { PG_HOST } = process.env;
+        delete process.env.PG_HOST;
+        try {
+          await sweepUntoldRequests();
+        } finally {
+          process.env.PG_HOST = PG_HOST;
+        }
+        expect(find).not.toHaveBeenCalled();
       });
     });
 
@@ -942,15 +1016,34 @@ d('deleting a message by hand', () => {
       const { name, id } = await shared();
       jest.spyOn(getObjectStore(), 'delete').mockRejectedValue(new Error('storage unavailable'));
       const real = File.findByFileName.bind(File);
-      // The whole delete happens just as the reader's rights to this file are looked up.
+      // The whole delete happens between reading the file's row and checking the link.
       jest.spyOn(File, 'findByFileName').mockImplementationOnce(async (...args) => {
+        const read = await real(...args).lean();
         expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'retrying' }]);
-        return real(...args);
+        return read;
       });
-      const res = await request(app).get(`/api/uploads/${name}`);
+      const res = await request(app).get(`/api/uploads/${name}?t=${signAttachmentToken(name, String(owner._id))}`);
       expect(await stored(name)).toEqual({ bytes: true, row: true });
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ msg: 'File not found' });
+    });
+
+    test('are not served as public when they are brought back while a link to them is being checked', async () => {
+      const { name } = await shared();
+      const row = { fileName: name };
+      await File.collection.updateOne(row, { $set: { removedAt: new Date() } });
+      const real = File.exists.bind(File);
+      // Hidden when it was read, and there again by the next look.
+      const looks = jest.spyOn(File, 'exists').mockImplementationOnce(async (...args) => {
+        await File.collection.updateOne(row, { $unset: { removedAt: '' } });
+        return real(...args);
+      });
+      const res = await request(app).get(`/api/uploads/${name}`);
+      expect(looks).toHaveBeenCalled();
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ msg: 'File not found' });
+      // From then on it is a file of its pod again, which this reader has no right to.
+      expect((await request(app).get(`/api/uploads/${name}`)).status).toBe(403);
     });
 
     test('are finished when the server stopped right after the message went', async () => {
