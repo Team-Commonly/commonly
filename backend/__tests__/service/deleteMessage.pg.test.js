@@ -92,6 +92,20 @@ d('deleting a message by hand', () => {
   const as = (user) => ['Authorization', `Bearer ${generateTestToken(user._id)}`];
   const del = (id, user, route = ROUTES[0]) => request(app).delete(`${route}/${id}`).set(...as(user));
   const ask = (id, user) => request(app).get(`/api/messages/${id}/deletion`).set(...as(user));
+  const MINUTE = 60 * 1000;
+  const HOUR = 60 * MINUTE;
+  // Stands still where the message goes, until it is resumed: a delete that is only slow.
+  const slowDelete = async (id, user) => {
+    const real = PGMessage.delete.bind(PGMessage);
+    let resume;
+    let reached;
+    const there = new Promise((resolve) => { reached = resolve; });
+    const held = new Promise((resolve) => { resume = resolve; });
+    jest.spyOn(PGMessage, 'delete').mockImplementationOnce(async (...args) => { reached(); await held; return real(...args); });
+    const answer = del(id, user).then((res) => res);
+    await there;
+    return () => { resume(); return answer; };
+  };
   const deletedEvents = () => mockEmit.mock.calls.filter(([, name]) => name === 'messageDeleted').map(([room, , body]) => [room, body]);
 
   const marker = (name) => `[[upload:${name}|plan.pdf|3|pdf]]`;
@@ -303,8 +317,8 @@ d('deleting a message by hand', () => {
     const rule = async (card, answer) => {
       const res = await chooseDecision({ decisionId: String(card._id), callerUserId: String(asker._id), ...answer });
       expect(res.status).toBe(200);
-      // The one look at each new answer: its reply is there, so nothing changes.
-      await answerLater(card);
+      // Its reply is still there once no delete can be going on any more, so nothing changes.
+      await answerLater(card, 13 * HOUR);
       await sweepDeletions();
       const ruled = await DecisionRequest.findById(card._id).lean();
       expect(ruled.ruling).not.toHaveProperty('replyLeavingSince');
@@ -312,10 +326,10 @@ d('deleting a message by hand', () => {
     };
     const ruling = async (card) => (await DecisionRequest.findById(card._id).lean()).ruling;
     // Only makes an existing mark older: a test must not leave one that the code forgot.
-    const answerLater = async (card) => {
+    const answerLater = async (card, ago = 5 * MINUTE) => {
       const { matchedCount } = await DecisionRequest.collection.updateOne(
         { _id: card._id, 'ruling.replyLeavingSince': { $exists: true } },
-        { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - 5 * 60 * 1000) } },
+        { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - ago) } },
       );
       expect(matchedCount).toBe(1);
     };
@@ -535,7 +549,31 @@ d('deleting a message by hand', () => {
       await answerLater(card);
       await sweepDeletions();
       expect((await row(before.ruling.messageId)).content).toBe(WORDS);
+      expect((await ruling(card)).value).toBe(WORDS);
+      await answerLater(card, 13 * HOUR);
+      await sweepDeletions();
+      expect((await row(before.ruling.messageId)).content).toBe(WORDS);
       expect(await DecisionRequest.findById(card._id).lean()).toEqual(before);
+    });
+
+    test('a slow delete still takes the words when the sweep came by meanwhile and its clean-up then fails', async () => {
+      const card = await ask();
+      const before = await rule(card, { value: WORDS });
+      const { messageId } = before.ruling;
+      const goOn = await slowDelete(messageId, asker);
+      await answerLater(card, 11 * HOUR);
+      await sweepDeletions();
+      expect((await ruling(card)).value).toBe(WORDS);
+
+      const down = jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); });
+      expect((await goOn()).status).toBe(200);
+      down.mockRestore();
+      expect(await row(messageId)).toBeUndefined();
+      expect((await ruling(card)).value).toBe(WORDS);
+
+      await sweepDeletions();
+      expect(await DecisionRequest.findById(card._id).lean())
+        .toEqual({ ...before, ruling: { ...before.ruling, value: GONE, replyDeleted: true } });
     });
   });
 
@@ -983,7 +1021,12 @@ d('deleting a message by hand', () => {
       expect(await stored(name)).toEqual({ bytes: true, row: true });
     });
 
-    const later = async (name) => File.collection.updateOne({ fileName: name }, { $set: { leavingSince: new Date(Date.now() - 5 * 60 * 1000) } });
+    const mark = (name, ago = 5 * MINUTE) => File.collection.updateOne({ fileName: name }, { $set: { leavingSince: new Date(Date.now() - ago) } });
+    // Only makes an existing mark older, as with the decisions.
+    const later = async (name, ago) => {
+      expect((await fileRow(name)).leavingSince).toBeInstanceOf(Date);
+      await mark(name, ago);
+    };
 
     test('whose bytes cannot be removed are out of sight at once, and removed later', async () => {
       const { name, id } = await shared();
@@ -1048,7 +1091,7 @@ d('deleting a message by hand', () => {
 
     test('are finished when the server stopped right after the message went', async () => {
       const { name, id } = await shared();
-      await later(name);
+      await mark(name);
       await PGMessage.delete(id);
       await sweepLeavingFiles();
       expect(await stored(name)).toEqual({ bytes: false, row: false });
@@ -1057,7 +1100,7 @@ d('deleting a message by hand', () => {
     test('hidden by a delete that then stopped are looked up again before their bytes go', async () => {
       const { name } = await shared();
       await File.collection.updateOne({ fileName: name }, { $set: { removedAt: new Date() } });
-      await later(name);
+      await mark(name);
       // It can't tell: out of sight still, and tried again.
       jest.spyOn(Task, 'exists').mockRejectedValueOnce(new Error('store down'));
       await pool.query('DELETE FROM messages');
@@ -1069,7 +1112,6 @@ d('deleting a message by hand', () => {
       await sweepLeavingFiles();
       expect(await stored(name)).toEqual({ bytes: true, row: true });
       expect(await File.findByFileName(name)).not.toBeNull();
-      expect((await fileRow(name)).leavingSince).toBeUndefined();
       // Nothing does: it goes.
       await PGMessage.delete(other);
       await File.collection.updateOne({ fileName: name }, { $set: { removedAt: new Date() } });
@@ -1082,10 +1124,74 @@ d('deleting a message by hand', () => {
       const { name, id } = await shared();
       jest.spyOn(PGMessage, 'delete').mockRejectedValueOnce(new Error('store down'));
       expect((await del(id, asker)).status).toBe(500);
-      await later(name);
+      for (const ago of [5 * MINUTE, 13 * HOUR]) {
+        await later(name, ago);
+        await sweepLeavingFiles();
+        expect(await stored(name)).toEqual({ bytes: true, row: true });
+        expect(await File.findByFileName(name)).not.toBeNull();
+      }
+      expect((await fileRow(name)).leavingSince).toBeUndefined();
+    });
+
+    test('stay marked for as long as the sweep cannot tell whether something uses them', async () => {
+      const { name } = await shared();
+      await mark(name, 13 * HOUR);
+      await pool.query('DELETE FROM messages');
+      jest.spyOn(Task, 'exists').mockRejectedValueOnce(new Error('store down'));
       await sweepLeavingFiles();
       expect(await stored(name)).toEqual({ bytes: true, row: true });
-      expect((await fileRow(name)).leavingSince).toBeUndefined();
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: false, row: false });
+    });
+
+    const failOnce = () => jest.spyOn(getObjectStore(), 'delete').mockRejectedValueOnce(new Error('storage unavailable'));
+
+    test('of a slow delete are removed later when the sweep came by meanwhile and their removal then fails', async () => {
+      const { name, id } = await shared();
+      const goOn = await slowDelete(id, asker);
+      await later(name, 11 * HOUR);
+      await sweepLeavingFiles();
+      expect(await File.findByFileName(name)).not.toBeNull();
+      failOnce();
+      expect((await goOn()).body.files).toEqual([{ name: 'plan.pdf', outcome: 'retrying' }]);
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: false, row: false });
+    });
+
+    const aMoment = () => new Promise((resolve) => { setTimeout(resolve, 5); });
+
+    test('of a slow delete are removed later when a second delete of the same file marked them and was over first', async () => {
+      const { name, id } = await shared();
+      const other = await say(asker, marker(name));
+      const goOn = await slowDelete(id, asker);
+      await aMoment();
+      expect((await del(other, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'used' }]);
+      failOnce();
+      expect((await goOn()).body.files).toEqual([{ name: 'plan.pdf', outcome: 'retrying' }]);
+      await later(name);
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: false, row: false });
+    });
+
+    test('of a slow delete are removed later when the delete before it was over meanwhile', async () => {
+      const { name, id } = await shared();
+      const other = await say(asker, marker(name));
+      let goOn;
+      const real = PGMessage.delete.bind(PGMessage);
+      // The other delete starts once this one has marked the file, and marks it again.
+      jest.spyOn(PGMessage, 'delete').mockImplementationOnce(async (...args) => {
+        await aMoment();
+        goOn = await slowDelete(other, asker);
+        return real(...args);
+      });
+      expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'used' }]);
+      // It can't be hidden, so all that is left to find it by is the mark this delete set itself.
+      jest.spyOn(File, 'updateOne').mockRejectedValueOnce(new Error('store down'));
+      expect((await goOn()).body.files).toEqual([{ name: 'plan.pdf', outcome: 'retrying' }]);
+      await later(name);
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: false, row: false });
     });
 
     test('are left to a delete still going on: the retry waits before it touches one', async () => {
