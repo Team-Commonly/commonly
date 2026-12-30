@@ -307,6 +307,12 @@ test('F1: a scheduled run with a message, or a check that works, need not make t
   assert.deepEqual(waits(...message(5, 'w6', true)), []);
   assert.deepEqual(waits([5, failed('a0', 'odd')], [6, checked(true)]), []);
 });
+test('F1 and F2: checks that work do not excuse an agent that never waits, or an owner who never hears', () => {
+  const runs = Array.from({ length: 30 }, (_, n) => [2 * n + 2, failed('a0', 'odd')]);
+  const checks = Array.from({ length: 7 }, (_, n) => [8 * n + 8, checked(true)]);
+  const inOrder = [...runs, ...checks].sort((a, b) => a[0] - b[0]);
+  assert.deepEqual([...new Set(written(1, 60, inOrder).map((one) => one.rule))].sort(), ['F1', 'F2']);
+});
 test('F4: a message that only another agent got is reported, also when nobody knows what became of it', () => {
   for (const result of [{ ok: true }, { silent: true }]) {
     const got = (...agents) => written(2, 2, [[1, { op: 'write', from: 'person', to: 'a0', kind: 'message', id: 'w1' }],

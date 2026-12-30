@@ -365,12 +365,16 @@ function check(history, limits) {
     return of('post').some((call) => call.who === 'person' && call.answer.ok && call.args.to === to && call.start > last.end) ? last : null;
   };
 
+  /** The start of the first create that may have made it. One that got no answer may have, before it was sent again. */
+  const madeSince = ({ id, made }) => Math.min(...of('createTask').filter(({ answer, args, request }) => answer.task === id
+    || (!answer.ok && ((request && request === made.request) || (args.source && args.source === made.args.source && args.title === made.args.title))))
+    .map((call) => call.start));
   // One new task is one event's news. A reminder of it says that the task isn't new.
   for (const id of tasks.keys()) {
     const isNew = (item) => item.newTasks?.includes(id);
     const agentsTold = new Set([...events.values()].filter((event) => event.made?.includes(id)).map((event) => event.to));
     // Whether news of a task was held back, a server needn't say.
-    const telling = [...agentsTold].flatMap((to) => saying(to, isNew, { since: tasks.get(id).made.start }));
+    const telling = [...agentsTold].flatMap((to) => saying(to, isNew, { since: madeSince(tasks.get(id)) }));
     const again = telling.find((event, n) => telling.slice(0, n).some((one) => one.to === event.to));
     if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${telling.filter((one) => one.to === again.to).length} events`);
   }

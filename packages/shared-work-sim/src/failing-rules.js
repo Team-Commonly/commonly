@@ -41,7 +41,8 @@ function checkFailing(history, plan, limits) {
  * A scheduled run that takes a message along may count as either, so it isn't sure.
  */
 const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 0, sureFurther: 0 };
-const OVER = { sure: 0, plain: 0, sureScheduled: 0, sureFurther: -1 };
+const WAITS_OVER = { sureScheduled: 0, sureFurther: -1 };
+const OVER = { sure: 0, plain: 0, ...WAITS_OVER };
 
 /**
  * What an agent still carries of outages until it has a run that works: when each of them
@@ -126,12 +127,13 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
      * work while runs still fail.
      */
     const itWorks = (service, byCheck) => {
-      const startOver = (other) => {
-        Object.assign(other, OVER);
+      const startOver = (other, what) => {
+        Object.assign(other, what);
         if (other.scheduled) Object.assign(other.scheduled, { row: 0, further: 0 });
       };
       // After a check the waits may start over for all its agents, also without an outage.
-      if (byCheck) [...state.values()].filter((other) => other.service === service).forEach(startOver);
+      // Their rows go on, so they still have to wait, and the owner still has to hear.
+      if (byCheck) [...state.values()].filter((other) => other.service === service).forEach((other) => startOver(other, WAITS_OVER));
       for (const one of outages.values()) {
         if (one.service !== service) continue;
         if (one.since === null && byCheck && !checksClear) continue;
@@ -145,7 +147,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
             if (its && other.inIt && !byCheck) other.after = { outage: one, from: null };
             if (!byCheck && other.service === service && other.down.has(one.cause)) other.failedAt = null;
             if (!its && !one.members.has(other.id)) continue;
-            startOver(other);
+            startOver(other, OVER);
             if (!byCheck) Object.assign(other, { steady: 0, owedSince: null, unsaid: null, keepsAt: null, leftOut: null });
           }
           if (byCheck) { one.eased = true; continue; }

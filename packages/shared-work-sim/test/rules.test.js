@@ -1135,8 +1135,9 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
  * In between, `copy` may have the news too, in e4: 'fails' is a turn that fails, and
  * 'cut' a look that was cut off, so nobody knows what it had. The first turn may also
  * come after such a look: 'cut first' is one after the news was made, 'cut long ago' one before.
+ * With `resent` the create that made the task got no answer, and is sent again after that look.
  */
-const toldAgain = (kind, ended, copy = null) => rules(write((w) => {
+const toldAgain = (kind, ended, copy = null, resent = null) => rules(write((w) => {
   const task = kind === 'task';
   const news = task ? { tasks: ['t1'], newTasks: ['t1'] } : { handoffs: [{ message: 'm1', from: 'a0' }] };
   const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
@@ -1149,7 +1150,10 @@ const toldAgain = (kind, ended, copy = null) => rules(write((w) => {
     w.add(at, 'ack', 'a0', { event: `${id}-a0`, delivery: 'd9' }, OK);
   };
   if (copy === 'cut long ago') w.add([0, 0], 'poll', 'a1', {}, CUT);
-  if (task) w.add([0, 0], 'createTask', 'a0', { after: null, to: 'a1' }, { ok: true, task: 't1', held: ['a1'] });
+  const create = (answer, request) => w.add([0, 0], 'createTask', 'a0', { after: null, to: 'a1', ...(resent === 'source' ? { source: 's', title: 'x' } : {}) }, answer, { request });
+  if (resent) create(CUT, 7);
+  if (resent) w.add([0, 0], 'poll', 'a1', {}, CUT);
+  if (task) create({ ok: true, task: 't1', held: ['a1'] }, resent === 'source' ? 8 : 7);
   else w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
   w.board([0, 0], []);
   if (copy === 'cut first') w.add([1, 1], 'poll', 'a1', {}, CUT);
@@ -1177,6 +1181,8 @@ test('H2: news that a turn has told is held no longer, so a second scheduled tur
     for (const copy of ['fails', 'cut', 'cut first']) assert.deepEqual(toldAgain(kind, 'before', copy), [], `${kind} ${copy}`);
     assert.deepEqual(toldAgain(kind, 'before', 'cut long ago'), ['H2'], kind);
   }
+  // The first create may have made the task already, so the look may have had its news.
+  for (const resent of ['request', 'source']) assert.deepEqual(toldAgain('task', 'before', null, resent), [], resent);
 });
 test('D3: a task that is put back twice is news twice, and the second time may be held', () => {
   const open = { settled: [{ task: 't1', state: 'open' }] };

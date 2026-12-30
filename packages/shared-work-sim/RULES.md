@@ -100,8 +100,9 @@ each, except that after two outages it always counts from the first:
   between failures: it clears those before it, as a run does, or it doesn't.
 - Once an outage is over, the failures in it count toward an agent's own row, or they
   don't. While it lasts, its agents wait as they do for any other failure. After an outage,
-  or after a check that worked, its row and its waits may start over. For the notice of an
-  outage that lasts, a check starts nothing over.
+  or after a check that worked during one, its row and its waits may start over. After any
+  other check that worked, its waits may. For the notice of an outage that lasts, a check
+  starts nothing over.
 - A notice goes out within the stated time, also if the state has changed by then. When an
   outage is back within that time, the server may tell both or neither, and may count from
   the first start or from the second how long it lasts.
