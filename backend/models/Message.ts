@@ -68,7 +68,8 @@ const MessageSchema = new Schema<IMessage>({
     min: new Date('0001-01-01T00:00:00.000Z'),
     max: new Date('9999-12-31T23:59:59.999Z'),
   },
-  updatedAt: { type: Date, default: Date.now },
+  // The same moment as createdAt until the words change (services/messagesUnchanged.ts).
+  updatedAt: { type: Date, default(this: IMessage) { return this.createdAt; } },
   // New Mongo-only writes start pending. The post-save hook stamps a server
   // commit marker after the insert is acknowledged; a crash before that stamp
   // leaves pending=true, which makes the send-time hold fail closed.

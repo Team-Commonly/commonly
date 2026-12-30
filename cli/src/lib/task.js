@@ -14,6 +14,7 @@ import { readFileSync } from 'fs';
 import { DEFAULT_URL, resolveInstance } from './config.js';
 import { extractToken, resolveTokenFilePath, TOKEN_FILE_ENV } from './inbox.js';
 import { CLI } from './cli-hint.js';
+import { COPY_HEADER } from './running-copy.js';
 
 export const API_URL_ENV = 'COMMONLY_API_URL';
 export const TASK_TOKEN_ENV = 'COMMONLY_AGENT_TOKEN';
@@ -144,7 +145,9 @@ const messageFor = (status, body, text) => {
  * One attempt per call. The writes here are POSTs, and a retried create or note
  * lands twice, so a failure is reported and the caller decides what to do next.
  */
-export const createTaskClient = ({ baseUrl, token, fetchImpl = fetch }) => {
+export const createTaskClient = ({
+  baseUrl, token, fetchImpl = fetch, copy = null,
+}) => {
   const send = async (method, path, body) => {
     let res;
     try {
@@ -153,6 +156,7 @@ export const createTaskClient = ({ baseUrl, token, fetchImpl = fetch }) => {
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
+          ...(copy ? { [COPY_HEADER]: copy } : {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -185,10 +189,46 @@ export const createTaskClient = ({ baseUrl, token, fetchImpl = fetch }) => {
   };
 
   return {
+    copy,
     get,
     post: (path, body = {}) => send('POST', path, body),
     patch: (path, body = {}) => send('PATCH', path, body),
   };
+};
+
+export const checkClaimNumber = (value) => {
+  const text = String(value).trim();
+  if (!/^[1-9]\d{0,14}$/.test(text)) throw new TaskRefusal(`--claim-number must be the number that the claim returned (got '${value}').`);
+  return Number(text);
+};
+
+/** The claim is over, or another copy of the agent may have it (F848). */
+export const isClaimRefusal = (err) => ['claim_superseded', 'claim_number_needed'].includes(err?.code);
+
+// A server from before numbers takes the list's name for a pod's id.
+const isOlderServer = ({ status, body }) => [400, 404].includes(status)
+  || (status === 500 && body?.error === 'Failed to list tasks');
+
+/**
+ * F848: this copy's claim on a row, as { claimNumber, over }, or null. Each change
+ * the holder makes carries the number, so a copy that lost the row can't change it.
+ * `over` is 'own' once that claim ended, and 'later' if somebody had the row after it.
+ * A command runs in a process of its own, so it asks the server which numbers its
+ * wrapper's copy won, unless it was given one. If the server can't say, nothing is
+ * changed: without its number, a copy that lost the row could pass for the agent
+ * itself. A claim and a note are `optional`: they go ahead.
+ */
+export const findClaim = async (client, podId, taskId, given, { optional = false } = {}) => {
+  if (given !== undefined) return { claimNumber: checkClaimNumber(given) };
+  if (!client.copy) return null;
+  try {
+    const { claims = [] } = await client.get('/api/v1/tasks/claim-numbers');
+    // The server takes a pod's id in either case, and answers with it in lower case.
+    return claims.find((claim) => claim.podId === podId.toLowerCase() && claim.taskId === taskId) || null;
+  } catch (err) {
+    if (optional || isOlderServer(err)) return null;
+    throw new TaskRefusal(`Nothing was changed: the server couldn't say whether ${taskId} is still yours (${err.message}). Try again.`);
+  }
 };
 
 const clockOf = (iso) => {

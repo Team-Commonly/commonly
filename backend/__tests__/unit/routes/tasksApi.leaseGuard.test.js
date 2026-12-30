@@ -75,6 +75,7 @@ jest.mock('../../../services/taskAssigneeService', () => ({
 }));
 jest.mock('../../../models/Pod', () => ({
   findById: jest.fn(() => ({
+    select: jest.fn().mockReturnThis(),
     lean: jest.fn().mockResolvedValue({
       type: 'chat',
       members: [
@@ -89,6 +90,7 @@ jest.mock('../../../models/Pod', () => ({
 
 // One agent claimant is keyed by its user id, as a runtime-token claim stores it (F44).
 jest.mock('../../../models/User', () => ({
+  find: jest.fn(() => ({ select: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) })),
   findById: jest.fn((id) => ({
     select: jest.fn(() => ({
       lean: String(id) === 'cccccccccccccccccccccccc'
@@ -368,6 +370,9 @@ describe('PATCH is guarded the same way', () => {
     await leasedByPeer();
 
     expect((await patch('holder', { assignee: 'me-seat' }, { human: true })).status).toBe(200);
+    // Handing it to another seat ends the claim, so that seat can take it (F848).
+    expect(await Task.findOne({ taskId: 'TASK-001' }).lean())
+      .toMatchObject({ status: 'pending', claimedBy: null, assignee: 'me-seat' });
   });
 });
 

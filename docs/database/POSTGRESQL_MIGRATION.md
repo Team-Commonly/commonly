@@ -21,7 +21,7 @@ PG `pods`, `pod_members` and `users` are **mirrors** of Mongo and never decide a
 |-----------|---------|------------|
 | **Users** | ✅ Primary (auth, profiles) | 🔄 Sync (for message joins) |
 | **Pods** | ✅ Primary (metadata, membership) | 🔄 Sync (for chat functionality) |
-| **Messages** | ❌ Fallback only | ✅ **Primary Storage** |
+| **Messages** | ❌ Only on a server without PostgreSQL | ✅ **Primary Storage** |
 | **Posts** | ✅ Primary | ❌ Not used |
 
 ### Message Flow
@@ -50,7 +50,7 @@ PG `pods`, `pod_members` and `users` are **mirrors** of Mongo and never decide a
 ### Socket.io Integration
 
 - **Real-time messaging**: Uses PostgreSQL for storage with MongoDB for authorization
-- **Fallback mechanism**: Falls back to MongoDB if PostgreSQL fails
+- **No fallback**: When PostgreSQL fails, sending and reading messages fails too. Nothing is written to or read from MongoDB instead
 - **Consistent flow**: Both manual and socket messages use same PostgreSQL storage
 
 ### Agent Integration
@@ -122,7 +122,7 @@ CREATE TABLE pods (
 2. **Message Ordering**: Messages appear in chronological order (oldest first)
 3. **Bot Messages**: Discord integration messages show the Commonly Bot agent user (`commonly-bot`) instead of "Unknown User"
 4. **Real-time Updates**: Messages appear immediately via Socket.io
-5. **Fallback**: System gracefully falls back to MongoDB if PostgreSQL fails
+5. **Outage**: With PostgreSQL stopped, sending a message answers 503 (`MESSAGE_STORE_UNAVAILABLE`), or 500 when it names a `threadRootId`. `GET /api/messages/:podId` answers 500, never an empty list
 
 ### Development Commands
 
@@ -148,8 +148,8 @@ CREATE TABLE pods (
    - **Fix**: User sync happens automatically on first message
 
 2. **Messages disappear after refresh**
-   - **Cause**: PostgreSQL connection failed, fell back to MongoDB
-   - **Check**: Backend logs for PostgreSQL connection errors
+   - **Cause**: The backend is reading a different database than before, for example because `PG_HOST` was added or removed
+   - **Check**: `PG_HOST` in the backend's environment. A failed PostgreSQL connection shows as an error, not as missing messages
 
 3. **Message order reversed**
    - **Cause**: PostgreSQL query ordering mismatch
@@ -180,7 +180,6 @@ CREATE TABLE pods (
 
 ### Migration Completion
 - **Data Migration**: Migrate existing MongoDB messages to PostgreSQL
-- **Cleanup**: Remove MongoDB message fallback code
 - **Monitoring**: Add PostgreSQL health checks and metrics
 
 ## Related Files
@@ -192,7 +191,7 @@ CREATE TABLE pods (
 ### Models
 - `backend/models/pg/Message.js` - PostgreSQL message model
 - `backend/models/pg/Pod.js` - PostgreSQL pod reference model (reference-only; MongoDB `Pod` is authoritative)
-- `backend/models/Message.js` - MongoDB message model (fallback)
+- `backend/models/Message.js` - MongoDB message model (servers without PostgreSQL)
 
 ### Services
 - `backend/services/agentMessageService.js` - Agent message handling

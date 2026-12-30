@@ -173,20 +173,21 @@ describe('AgentMentionService', () => {
 
   // A message it read was deleted while it was being written, so it was dropped.
   test('a mention of commonly-bot still asks for a recap when the server has none to hand over', async () => {
+    const [podId, userId] = ['65f1c0a2b3d4e5f601234567', '65f1c0a2b3d4e5f601234568'];
     AgentInstallation.find.mockReturnValue({
       lean: jest.fn().mockResolvedValue([{ agentName: 'commonly-bot', instanceId: 'default', displayName: 'Commonly Bot' }]),
     });
     AgentProfile.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
-    Pod.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: 'pod-1', name: 'Pod One' }) });
+    Pod.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: podId, name: 'Pod One' }) });
     chatSummarizerService.constructor.getLatestPodSummary.mockResolvedValue(null);
     chatSummarizerService.summarizePodMessages.mockResolvedValue(null);
 
     const res = await AgentMentionService.enqueueMentions({
-      podId: 'pod-1', message: { content: 'Hi @commonly-bot', id: 'msg-1' }, userId: 'user-1', username: 'alice',
+      podId, message: { content: 'Hi @commonly-bot', id: 'msg-1' }, userId, username: 'alice',
     });
 
     expect(AgentEventService.enqueue.mock.calls).toEqual([[{
-      agentName: 'commonly-bot', instanceId: 'default', podId: 'pod-1', type: 'summary.request', payload: { source: 'chat' },
+      agentName: 'commonly-bot', instanceId: 'default', podId, type: 'summary.request', payload: { source: 'chat' },
     }]]);
     expect(res.enqueued).toEqual(['commonly-bot']);
   });

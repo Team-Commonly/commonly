@@ -33,7 +33,7 @@ import AgentIdentityService from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { identityNames } from './agentNames';
 import {
-  adminKeyCheck, goneInstallers, identityHoldsRuntimeToken, identityIsPaused, isIdentityOwnerOnRecord,
+  adminKeyCheck, goneInstallers, identityHoldsRuntimeToken, identityIsPaused,
   MovingRow, ownsIdentityCountingPaused, rowMayResume,
 } from './runtimeIdentityOwnership';
 
@@ -146,26 +146,6 @@ export const endKeysOthersMade = async (agentName: string, instanceId: string, i
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { revokeIdentityTokensNotFor } = require('../routes/registry/tokens');
   await revokeIdentityTokensNotFor(owner, agentName, instanceId, { keepUnrecorded: true });
-};
-
-/**
- * Whether someone other than this person has a quiet place under the name. A
- * guest's DM isn't one; the DM of the agent's owner on record is.
- */
-export const quietForSomeoneElse = async (agentName: string, instanceId: string, userId: unknown): Promise<boolean> => {
-  const theirs = await AgentInstallation.find({
-    ...rowsOf(agentName, instanceId), status: 'stale', installedBy: { $ne: userId as Types.ObjectId },
-  }).collation(IDENTITY_COLLATION).select('podId installedBy')
-    .lean<Array<{ podId: Types.ObjectId; installedBy?: unknown }>>();
-  if (!theirs.length) return false;
-  const dms = await Pod.find({
-    _id: { $in: theirs.map((row) => row.podId) }, type: { $in: ['agent-dm', 'agent-room'] },
-  }).select('_id').lean<Array<{ _id: unknown }>>();
-  const dmIds = new Set(dms.map((pod) => String(pod._id)));
-  const counted = await Promise.all(theirs.map(async (row) => (
-    !dmIds.has(String(row.podId)) || isIdentityOwnerOnRecord(row.installedBy, agentName, instanceId)
-  )));
-  return counted.some(Boolean);
 };
 
 /**

@@ -17,7 +17,7 @@ On SIGTERM or SIGINT:
 
    A 165-second watchdog exits nonzero if cleanup hangs. The chart allows 180 seconds total, including the existing 10-second preStop delay, leaving 15 seconds after the normal drain deadline for DB cleanup and 5 seconds after the watchdog before SIGKILL.
 
-This is at-least-once recovery, not exactly-once provider execution. A provider side effect from a timed-out turn may already have happened. Existing approval/deduplication behavior still applies. SIGKILL, process crashes and unavailable DB writes still use the existing stale-delivery recovery sweeps; this change does not claim lossless recovery from those failures. Completed model turns whose acknowledgement failed remain delivered for the existing succeeded-run recovery path, rather than being blindly requeued and answered twice.
+This is at-least-once recovery, not exactly-once provider execution. A provider side effect from a timed-out turn may already have happened. Existing approval/deduplication behavior still applies. SIGKILL, process crashes and unavailable DB writes use the stale-delivery recovery sweeps ("After a kill or an outage", below). Completed model turns whose acknowledgement failed remain delivered for the existing succeeded-run recovery path, rather than being blindly requeued and answered twice.
 
 ## Where native turns run (F52)
 
@@ -33,6 +33,13 @@ One process at a time runs native turns. The lane that keeps an agent's turns in
 - **External drivers never see a queued turn.** `list()` skips marked rows and the WebSocket push is not sent for them.
 - **Cost:** a queued turn waits for the next poll, then three or four Mongo round trips (read the queue, look up the agent, sometimes a second lookup for a projection, claim), each about 45 ms from the cluster. On a quiet queue that is about 0.4 s on average and under 0.7 s at most, against a native reply's 4.2 s median. A pass claims up to 50 rows one after another, so in a burst the last row waits a few seconds more. No Redis is involved, so a Redis outage changes nothing here.
 - **Restarts:** a drained runner's unfinished turns, its own scheduler wakes included, keep or get the mark, so the next holder picks them up on its first pass, not on the ten-minute sweep.
+- **After a kill or an outage (F854).** What a hosted agent was doing, and what waited in the server's queue, runs however long the server was off.
+  - The ten-minute sweep re-runs up to 50 hosted deliveries left open, whatever an outside agent has open, and puts the others back marked, so the queue takes them 50 at a time until none are left.
+  - A marked row with a try left is never closed or expired for its age.
+  - When the server can't read who runs an agent while it saves a wake, it saves the wake marked. The queue asks again within half a second: it runs a hosted agent's, and lets go of any other so its own agent collects it.
+  - A hosted row that waits without the mark (it arrived while its agent was stopped, say) still closes after 30 minutes, with one exception. A wake about the agent's own tasks runs while one of them is open and still the agent's, and otherwise closes with nothing said. While its agent stays stopped, it waits up to 7 days (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`) and then expires.
+  - A board wake or a lease warning handed out three times with no answer is closed with one line on each of its tasks, for hosted and outside agents alike. The line wakes nobody. A reminder gets none, because it comes again by itself. An outside agent's wake that was handed back on the third try isn't closed: it waits for that agent for up to 7 days, and then expires without a line.
+  - Not covered: a hosted turn that ran and failed closes its wake at once, without a line on the task.
 - **Rolling back from a running worker:** go to `backend.worker.enabled: false` with one web replica. Paused works too, since its web pod reads the queue, but it runs no scheduler, so the ten-minute rescue sweeps stop until the split is on again.
 
 `scripts/verify-backend-worker-chart.sh` refuses more than one web replica unless the worker is running and web pods carry `NATIVE_TURNS_ON_WORKER=1`. So for a lane taking the split in two steps, the paused step keeps one web replica, and the unpaused step is the one that adds the second.

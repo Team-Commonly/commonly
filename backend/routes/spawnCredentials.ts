@@ -43,8 +43,6 @@ import {
 } from '../services/spawnCredentialService';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const agentRuntimeAuth = require('../middleware/agentRuntimeAuth');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { AgentInstallation } = require('../models/AgentRegistry');
 
 const router = express.Router();
 
@@ -89,29 +87,14 @@ const REFUSAL_STATUS: Record<string, number> = {
 /**
  * Resolve the credential row that authenticates this call, backfilling one for
  * a seat token that predates the substrate.
- *
- * `installedBy` is only looked up when a backfill is actually needed (no row
- * behind the presented token), because the schema requires an owner and a
- * legacy embedded token carries none. Doing it unconditionally would add a
- * query to every mint.
  */
 const seatRowFor = async (req: RuntimeReq) => {
   const agentUserId = req.agentUser?._id;
   if (!agentUserId || !req.agentTokenHash) return null;
 
-  let installedBy: Types.ObjectId | string | null = null;
-  if (!req.agentCredential) {
-    const installation = await AgentInstallation.findOne({
-      agentUserId,
-      status: 'active',
-    }).select('installedBy').lean();
-    installedBy = installation?.installedBy || null;
-  }
-
   return resolveSeatCredential({
     tokenHash: req.agentTokenHash,
     agentUserId,
-    installedBy,
     label: 'Runtime token',
   });
 };

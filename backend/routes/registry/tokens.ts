@@ -595,37 +595,20 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
       agentName: installation.agentName,
       instanceId: installation.instanceId || 'default',
       'runtimeTokens.0': { $exists: true },
-    }).collation({ locale: 'en', strength: 2 }).select('runtimeTokens installedBy').lean();
+    }).collation({ locale: 'en', strength: 2 }).select('runtimeTokens').lean();
     const sibling = (siblings || []).find((entry: any) => entry.runtimeTokens?.length);
-    return sibling ? { token: sibling.runtimeTokens[0], installedBy: sibling.installedBy } : null;
+    return sibling?.runtimeTokens[0];
   };
   let existingToken = agentUser.agentRuntimeTokens?.[0] || installation?.runtimeTokens?.[0];
-  // A sibling's key still blocks a second mint, whoever installed it. But only
-  // a sibling this issuer installed may record the issuer as the key's owner:
-  // another person's key backfilled under the caller would be revoked when the
-  // caller's account is deleted.
-  let backfillOwner = Boolean(existingToken);
-  if (!existingToken) {
-    const sibling = await siblingLegacyToken();
-    existingToken = sibling?.token || null;
-    backfillOwner = Boolean(sibling && issuer?.ownerUserId
-      && String(sibling.installedBy) === String(issuer.ownerUserId));
-  }
-  // Nor while someone else has a quiet place under the name: the key may be
-  // theirs, and recorded as the caller's it couldn't wake it.
-  if (backfillOwner && issuer?.ownerUserId && installation?.agentName) {
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { quietForSomeoneElse } = require('../../services/quietInstallationService');
-    backfillOwner = !(await quietForSomeoneElse(
-      installation.agentName, installation.instanceId || 'default', issuer.ownerUserId,
-    ));
-  }
+  // A sibling's key still blocks a second mint, whoever installed it.
+  if (!existingToken) existingToken = (await siblingLegacyToken()) || null;
   if (existingToken) {
     // Backfill a credential row for the pre-substrate token so the existing
     // fleet becomes listable and cascade-revocable (#1312: without
     // this the collection stays near-empty while coverage looks fine).
-    // Provenance is unknown, so no parent lineage is claimed.
-    if (issuer?.ownerUserId && backfillOwner) {
+    // Nothing says who made it, the caller included, so it's on record under
+    // the agent itself, with no parent lineage claimed.
+    if (issuer?.ownerUserId) {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const AgentCredential = require('../../models/AgentCredential');
       await AgentCredential.updateOne(
@@ -633,7 +616,7 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
         {
           $setOnInsert: {
             kind: 'runtime',
-            ownerUserId: issuer.ownerUserId,
+            ownerUserId: agentUser._id,
             agentUserId: agentUser._id,
             label: existingToken.label || 'Runtime token',
             status: 'active',

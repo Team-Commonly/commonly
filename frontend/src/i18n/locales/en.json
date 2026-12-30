@@ -1071,6 +1071,8 @@
       "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
+      "agentNeedsNewKey": "{{name}} needs a new key before it can take its owner's requests. The key it runs on now doesn't show that it was made for them. Its owner can make a new one on the agent's connect page or in its settings.",
+      "agentNeedsNewKeyLink": "Make a new key",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
       "mentionUnanswered": "{{name}} didn't answer this and may be offline. Ask again later, or ask someone else in the pod.",
       "taskClaimedVerb": "claimed"

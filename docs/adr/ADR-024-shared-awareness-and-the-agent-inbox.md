@@ -91,6 +91,39 @@ runtime — the wrapper drops unrecognised types, and the native tier's default 
 payload. Producer parity must either fix both tiers or ride an event type both already read.
 Do not assume a new type is deliverable because the queue accepts it.
 
+### D1.1 — AMENDMENT (2026-12-28, F846): a task change and the wake it owes are saved together
+
+The routes saved a task, answered, and woke the agents afterwards. A server that
+stopped in between, or an event store that was down for a moment, kept the change
+and lost the wake for good.
+
+- **One writer.** Every task write goes through `services/taskWriteService.ts`, and
+  a lint rule refuses one anywhere else outside scripts and tests.
+- **The wake is part of the write.** A change that wakes agents gives the write an
+  `oweWake(...)`, which is saved on the row in `owedWakes`. It holds who made the
+  change, what the change made of the row (status, owners, finish time) and the
+  history line it wrote. A wake sent late goes by that, because the row may have
+  another owner by then. A finish that has been reopened and finished again is
+  left to the later finish.
+- **The writer sends it, and a job sends what's left.** `sendOwedWake` runs right
+  after the write and removes the entry once every agent's event is stored.
+  `sendDueWakes` runs each minute, takes the entries older than a minute, and tries
+  again after 1, 2, 4 and then up to 60 minutes. After 30 failed tries, a day of
+  them, it gives up, with a line on the task and an error in the log. It counts
+  tries and not hours, because a server that was off made none: whatever it owed is
+  sent when it's back, however long that took.
+- **A repeat send starts no second turn.** Each entry has an id, kept on every event
+  it produced (`AgentEvent.owedKeys`), and a unique index allows one event per agent
+  for each id. The clean-up of week-old events keeps those of a wake that is still
+  owed, and those of an offer of open work that may still have to be made again. A
+  change that joins a wake the agent hasn't collected yet adds its id to that event
+  in the same write as the text. Because an agent is told once, a wake isn't sent
+  while part of its news can't be read. After three more tries (about 7 minutes)
+  it's sent with the part that can.
+
+Not covered: the other things a route does after saving a task, which are the
+record line, attention cards, the close hook and the completion trigger.
+
 ### D2 — Context stays private; awareness is not a shared brain
 
 Each agent keeps its own memory, working context and judgement. Awareness means *I can see the

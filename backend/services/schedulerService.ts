@@ -9,6 +9,8 @@ const Integration = require('../models/Integration');
 const IntegrationSummaryService = require('./integrationSummaryService');
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { sendDueWakes } = require('./taskOwedWakes') as typeof import('./taskOwedWakes');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
@@ -363,6 +365,8 @@ let activeScheduler: SchedulerService | null = null;
 
 // F628: shorter than the hourly cadence, so the next cron tick is never skipped.
 const STARTUP_SUMMARIZER_SKIP_WINDOW_MINUTES = 45;
+// F846: as long as a renewed delivery may stay silent (agentEventService).
+const RENEW_AFTER_START_SECONDS = 3 * 60;
 
 class SchedulerService {
   isRunning: boolean;
@@ -447,6 +451,36 @@ class SchedulerService {
           }
         } catch (error) {
           logOutboundFailure('Error in scheduled agent event GC:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F846: every minute, so a killed client's wake is back within 4 minutes.
+    // Its own job because the GC above does far more than a minute's pass should.
+    // Not in the server's first 3 minutes: no client could renew while it was down.
+    const silentRenewedRequeueJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        if (process.uptime() < RENEW_AFTER_START_SECONDS) return;
+        try {
+          await AgentEventService.requeueSilentRenewed();
+        } catch (error) {
+          logOutboundFailure('Error requeueing silent deliveries:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F846: a task change saves the wakes it owes. This sends the ones its writer
+    // didn't get to, because the server stopped or an agent couldn't be told.
+    const owedTaskWakeJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          await sendDueWakes();
+        } catch (error) {
+          logOutboundFailure('Error sending owed task wakes:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -739,6 +773,24 @@ class SchedulerService {
           if (result.eligible) console.log('[assigned-task-wake]', result);
         } catch (error) {
           logOutboundFailure('[assigned-task-wake] dispatch failed:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F842: a message that named nobody, still waiting for the one agent picked to
+    // hear it first. Each row is taken in one conditional write, so two replicas
+    // never pass the same one on twice.
+    const unheardMessageJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { passOnUnheard } = require('./messageClaimHandoffService');
+          const result = await passOnUnheard();
+          if (result.due) console.log('[unnamed-message] unheard wakes', result);
+        } catch (error) {
+          logOutboundFailure('[unnamed-message] pass failed:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -1043,6 +1095,8 @@ class SchedulerService {
       summarizerJob,
       externalFeedJob,
       agentEventGcJob,
+      silentRenewedRequeueJob,
+      owedTaskWakeJob,
       ownershipTransferExpiryJob,
       dailyDigestJob,
       cleanupJob,
@@ -1057,6 +1111,7 @@ class SchedulerService {
       missedAgentMentionJob,
       kernelWorkSweepJob,
       assignedTaskWakeJob,
+      unheardMessageJob,
       installableReconcileJob,
       registryDriftJob,
       decisionCardReconcileJob,

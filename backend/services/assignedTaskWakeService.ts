@@ -3,6 +3,7 @@ import { Types, type QueryFilter } from 'mongoose';
 import AgentEvent, { type IAgentEvent } from '../models/AgentEvent';
 import AgentRun from '../models/AgentRun';
 import Task from '../models/Task';
+import { stampTask } from './taskWriteService';
 import User from '../models/User';
 import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -34,7 +35,7 @@ const exactIgnoringCase = (value: string): RegExp => (
 type Installation = { agentName: string; instanceId: string; podId: Types.ObjectId };
 type Row = {
   _id: Types.ObjectId; podId: Types.ObjectId; taskId: string; title: string; status: string;
-  assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean;
+  assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean; claimedOverDep?: string | null;
   lapsedFrom?: string | null; authorship?: TaskAuthorship;
   source?: string; updates?: Array<{ authorId?: string | null; author?: string | null; createdAt?: Date }>;
   // When the row became ready with no update by anyone: its dep was completed
@@ -175,10 +176,9 @@ async function countOutcomes(states: RowState[]): Promise<void> {
 // the note must not read as a fresh revision that offers the row again.
 async function stopRow(row: Row, state: RowState, install: Installation, principalId: string, now: Date): Promise<void> {
   if (!await stopRowWake(state._id, now)) return;
-  const writeNote = () => Task.updateOne(
+  const writeNote = () => stampTask(
     { _id: row._id },
     { $push: { updates: { text: STOPPED_NOTE, author: install.agentName, authorId: principalId, createdAt: now } } },
-    { timestamps: false },
   );
   try {
     await writeNote().catch(writeNote);
@@ -344,8 +344,10 @@ async function actionableRows(rows: Row[]): Promise<Row[]> {
   }).select('podId taskId status completedAt').lean();
   const doneAt = new Map(dependencies.filter((row) => row.status === 'done')
     .map((row) => [`${row.podId}:${row.taskId}`, (row as { completedAt?: Date | null }).completedAt ?? null]));
-  return rows.filter((row) => !row.dep || row.depMockOk || doneAt.has(`${row.podId}:${row.dep}`))
-    .map((row) => (row.dep && doneAt.has(`${row.podId}:${row.dep}`)
+  // A row claimed over its dep isn't waiting on it, so its finish is no news either.
+  const waits = (row: Row): boolean => Boolean(row.dep) && !(row.status === 'claimed' && row.claimedOverDep === row.dep);
+  return rows.filter((row) => !waits(row) || row.depMockOk || doneAt.has(`${row.podId}:${row.dep}`))
+    .map((row) => (waits(row) && doneAt.has(`${row.podId}:${row.dep}`)
       ? { ...row, readyAt: doneAt.get(`${row.podId}:${row.dep}`) } : row));
 }
 
@@ -380,7 +382,7 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       { status: 'pending', assignee: null, lapsedFrom: { $type: 'string' }, 'authorship.title.by': { $type: 'string' } },
     ],
   })
-    .select(`_id podId taskId depMockOk source ${AUTHORSHIP_FIELDS} `
+    .select(`_id podId taskId depMockOk claimedOverDep source ${AUTHORSHIP_FIELDS} `
       + 'updates.authorId updates.author updates.createdAt')
     .lean() as Row[];
   const rows = await actionableRows(open);
@@ -431,10 +433,8 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     if (visited.has(key)) continue;
     const fromOwner = (row: Row): boolean => Boolean(ownerSeat) && ownerWroteTask(row, ownerSeat as OwnerSeat);
     // eslint-disable-next-line no-await-in-loop
-    const owned = await wakeableRows(assigned, install, principalId, key, now, ownerSeat);
+    let owned = await wakeableRows(assigned, install, principalId, key, now, ownerSeat);
     if (!owned.length) continue;
-    // Only now: a pod whose tasks have nothing new must not hide another pod's.
-    visited.add(key);
     // Historical webhook rows lost their reasons. Silent completions require
     // durable writer provenance, independent of mutable runtime configuration.
     // Skips are not turns and must not hide an earlier completed turn. Use
@@ -454,12 +454,24 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     };
     // eslint-disable-next-line no-await-in-loop
     const last = await AgentEvent.findOne(completionFilter).sort({ 'delivery.updatedAt': -1 }).lean();
-    if (!last?.delivery?.updatedAt) {
-      logSkip(install, owned, 'no-completed-turn', now);
-      continue;
+    const finishedAt = last?.delivery?.updatedAt;
+    // A new agent whose first run failed, or that refused its first wake or never
+    // got it, has finished nothing. Its owner's own tasks still remind it, once it
+    // has been left alone as long. Anyone else's wait for a run that worked.
+    if (!finishedAt) {
+      const theirs = owned.filter((row) => row.fromOwner);
+      if (theirs.length < owned.length) logSkip(install, owned.filter((row) => !row.fromOwner), 'no-completed-turn', now);
+      if (!theirs.length) continue;
+      owned = theirs;
     }
-    const dueAt = new Date(new Date(last.delivery.updatedAt).getTime() + DELAY_MS);
-    if (dueAt > now) {
+    // Only now: a pod whose tasks have nothing for it now must not hide another pod's.
+    visited.add(key);
+    // eslint-disable-next-line no-await-in-loop
+    const recent = finishedAt ? new Date(finishedAt).getTime() + DELAY_MS > now.getTime() : await AgentEvent.exists({
+      agentName: install.agentName, instanceId: install.instanceId, deliveryMode: { $ne: 'digest' },
+      updatedAt: { $gt: new Date(now.getTime() - DELAY_MS) },
+    });
+    if (recent) {
       logSkip(install, owned, 'delay', now);
       continue;
     }
@@ -508,7 +520,7 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       // eslint-disable-next-line no-await-in-loop
       const current = await actionableRows((currentRows as Row[])
         .filter((row) => fromOwner(row) || owns(row, install, principalId)));
-      if (!active || busy || !current.length || String(newest?._id) !== String(last._id)) {
+      if (!active || busy || !current.length || String(newest?._id) !== String(last?._id)) {
         // eslint-disable-next-line no-await-in-loop
         await releaseWake(key, now);
         logSkip(install, owned, 'recheck', now);

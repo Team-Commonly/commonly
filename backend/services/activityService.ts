@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { isMessageStoreUnavailable, messageStoreUnavailable } from './messageStoreError';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -92,6 +93,8 @@ interface GetFeedOptions {
   before?: string;
   filter?: string;
   mode?: string;
+  /** Answer without chat when the message store can't be read, instead of failing. */
+  chatOptional?: boolean;
 }
 
 interface GetRecapOptions {
@@ -150,7 +153,9 @@ class ActivityService {
     // 100-slot feed budget was consumed entirely by `summary` activities
     // (30/30 measured live), which are newer and more numerous than any
     // message, so zero agent messages ever reached the grouping below.
-    const feed = await ActivityService.getUserFeed(userId, { limit: 100, filter: 'agents' });
+    // chatOptional: the needs-you items and the board below don't come from
+    // chat, so a chat outage must not take them off the page.
+    const feed = await ActivityService.getUserFeed(userId, { limit: 100, filter: 'agents', chatOptional: true });
     const activities = ((feed.activities as ActivityItem[] | undefined) || []).filter((activity) => {
       const timestamp = activity.timestamp ? new Date(activity.timestamp).getTime() : 0;
       return timestamp >= since.getTime()
@@ -309,7 +314,7 @@ class ActivityService {
     options: GetFeedOptions = {},
   ): Promise<Record<string, unknown>> {
     const {
-      limit = 20, before, filter, mode = 'updates',
+      limit = 20, before, filter, mode = 'updates', chatOptional = false,
     } = options;
 
     try {
@@ -333,7 +338,7 @@ class ActivityService {
       const podIds = await ActivityService.rankPodsByRecentActivity(pods.map((p) => p._id));
 
       const activities = await ActivityService.aggregateActivities(podIds, podMap, user, {
-        limit, before, filter, mode,
+        limit, before, filter, mode, chatOptional,
       });
       const readState = user.activityFeed || {};
       const withReadState = ActivityService.annotateReadState(activities, readState);
@@ -846,7 +851,7 @@ class ActivityService {
     options: GetFeedOptions = {},
   ): Promise<ActivityItem[]> {
     const {
-      limit = 20, before, filter, mode = 'updates',
+      limit = 20, before, filter, mode = 'updates', chatOptional = false,
     } = options;
     const allActivities: ActivityItem[] = [];
 
@@ -862,6 +867,9 @@ class ActivityService {
       if (!filter || filter === 'all' || filter === 'humans' || filter === 'agents') {
         const messages = await ActivityService.getMessageActivities(podIds, podMap, {
           limit, before, filter, username, followingIds,
+        }).catch((error: unknown) => {
+          if (chatOptional && isMessageStoreUnavailable(error)) return [];
+          throw error;
         });
         allActivities.push(...messages);
       }
@@ -897,6 +905,8 @@ class ActivityService {
 
       return filtered.slice(0, limit);
     } catch (error) {
+      // An empty list would look like a quiet pod.
+      if (isMessageStoreUnavailable(error)) throw error;
       console.error('Error aggregating activities:', error);
       return [];
     }
@@ -1038,11 +1048,15 @@ class ActivityService {
           );
           messages = podMessagesList.flat() as Array<Record<string, unknown>>;
         } catch (e) {
+          if (process.env.PG_HOST) throw messageStoreUnavailable('feed read', e);
           console.warn('PG message fetch failed, trying MongoDB');
         }
       }
 
-      if (messages.length === 0 && Message) {
+      // MongoDB is the chat store only on a server without Postgres. Anywhere
+      // else it holds leftovers that the pod's own chat doesn't show either, so
+      // finding nothing in Postgres is the answer.
+      if (messages.length === 0 && Message && !process.env.PG_HOST) {
         const query: Record<string, unknown> = {
           podId: { $in: podIds },
           $nor: [{ messageType: 'system', 'payload.kind': 'system-action' }],
@@ -1109,6 +1123,7 @@ class ActivityService {
         });
       });
     } catch (error) {
+      if (isMessageStoreUnavailable(error)) throw error;
       console.error('Error getting message activities:', error);
     }
 

@@ -87,7 +87,7 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
     const { podId } = req.params;
     let { before } = req.query as { before?: string };
     // Legacy Mongo rows can still supply an extended-year cursor. Refuse it
-    // before PG errors and the whole request falls back to Mongo.
+    // here: PG would reject it, and the caller would be told of an outage.
     if (before !== undefined) {
       // Date.parse normalizes February 30 and accepts six-digit signed
       // years that PG rejects. Validate calendar fields before parsing.
@@ -571,8 +571,8 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
         res.status(404).json({ msg: 'Message not found' });
         return;
       }
-      // Remove the legacy Mongo copy too, so the Mongo-only readers (stats,
-      // activity) stop counting it. Cleanup cannot turn a committed delete into a 500.
+      // Remove the legacy Mongo copy too: a deleted message's text must not stay
+      // behind there. Cleanup cannot turn a committed delete into a 500.
       try {
         const copyKeys: Array<Record<string, unknown>> = [{ reconciledPgId: Number(pgId) }];
         // PG can commit before its Mongo stamp. The stable legacy ID still

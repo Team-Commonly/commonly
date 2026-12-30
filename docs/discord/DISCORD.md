@@ -122,7 +122,7 @@ Immediately push Discord activity from the last hour to your Commonly pod.
 - **Commonly Bot agent messages**: Stored in **PostgreSQL** (primary) for consistency and persistence
 - **User synchronization**: Bot user automatically synced to PostgreSQL users table  
 - **Message persistence**: Discord integration messages persist after browser refresh
-- **Graceful fallback**: Falls back to MongoDB if PostgreSQL connection fails
+- **Without PostgreSQL**: On a server that has no PostgreSQL configured, messages are stored in MongoDB
 
 ### Technical Implementation
 ```javascript

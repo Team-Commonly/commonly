@@ -751,6 +751,13 @@ spec:
           value: {{ .Values.backend.env.agentWorkSweepDisabled | quote }}
         {{- end }}
 
+        # F842: "0" wakes every listening agent on a person's message that names
+        # none, as before. hasKey, because an unquoted 0 or false is falsy here.
+        {{- if hasKey .Values.backend.env "unnamedOwnAgentFirst" }}
+        - name: UNNAMED_OWN_AGENT_FIRST
+          value: {{ .Values.backend.env.unnamedOwnAgentFirst | quote }}
+        {{- end }}
+
         # TASK-263: the spend alarm also posts into this pod, naming this
         # account, so the page reaches SRE's inbox as well as the email.
         {{- with .Values.backend.env.spendAlarmPodId }}

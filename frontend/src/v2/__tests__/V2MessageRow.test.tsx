@@ -518,6 +518,45 @@ describe('V2MessageRow', () => {
     expect(screen.getByText(/你还没有接入 Forge，它运行起来才能看到这条消息。/)).toBeInTheDocument();
   });
 
+  describe('an agent that needs a new key', () => {
+    const needsKey = (payload: Record<string, unknown> = {}) => ({
+      ...notConnected(),
+      payload: {
+        kind: 'system-action', action: 'agent-needs-new-key', actorName: 'Forge', agentKey: 'forge:default', connectPodId: 'pod-1', ...payload,
+      },
+    });
+    const show = (owned: string[], payload?: Record<string, unknown>) => render(
+      <MemoryRouter><V2MessageRow message={needsKey(payload)} ownedAgentKeys={new Set(owned)} /></MemoryRouter>,
+    );
+    const text = "Forge needs a new key before it can take its owner's requests. The key it runs on now doesn't show that it "
+      + "was made for them. Its owner can make a new one on the agent's connect page or in its settings.";
+
+    it('says so, and links its owner to where they make one', () => {
+      show(['forge:default']);
+      expect(screen.getByText(text, { exact: false }).closest('.v2-system-action-line')).toHaveClass('v2-system-action-line--notice');
+      expect(screen.getByRole('link', { name: 'Make a new key' })).toHaveAttribute('href', connectLink);
+      expect(screen.queryByText('stored server text')).not.toBeInTheDocument();
+    });
+
+    it("links to the agent's settings when no pod opens its connect page", () => {
+      show(['forge:default'], { connectPodId: undefined });
+      expect(screen.getByRole('link', { name: 'Make a new key' })).toHaveAttribute('href', '/v2/agents/forge/default');
+    });
+
+    it('gives anyone else the words and no link', () => {
+      show(['nova:default']);
+      expect(screen.getByText(text, { exact: false })).toBeInTheDocument();
+      expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    });
+
+    it('reads in zh-CN', async () => {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      show(['forge:default']);
+      expect(screen.getByText(/^Forge 需要换一个新密钥，才能接它所有者的请求。/)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '创建新密钥' })).toHaveAttribute('href', connectLink);
+    });
+  });
+
   it('leaves an unknown system action to the existing renderer', () => {
     render(
       <MemoryRouter>

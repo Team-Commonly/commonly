@@ -84,7 +84,6 @@ interface MintSpawnCredentialInput {
   // Used only when the caller has no credential row yet — a seat token minted
   // before the substrate existed, or one whose row was never backfilled.
   agentUserId?: Types.ObjectId | string | null;
-  installedBy?: Types.ObjectId | string | null;
   // F145. `publicSeat` and `eventIds` come from the supervisor and only ever
   // narrow: neither can grant a write, and `identity` is the caller's own,
   // read off its authentication.
@@ -163,31 +162,27 @@ export const strangerTurnEventIds = (
  *
  * The backfill is `$setOnInsert` and therefore idempotent: it never overwrites
  * a row that already has status, lineage or expiry, so it cannot resurrect a
- * revoked credential. `ownerUserId` is required by the schema and a legacy
- * embedded token carries no owner, so it is taken from the installation that
- * authorized the seat and only then from the agent user itself.
+ * revoked credential. `ownerUserId` is required by the schema and nothing says
+ * who made a legacy embedded token, so it's on record under the agent itself.
  */
 export async function resolveSeatCredential({
   tokenHash,
   agentUserId,
-  installedBy,
   label,
 }: {
   tokenHash: string;
   agentUserId: Types.ObjectId | string;
-  installedBy?: Types.ObjectId | string | null;
   label?: string;
 }): Promise<SeatCredentialRow> {
   const existing = await AgentCredential.findOne({ tokenHash }).lean() as SeatCredentialRow | null;
   if (existing) return existing;
 
-  const ownerUserId = installedBy || agentUserId;
   await AgentCredential.updateOne(
     { tokenHash },
     {
       $setOnInsert: {
         kind: 'runtime',
-        ownerUserId,
+        ownerUserId: agentUserId,
         agentUserId,
         label: label || 'Runtime token',
         status: 'active',

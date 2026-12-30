@@ -24,6 +24,7 @@ import { howItEnded, withholdProviderText } from '../provider-text.js';
 import { isOurGrantBroker } from '../grant-broker-guard.js';
 import { brokerBridgeEntry } from './broker-bridge-entry.js';
 import { BRIDGE_PATH } from './codex-broker-bridge.mjs';
+import { COPY_ID_ENV } from '../running-copy.js';
 
 // A version enters this list only after a real headless turn with that binary.
 // Each version here is proven by the real-binary smoke test on macOS and Linux
@@ -213,9 +214,10 @@ export const extensionArgs = (servers, ctx) => {
     }
     const env = Object.entries(delivery.env).map(([name, value]) => {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('goose adapter: invalid MCP environment key');
-      // COMMONLY_MCP_PUBLIC_SEAT is the constant '1' (public-seat-mcp-flag.js),
-      // never a secret, so it may ride either path.
-      if (!['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL', 'COMMONLY_MCP_PUBLIC_SEAT'].includes(name)) {
+      // COMMONLY_MCP_PUBLIC_SEAT is the constant '1' (public-seat-mcp-flag.js) and
+      // COMMONLY_COPY_ID a made-up id (running-copy.js). Neither is a secret, so
+      // both may ride either path.
+      if (!['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL', 'COMMONLY_MCP_PUBLIC_SEAT', COPY_ID_ENV].includes(name)) {
         throw new Error(`goose adapter: MCP server ${server.name} has ${name}, which cannot safely ride a CLI flag`);
       }
       const resolved = substitute(value, ctx);
@@ -502,6 +504,8 @@ export default {
       })), { mode: 0o600 });
       const env = {
         ...safeEnv(sourceEnv),
+        // `commonly task` in its shell finds the numbers of the copy's claims by this (F848).
+        ...(sourceEnv[COPY_ID_ENV] ? { [COPY_ID_ENV]: sourceEnv[COPY_ID_ENV] } : {}),
         HOME: home,
         TMPDIR: home,
         XDG_CONFIG_HOME: join(home, 'config'),

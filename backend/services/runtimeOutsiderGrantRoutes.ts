@@ -124,6 +124,9 @@ add('/api/github', 'outward', ['POST /issues', 'POST /issues/:number/comment', '
 add('/api/v1/tasks', 'read', ['GET /:podId', 'GET /:podId/:taskId']);
 // F127: an agent's own outside rows across pods. It names no single pod.
 add('/api/v1/tasks', 'read', ['GET /assigned-to-me']);
+// F848: the numbers of an agent's own claims, across pods too. Without them its
+// tools can't finish a task that they claimed in an earlier turn.
+add('/api/v1/tasks', 'read', ['GET /claim-numbers']);
 add('/api/v1/tasks', 'pod_write', [
   'POST /:podId', 'POST /:podId/:taskId/claim', 'POST /:podId/:taskId/complete',
   'POST /:podId/:taskId/updates', 'PATCH /:podId/:taskId', 'POST /:podId/:taskId/watch',

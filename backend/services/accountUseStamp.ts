@@ -10,8 +10,8 @@
  *
  *   accountUse: {
  *     v: 1,
- *     ownerUserId, ownerName,      // the calling bot's botMetadata.ownerUserId, else its runtime
- *                                  // credential's ownerUserId; and that user's username
+ *     ownerUserId, ownerName,      // the person its runtime key was made for and that user's
+ *                                  // username; null when someone else is its owner on record
  *     requesterUserIds,            // the senders whose words are in the row: a person's id, or an
  *                                  // agent's own bot id (never its owner's); on a typed event,
  *                                  // who started it (TRIGGER_FIELDS: the ruler of a decision,
@@ -27,7 +27,12 @@
  * included, so they are `unknown`. One exception: a wake that names only tasks
  * for its owner to have written (`payload.ownerTaskIds`, ownerTaskWakeService)
  * is the owner's own request when they still are. Its text is built here, from
- * those tasks as they are now, and quotes nobody else.
+ * those tasks as they are now, and quotes nobody else. When none of them still
+ * is, the wake carries no stamp.
+ *
+ * An agent placed on a computer (`isPlacedSeat`) is stamped on that one kind of
+ * wake, and only when it is the owner's own request. Every other event it reads
+ * stays unstamped, and its CLI judges those as it always has.
  *
  * `requesterSharesTeamPod` is computed only for an agent-room or agent-dm row
  * that some sender other than the owner wrote. It is true when every such
@@ -36,20 +41,21 @@
  * not itself a DM or admin room. It is null on every other row, and when that
  * lookup fails.
  *
- * This runs on the hottest poll in the system, so: a non-BYO caller or an
- * empty page costs no query; any other page costs one `Pod.find` and one
+ * This runs on the hottest poll in the system, so: a non-BYO caller, an empty
+ * page, or a placed agent's page without an owner's task wake costs no query;
+ * any other page costs one `Pod.find` and one
  * `User.find`, both lean and projected, whatever its length. A failure leaves
- * the whole page unstamped (older CLIs and the CLI fallback handle that) and
- * logs one line. A page holding such a DM row costs one `Pod.aggregate` more,
- * for the team-pod check, and a page holding an owner's task wake costs one
- * `Task.find`, or two when a task there has a dependency. Nothing here touches
- * enqueue, ack or storage.
+ * the whole page unstamped (older CLIs and the CLI fallback handle that), takes
+ * the owner's task wakes off it and logs one line. A page holding such a DM row
+ * costs one `Pod.aggregate` more, for the team-pod check, and a page holding an
+ * owner's task wake costs one `Task.find`, or two when a task there has a
+ * dependency. Nothing here touches enqueue, ack or storage.
  */
 import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
-import { ownedSeatOf, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
+import { ownedSeatOf, ownerItRunsFor, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
 import { podVisibility, PodVisibility } from './podVisibility';
 import { describeError } from '../utils/safeErrorLog';
 
@@ -159,14 +165,35 @@ const senderIdsOf = (event: ServedEvent): Array<string | null> => {
  * Except an install placed on a computer (`keepsPlacedLimits`, F844). With no
  * stamp the computer's guard works the sender out from its own reads and
  * refuses what it can't place (cli account-use-guard). A stamp can name a DM
- * sender a teammate where those reads can't, so stamping these seats would let
- * them answer more than they do today.
+ * sender a teammate where those reads can't, so stamping all of these seats'
+ * events would let them answer more than they do today. Their owner's own task
+ * wake is the one that is stamped (`isPlacedSeat`).
  */
 export const isByoSeat = (installations: Row[] | null | undefined): boolean => (
   Array.isArray(installations)
   && installations.some((inst) => Boolean(inst)
     && classifyRuntime(inst as never).isByo && !keepsPlacedLimits(inst as never))
 );
+
+/** Whether this token's seat is an agent placed on a computer, and nothing else that `isByoSeat` covers. */
+export const isPlacedSeat = (installations: Row[] | null | undefined): boolean => (
+  !isByoSeat(installations) && Array.isArray(installations)
+  && installations.some((inst) => Boolean(inst) && keepsPlacedLimits(inst as never))
+);
+
+const isOwnerTaskWake = (event: ServedEvent): boolean => Array.isArray(event.payload?.ownerTaskIds);
+
+// A task wake the server wrote that isn't proven to be the owner's own request
+// is nobody's: no one is waiting for an answer. It comes as a mention, so a login
+// that refuses it would also tell the pod that it takes requests only from its
+// owner, who may be the one who wrote the task. With no stamp and
+// `senderIsHuman: false` the CLI refuses it without that line. It keeps its type:
+// a `message.posted` wake waits while the agent holds a claimed task (cli
+// claimed-work-gate), and this one is what tells it to go on with that task.
+// A connected agent's ordinary reminder keeps its stamp, which other clients
+// may read.
+const nobodyAsked = (event: ServedEvent, placed: boolean): boolean => event.type === 'chat.mention'
+  && isTaskTextWake(event) && (placed || isOwnerTaskWake(event)) && !event.payload?.accountUse;
 
 // A sender as its own user row: a person, or an agent's bot (never mapped to
 // its owner). Null when the row is missing: an unresolved sender.
@@ -181,10 +208,9 @@ const buildStamps = async (
   agentUser: Row | null | undefined,
   credential: Row | null | undefined,
 ): Promise<ServedStamp[]> => {
-  // botMetadata.ownerUserId is written when a person installs an agent they run,
-  // so an older account may have none; issuing a runtime key records the owner on the AgentCredential row, which agent auth
-  // has already loaded (req.agentCredential), so the fallback costs no query.
-  const ownerUserId = asId(agentUser?.botMetadata?.ownerUserId) || asId(credential?.ownerUserId);
+  // The key says whose account answers, and agent auth has already loaded its
+  // row (req.agentCredential), so this costs no query.
+  const ownerUserId = asId(ownerItRunsFor(agentUser, credential?.ownerUserId));
 
   const podIds = new Set<string>();
   const userIds = new Set<string>();
@@ -325,10 +351,17 @@ const buildStamps = async (
 };
 
 /**
- * Stamp `payload.accountUse` on each event of a page served to a BYO seat.
- * Returns the same array; never throws. Other seats, and empty pages, are
- * returned untouched without a query. `credential` is the runtime credential
- * agent auth already loaded (req.agentCredential), for the owner fallback.
+ * Stamp `payload.accountUse` on each event of a page served to a BYO seat, or on
+ * its owner's own task wake alone for an agent placed on a computer. An owner's
+ * task wake that isn't proven gets no stamp on either, and a task wake nobody
+ * asked for gets `payload.senderIsHuman: false` (`nobodyAsked`). Other seats, and
+ * empty pages, are returned untouched without a query. `credential` is the runtime
+ * credential agent auth already loaded (req.agentCredential): it says whose the seat is.
+ *
+ * Returns what to serve; never throws. When the lookup fails, an owner's task wake
+ * isn't in it: unstamped, a login would refuse the owner's own words for good, and
+ * no reminder repeats those on a blocked task. The caller keeps what is missing for
+ * a later page (AgentEventService.returnAttempts).
  */
 export async function stampAccountUse<T extends ServedEvent>(
   events: T[],
@@ -337,17 +370,25 @@ export async function stampAccountUse<T extends ServedEvent>(
   },
 ): Promise<T[]> {
   if (!Array.isArray(events) || events.length === 0) return events;
-  if (!isByoSeat(installations)) return events;
+  const placed = isPlacedSeat(installations);
+  if (!placed && !isByoSeat(installations)) return events;
+  const judged = placed ? events.filter(isOwnerTaskWake) : events;
+  let served = events;
   try {
-    const stamps = await buildStamps(events, agentUser, credential);
+    const stamps = judged.length > 0 ? await buildStamps(judged, agentUser, credential) : [];
     // Assigned only once every stamp is built, so a failure stamps nothing.
-    events.forEach((event, i) => {
-      if (!event.payload || typeof event.payload !== 'object') event.payload = {};
+    judged.forEach((event, i) => {
       const { accountUse, content } = stamps[i];
+      if (isOwnerTaskWake(event) && content === undefined) return;
+      if (!event.payload || typeof event.payload !== 'object') event.payload = {};
       Object.assign(event.payload as Row, { accountUse }, content === undefined ? {} : { content });
     });
   } catch (err) {
     console.warn('[account-use] stamp failed; page served unstamped:', describeError(err).message);
+    served = events.filter((event) => !isOwnerTaskWake(event));
+    // Unread context goes out beside a wake, never alone.
+    if (served.every((event) => event.deliveryMode === 'digest')) served = [];
   }
-  return events;
+  served.filter((event) => nobodyAsked(event, placed)).forEach((event) => { event.payload!.senderIsHuman = false; });
+  return served;
 }

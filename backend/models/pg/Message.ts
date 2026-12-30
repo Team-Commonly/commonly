@@ -188,9 +188,12 @@ class Message {
       }
       replyToMessageId = resolvedReply;
     }
-    console.log('Creating message with params:', {
-      podId, userId, content, messageType, podIdType: typeof podId,
-    });
+    // Ids and a length only, here and in the catch below: the log is kept apart
+    // from the pod, so what people write must not reach it.
+    const logged = {
+      podId, userId, messageType, contentLength: String(content ?? '').length,
+    };
+    console.log('Creating message:', logged);
     // Threading (W-T, TASK-029). The root is DERIVED from the reply edge on
     // write and stored, never walked on read: `reply_to_message_id` carries no
     // index (schema.sql indexes pod_id and created_at only), so resolving a
@@ -307,7 +310,7 @@ class Message {
     } catch (error) {
       const e = error as { message?: string };
       console.error('SQL Error in Message.create:', e.message);
-      console.error('Query parameters:', { podId, userId, content, messageType });
+      console.error('Message not saved:', logged);
       throw error;
     }
   }
@@ -477,6 +480,26 @@ class Message {
       [podId, beforeId, since],
     );
     return (result.rows[0] as { id: number; user_id: string; created_at: Date; message_type: string; content: string } | undefined) || null;
+  }
+
+  /**
+   * The top-level messages just before `beforeId`, newest first: who a person
+   * was last talking to (F842, unnamedListenerService). Bounded in rows and in
+   * time, for the reason above.
+   */
+  static async recentTopLevelBefore(
+    podId: string,
+    beforeId: string,
+    since: Date,
+    limit: number,
+  ): Promise<Array<{ id: number; user_id: string; message_type: string; content: string }>> {
+    const result = await (pool as PgPool).query(
+      `SELECT id, user_id, message_type, content FROM messages
+       WHERE pod_id = $1 AND id < $2::int AND thread_root_id IS NULL AND created_at > $3
+       ORDER BY id DESC LIMIT $4`,
+      [podId, beforeId, since, limit],
+    );
+    return result.rows as Array<{ id: number; user_id: string; message_type: string; content: string }>;
   }
 
   // Has this user ever said anything in this pod? The Activity day-zero card's
@@ -873,7 +896,7 @@ class Message {
     podIds: string[],
     excludeUserId: string,
     since: Date,
-  ): Promise<Array<{ podId: string; userId: string; content: string; count: number; lastAt: unknown }>> {
+  ): Promise<Array<{ podId: string; userId: string; messageId: string; content: string; count: number; lastAt: unknown }>> {
     // No Postgres configured (PG_HOST unset) means no chat messages to read,
     // not a failed read: the digest saves its empty day instead of retrying.
     if (!podIds.length || !pool) return [];
@@ -887,17 +910,19 @@ class Message {
     );
     if (!counts.rows.length) return [];
     const latest = await (pool as PgPool).query(
-      `SELECT DISTINCT ON (pod_id, user_id) pod_id, user_id, content
+      `SELECT DISTINCT ON (pod_id, user_id) pod_id, user_id, id, legacy_mongo_id, content
          FROM messages WHERE ${where}
         ORDER BY pod_id, user_id, created_at DESC NULLS LAST, id DESC`,
       [podIds, excludeUserId, since],
     );
-    const words = new Map((latest.rows as Array<{ pod_id: string; user_id: string; content: string }>)
-      .map((r) => [`${r.pod_id}:${r.user_id}`, String(r.content || '')]));
+    type Latest = { pod_id: string; user_id: string; id: unknown; legacy_mongo_id?: string | null; content: string };
+    const newest = new Map((latest.rows as Latest[]).map((r) => [`${r.pod_id}:${r.user_id}`, {
+      messageId: String(r.legacy_mongo_id || r.id), content: String(r.content || ''),
+    }]));
     return (counts.rows as Array<{ pod_id: string; user_id: string; n: string | number; last_at: unknown }>).map((r) => ({
       podId: String(r.pod_id),
       userId: String(r.user_id),
-      content: words.get(`${r.pod_id}:${r.user_id}`) || '',
+      ...(newest.get(`${r.pod_id}:${r.user_id}`) || { messageId: '', content: '' }),
       count: parseInt(String(r.n), 10),
       lastAt: r.last_at,
     }));

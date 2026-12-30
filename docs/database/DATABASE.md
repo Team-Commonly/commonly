@@ -503,11 +503,10 @@ For PostgreSQL, we use SQL migration files:
 
 ## Fallback Mechanism
 
-If PostgreSQL is unavailable, the application can fall back to using MongoDB for all functionality:
+Chat has one store, chosen by whether `PG_HOST` is set:
 
-1. A backup `pods` and `messages` collection in MongoDB mirrors the PostgreSQL schema
-2. The application checks PostgreSQL availability on startup
-3. If PostgreSQL is unavailable, it routes all chat operations to MongoDB
+1. **With PostgreSQL configured**, messages are read and written there only. When it can't be reached, sending and reading messages fails. Nothing falls back to MongoDB. The activity feed and sending a message answer 503 (`MESSAGE_STORE_UNAVAILABLE`), which the client can retry. `GET /api/messages/:podId`, and a send that names a `threadRootId`, answer 500.
+2. **Without PostgreSQL**, messages are read from and written to MongoDB.
 
 ## Performance Considerations
 

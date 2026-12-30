@@ -288,6 +288,17 @@ describe('a row a person created or assigned', () => {
     expect(await wakes(71)).toBe(1);
   });
 
+  it('reminds the agent of a row it claimed over its dep, and not again when that dep is done', async () => {
+    await Task.create({ podId, taskNum: 9, taskId: 'TASK-9', title: 'Upstream', status: 'pending' });
+    await Task.updateOne({ podId, taskId: 'TASK-1' }, {
+      $set: { status: 'claimed', claimedBy: String(agent._id), dep: 'TASK-9', claimedOverDep: 'TASK-9' },
+    });
+    expect(await wakes(0)).toBe(1);
+    await settle('succeeded', 1);
+    await Task.updateOne({ podId, taskId: 'TASK-9' }, { $set: { status: 'done', completedAt: at(40) } });
+    expect(await wakes(71)).toBe(0);
+  });
+
   it('wakes again after a run that ended for its own reason, since that run did not see the row', async () => {
     expect(await wakes(0)).toBe(1);
     await settle('neutral', 1);

@@ -58,20 +58,39 @@ describe('GET /api/stats/public', () => {
     expect(res.body).not.toHaveProperty('registeredUsers');
   });
 
-  it('falls back to MongoDB when the PostgreSQL count fails', async () => {
-    mockPgQuery.mockRejectedValue(new Error('PostgreSQL unavailable'));
+  describe('when the PostgreSQL count fails', () => {
+    const pgHost = process.env.PG_HOST;
 
-    const res = await request(app).get('/api/stats/public');
-
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      activePods: 12,
-      activeAgents: 3,
-      messageCount24h: 88,
-      agentCount: 262,
+    beforeEach(() => {
+      mockPgQuery.mockRejectedValue(new Error('PostgreSQL unavailable'));
     });
-    expect(mockMessageCountDocuments).toHaveBeenCalledWith({
-      createdAt: { $gte: expect.any(Date) },
+
+    afterEach(() => {
+      if (pgHost === undefined) delete process.env.PG_HOST;
+      else process.env.PG_HOST = pgHost;
+    });
+
+    it('leaves the message count out where PostgreSQL holds the chat', async () => {
+      process.env.PG_HOST = 'postgres.test';
+      const res = await request(app).get('/api/stats/public');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ activePods: 12, activeAgents: 3, agentCount: 262 });
+      expect(mockMessageCountDocuments).not.toHaveBeenCalled();
+    });
+
+    it('counts in MongoDB on a server without PostgreSQL', async () => {
+      delete process.env.PG_HOST;
+      const res = await request(app).get('/api/stats/public');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        activePods: 12,
+        activeAgents: 3,
+        messageCount24h: 88,
+        agentCount: 262,
+      });
+      expect(mockMessageCountDocuments).toHaveBeenCalledWith({
+        createdAt: { $gte: expect.any(Date) },
+      });
     });
   });
 

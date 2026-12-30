@@ -193,6 +193,17 @@ describe('F819 hourly pod summary dispatch', () => {
       expect(await titles()).toEqual(['last']);
     });
 
+    it('removes a digest at 29 days, since it can quote a message a day older than itself', async () => {
+      const [podId, day] = [new mongoose.Types.ObjectId(), 24];
+      await summarise(podId, ago(29.5 * day), { title: 'recap at 29.5' });
+      await summarise(podId, ago(1), { title: 'last recap' });
+      await summarise(undefined, ago(29.5 * day), { title: 'digest at 29.5', type: 'daily-digest' });
+      await summarise(undefined, ago(28.5 * day), { title: 'digest at 28.5', type: 'daily-digest' });
+
+      await SummarizerService.cleanOldSummaries(30);
+      expect(await titles()).toEqual(['digest at 28.5', 'last recap', 'recap at 29.5']);
+    });
+
     it('keeps the recap the check reads, under a newer one another agent posted', async () => {
       const { podId } = await install();
       await say(podId, ago(50));

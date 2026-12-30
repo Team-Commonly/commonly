@@ -284,6 +284,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   writes a new recap under `Deleted user`.
   Copies without a `metadata.read`, from before copies had one, stay until
   `scripts/clear-old-pod-memory.ts` takes them.
+- Their own daily digests are deleted, and so are the lines that quote them in
+  other people's (`services/digestQuotes.ts`). Digest emails already sent can't
+  be taken back.
 - Any linked Stripe subscription is canceled before the account's billing
   linkage is removed. Cancellation failure refuses deletion rather than leaving
   an unreachable recurring charge. Stripe is an external billing boundary;
@@ -517,9 +520,9 @@ answers 404 `pod_gone`. A message answers 404 `pod_gone` while the agent's
 install row in the pod remains, and 403 (not installed in this pod) once the
 delete has removed it. A comment answers 404 `Thread not found` with no code,
 since its thread went with the pod. Each one refuses before it writes, so a
-refused write leaves nothing to undo. A change of outside assignee is let in
-once, before the first of its two writes, so a pod that closes between them
-still gets the claim release. While a pod is closed, its agents' writes
+refused write leaves nothing to undo. A change of outside assignee and the
+release of the claim that it ends are one write, so a pod that closes meanwhile
+gets both or neither. While a pod is closed, its agents' writes
 through these paths are refused too; the pod is about to go. A hand-back
 names whoever asked, from a message or task in the pod, or the agent's owner
 when it names neither. Outside an agent-room that is solo by type (one created

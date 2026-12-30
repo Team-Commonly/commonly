@@ -1,5 +1,6 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import type { ReplacedWords, TaskAuthorship } from '../services/taskAuthorship';
+import type { ClaimCopy } from '../services/taskClaimNumber';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -21,6 +22,41 @@ export interface ITaskUpdate {
   /** Who removed the old words this change replaced (`replacedWords`), by name. */
   replacedRemoved?: { by: string; at: Date };
   createdAt: Date;
+}
+
+/** The owners a change moved the row between, for the wake that tells them. */
+export interface OwedWakeBefore {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  settledByUserId?: string | null;
+}
+
+/** What a change made of its row. A field it didn't set and couldn't read is left out. */
+export interface OwedWakeBecame {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  completedAt?: Date | null;
+}
+
+export interface OwedWake {
+  /** Also kept on each event it sends, so a repeat send finds the ones already out. */
+  id: string;
+  kind: 'created' | 'updated';
+  actor: { userId?: string; isAgent?: boolean; agentName?: string; instanceId?: string } | null;
+  before: OwedWakeBefore | null;
+  /** Saved with the change: the row may have moved on by the time the wake is sent. */
+  became?: OwedWakeBecame;
+  /** The history line written with the change. */
+  said?: string | null;
+  /** Only the owners of rows that waited on this one (a merged pull request). */
+  dependentsOnly: boolean;
+  /** The unassigned rows that waited on this one were made due again, which is done once. */
+  dependentsDue?: boolean;
+  at: Date;
+  tryAfter: Date;
+  tries: number;
 }
 
 export interface ITask extends Document {
@@ -64,6 +100,15 @@ export interface ITask extends Document {
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
   claimDeliveries?: string[];
+  // F848 (services/taskClaimNumber.ts): the number of the last claim that was won.
+  // It only goes up, and no other write resets it. Missing on rows never claimed since.
+  claimNumber?: number;
+  // The three below are never selected by default, and are in no answer. Whether that
+  // claim's client sends the number, whether the claim has ended (a lease that ran
+  // out doesn't end it), and which running copy of an agent won which number.
+  claimNumbered?: boolean;
+  claimEnded?: boolean;
+  claimCopies?: ClaimCopy[];
   // Who wrote the title, notes, assignee and dep, and who opened the row
   // (services/taskAuthorship.ts). Never selected by default: a reader that
   // needs the proof asks for it, and no response carries it.
@@ -78,8 +123,15 @@ export interface ITask extends Document {
   // pod strangers can read, and the owner's id never leaves the server: the list
   // says `isYou` instead (routes/tasksApi.ts).
   ownerOnlyAgent?: { agentUserId: string; name: string; ownerUserId: string; ownerName?: string | null };
+  // F846: agents this row's changes still have to wake. Saved in the write that
+  // made each change and removed once every agent's event is stored, so a server
+  // that stops in between still owes them (taskOwedWakes). Never selected by default.
+  owedWakes?: OwedWake[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
+  // F846: the offer that marked it (services/taskOfferService.ts), so the mark can
+  // come off when no agent got that offer. Never selected by default.
+  offerId?: string;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
   // is deferred rather than rescued, at most three times. The counter lives on
   // the row so the sweep stays stateless; it resets on every claim, so a seat
@@ -107,6 +159,20 @@ export interface ITask extends Document {
   createdAt: Date;
   updatedAt: Date;
 }
+
+const OwedWakeSchema = new Schema({
+  id: { type: String, required: true },
+  kind: { type: String, required: true },
+  actor: { type: Schema.Types.Mixed, default: null },
+  before: { type: Schema.Types.Mixed, default: null },
+  became: { type: Schema.Types.Mixed },
+  said: String,
+  dependentsOnly: { type: Boolean, default: false },
+  dependentsDue: Boolean,
+  at: { type: Date, required: true },
+  tryAfter: { type: Date, required: true },
+  tries: { type: Number, default: 0 },
+}, { _id: false, id: false });
 
 const TaskSchema = new Schema<ITask>(
   {
@@ -150,6 +216,12 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    claimNumber: { type: Number },
+    claimNumbered: { type: Boolean, select: false },
+    claimEnded: { type: Boolean, select: false },
+    claimCopies: {
+      type: [new Schema({ copy: String, by: String, number: Number }, { _id: false })], default: undefined, select: false,
+    },
     authorship: { type: Schema.Types.Mixed, default: undefined, select: false },
     replacedWords: {
       type: [new Schema({
@@ -167,8 +239,10 @@ const TaskSchema = new Schema<ITask>(
       }, { _id: false }),
       default: undefined,
     },
+    owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
+    offerId: { type: String, select: false },
     rescueDeferrals: { type: Number, default: 0 },
     lapsedFrom: { type: String, default: null },
     lastHolderUserId: { type: String, default: null },
@@ -194,9 +268,13 @@ const TaskSchema = new Schema<ITask>(
 TaskSchema.index({ podId: 1, status: 1 });
 TaskSchema.index({ watchers: 1, podId: 1, updatedAt: -1 });
 TaskSchema.index({ watcherDeliveryPendingAt: 1, _id: 1 }, { partialFilterExpression: { watcherDeliveryPendingAt: { $type: 'date' } } });
+// F846: the job that sends owed wakes reads what is due every minute.
+TaskSchema.index({ 'owedWakes.tryAfter': 1 }, { partialFilterExpression: { 'owedWakes.tryAfter': { $type: 'date' } }, name: 'owed_wakes_due' });
 TaskSchema.index({ podId: 1, assignee: 1, status: 1 });
 // F820: every running turn looks up its own live claims once a minute.
 TaskSchema.index({ claimedByUserId: 1 }, { partialFilterExpression: { status: 'claimed' }, name: 'live_claims_by_holder' });
+// F848: GET /claim-numbers finds a running copy's claims again.
+TaskSchema.index({ 'claimCopies.copy': 1 }, { partialFilterExpression: { 'claimCopies.copy': { $type: 'string' } }, name: 'claims_by_copy' });
 // F127: GET /assigned-to-me reads an agent's outside rows across pods.
 TaskSchema.index({ 'outsideAssignee.userId': 1, status: 1 }, { partialFilterExpression: { 'outsideAssignee.userId': { $type: 'string' } } });
 TaskSchema.index(

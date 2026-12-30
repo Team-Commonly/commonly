@@ -84,7 +84,7 @@ class SummarizerService {
       const prompt = SummarizerService.createPrompt(content, type);
       const summaryText = await generateText(prompt, { temperature: 0.4 }) as string;
       console.log(
-        `✓ LLM returned summary for ${type}: "${summaryText.substring(0, 100)}..."`,
+        `✓ LLM returned summary for ${type}: length=${summaryText.length}`,
       );
       return summaryText;
     } catch (error) {
@@ -336,10 +336,15 @@ Focus on what people are actually talking about rather than just activity levels
   }
 
   static async cleanOldSummaries(daysToKeep = 30): Promise<unknown> {
-    const cutoffDate = new Date(Date.now() - daysToKeep * 24 * 60 * 60 * 1000);
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const cutoffDate = new Date(Date.now() - daysToKeep * DAY_MS);
     // F819: each pod's last chat recap stays however old it is.
     const result = await Summary.deleteMany({
-      createdAt: { $lt: cutoffDate },
+      $or: [
+        { createdAt: { $lt: cutoffDate } },
+        // A digest quotes messages up to a day older than itself.
+        { type: 'daily-digest', createdAt: { $lt: new Date(+cutoffDate + DAY_MS) } },
+      ],
       _id: { $nin: await newestRecapIds() },
     });
     console.log(`Cleaned up ${result.deletedCount} old summaries`);
@@ -448,7 +453,7 @@ This is for new visitors to understand what the community is all about. Focus on
         );
       }
       console.log(
-        `✓ LLM returned all-posts summary: "${summaryText.substring(0, 100)}..."`,
+        `✓ LLM returned all-posts summary: length=${summaryText.length}`,
       );
 
       const allTags = posts.flatMap((post) => (post.tags as string[]) || []);

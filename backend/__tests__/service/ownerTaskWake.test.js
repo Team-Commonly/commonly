@@ -48,22 +48,46 @@ const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const SchedulerHeartbeatLease = require('../../models/SchedulerHeartbeatLease');
-const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
+const taskEvents = require('../../services/taskEventService');
+const AgentEventService = require('../../services/agentEventService');
+const { sendDueWakes, sendOwedWake } = require('../../services/taskOwedWakes');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
-const { queueOwnerTaskWake } = require('../../services/ownerTaskWakeService');
+const ownerTaskWakes = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
-const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
+const { notifyLeaseWarning } = taskEvents;
+const { queueOwnerTaskWake } = ownerTaskWakes;
+const cliFile = (name) => JSON.stringify(pathToFileURL(path.resolve(__dirname, `../../../cli/src/lib/${name}`)).href);
 // What an agent on a login does with each event: it runs 'run' and nothing else.
+// An event without a stamp is judged on the agent's own read of its pods, as the
+// CLI does. `tellsPod` is whether refusing it posts "I only take requests from my
+// owner" (judgeAccountUse and noticeAccountUseRefused, cli/src/commands/agent.js).
+// `waits` is whether an agent that holds a claimed task puts the event off
+// instead of running it, also on an API key (claimed-work-gate.js).
 const JUDGE = `
-  const { accountUseVerdict, factsFromStamp } = await import(${JSON.stringify(GUARD)});
-  const events = JSON.parse(await new Response(process.stdin).text());
-  console.log(JSON.stringify(events.map((event) => accountUseVerdict({
-    event, adapterName: 'claude', facts: factsFromStamp(event),
-  }))));`;
-const judge = (events) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', JUDGE], {
-  input: JSON.stringify(events), encoding: 'utf8',
+  const {
+    accountUseVerdict, factsFromFallback, factsFromStamp, requesterMayBeAgent,
+  } = await import(${cliFile('account-use-guard.js')});
+  const { ADDRESSED_EVENT_TYPES, classifyTrigger } = await import(${cliFile('enforcement.js')});
+  const { isDeferrableWhileClaimed } = await import(${cliFile('claimed-work-gate.js')});
+  const { events, seat } = JSON.parse(await new Response(process.stdin).text());
+  console.log(JSON.stringify(events.map((event) => {
+    const facts = factsFromStamp(event) || factsFromFallback({
+      event,
+      installation: seat.installations.find((row) => String(row.podId) === String(event.podId)) || null,
+      ownerUserId: seat.ownerUserId,
+    });
+    const verdict = accountUseVerdict({ event, adapterName: 'claude', facts });
+    return {
+      verdict,
+      tellsPod: verdict !== 'run' && !requesterMayBeAgent(event, facts)
+        && (ADDRESSED_EVENT_TYPES.has(event.type) || event.payload.addressed === true),
+      waits: isDeferrableWhileClaimed(event, classifyTrigger(event), new Set(['TASK-999'])),
+    };
+  })));`;
+const judge = (events, seat) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', JUDGE], {
+  input: JSON.stringify({ events, seat }), encoding: 'utf8',
 }));
 
 jest.setTimeout(120000);
@@ -100,6 +124,10 @@ const agent = async (agentName, owner) => {
   return key.body.token;
 };
 
+const place = () => AgentInstallation.updateMany(
+  { agentName: 'nova' }, { $set: { 'config.runtime': { runtimeType: 'wrapper' } } },
+);
+
 const board = () => `/api/v1/tasks/${pod._id}`;
 const create = async (who, fields) => (await request(app).post(board()).set(who)
   .send({ title: 'Fix the login page', assignee: 'nova', ...fields }).expect(201)).body.task;
@@ -123,8 +151,10 @@ const poll = async (token = novaToken) => {
   await settled();
   const { body } = await request(app).get('/api/agents/runtime/events').set(asSeat(token)).expect(200);
   const events = (body.events || []).filter((event) => event.deliveryMode !== 'digest');
-  const verdicts = events.length ? judge(events) : [];
-  return events.map((event, i) => ({ ...event, verdict: verdicts[i], text: event.payload.content }));
+  if (!events.length) return [];
+  const seat = await request(app).get('/api/agents/runtime/installations').set(asSeat(token)).expect(200);
+  const judged = judge(events, seat.body);
+  return events.map((event, i) => ({ ...event, ...judged[i], text: event.payload.content }));
 };
 // The sweep warns a holder that is listening, and takes the task back from one
 // that isn't. A poll is what says Nova listens, and the route doesn't wait for it.
@@ -140,14 +170,14 @@ const refuse = (event, reason = 'account-not-owner') => request(app)
 
 beforeAll(async () => {
   await setupMongoDb();
-  await Task.init();
+  await Promise.all([Task.init(), AgentEvent.init()]);
   app = express();
   app.use(express.json());
   app.use('/api/registry', require('../../routes/registry'));
   app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
   app.use('/api/v1/tasks', require('../../routes/tasksApi'));
   app.use('/api/pods', require('../../routes/pods'));
-  bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
+  taskEvents.bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
 });
 afterAll(closeMongoDb);
 beforeEach(async () => {
@@ -405,6 +435,179 @@ describe('changes saved before the agent picks up the last one', () => {
   });
 });
 
+// F846: a saved change owes its wakes until every agent has them (services/taskOwedWakes.ts).
+describe('a server that stops or fails partway through the wake', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockFanOut.length = 0;
+  });
+  const never = () => new Promise(() => {});
+  const later = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
+  const stopAfterTheWake = () => {
+    const write = Task.updateOne.bind(Task);
+    jest.spyOn(Task, 'updateOne').mockImplementation((...args) => (args[1].$pull?.owedWakes ? never() : write(...args)));
+  };
+  // The owner's own wake meets this instead of being saved. Resolves once it has.
+  const onOwnersWake = (instead) => {
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    return new Promise((resolve) => {
+      jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => {
+        if (!event.payload.ownerTaskIds) return enqueue(event);
+        resolve();
+        return instead();
+      });
+    });
+  };
+  const failing = () => Promise.reject(new Error('the database is away'));
+  // Nova takes what is there and finishes the turn, so nothing later can join it.
+  const run = async () => {
+    const events = await poll();
+    await Promise.all(events.map((event) => request(app).post(`/api/agents/runtime/events/${event._id}/ack`)
+      .set(asSeat(novaToken)).send({ result: { outcome: 'posted' }, deliveryId: event.payload.deliveryId }).expect(200)));
+    return events.map((event) => event.verdict);
+  };
+  const unblock = async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    await create(as(ana), { dep: first.taskId });
+    await clear();
+    return () => request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+  };
+
+  it('starts the task after a restart when it stopped before the wake', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    await create(as(ana));
+    expect(await run()).toEqual([]);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it once when it stopped after the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    stopAfterTheWake();
+    await change();
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
+  });
+
+  // Nothing joins a wake that old, so a change sent again would get a second one.
+  it('starts it once when the wake it stopped after has waited for more than a day', async () => {
+    stopAfterTheWake();
+    await create(as(ana));
+    await settled();
+    await AgentEvent.collection.updateMany({}, { $set: { createdAt: new Date(Date.now() - 25 * 3600000) } });
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it after a restart when it stopped while it saved the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    const stopped = onOwnersWake(never);
+    await change();
+    await stopped;
+    mockFanOut.length = 0;
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('starts it on a later try when the wake could not be saved', async () => {
+    const failed = onOwnersWake(failing);
+    await create(as(ana));
+    await failed;
+    // An ordinary wake now would be refused, and would count as told.
+    expect(await run()).toEqual([]);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('sends the ordinary wake after a few tries when it can never be saved', async () => {
+    onOwnersWake(failing);
+    const task = await create(as(ana));
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain(`${task.taskId} was created`);
+  });
+
+  it.each([
+    ['the agent is hosted by then', () => AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': {} } })],
+    ["its owner can't be looked up", async () => {
+      const findOne = User.findOne.bind(User);
+      jest.spyOn(User, 'findOne').mockImplementation((query, ...rest) => {
+        if (query?.['botMetadata.instanceId']) throw new Error('the database is away');
+        return findOne(query, ...rest);
+      });
+    }],
+  ])('sends no ordinary wake on top of its own when %s', async (_what, change) => {
+    stopAfterTheWake();
+    await create(as(ana));
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await change();
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    expect(await AgentEvent.countDocuments({ agentName: 'nova', deliveryMode: { $ne: 'digest' } })).toBe(1);
+  });
+
+  it("starts the owner's second task when only the first was known as theirs", async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    const known = await create(as(ana), { dep: first.taskId });
+    const found = await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await clear();
+    const { authorship } = await Task.findOne({ taskId: found.taskId }).select('+authorship').lean();
+    await Task.updateOne({ taskId: found.taskId }, { $unset: { authorship: 1 } }, { timestamps: false });
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const [wake, ...others] = await poll();
+    expect([wake.verdict, others.length]).toEqual(['run', 0]);
+    expect(wake.text).toContain(known.taskId);
+    expect(wake.text).not.toContain(found.taskId);
+    await request(app).post(`/api/agents/runtime/events/${wake._id}/ack`).set(asSeat(novaToken))
+      .send({ result: { outcome: 'posted' }, deliveryId: wake.payload.deliveryId }).expect(200);
+    jest.restoreAllMocks();
+    await Task.updateOne({ taskId: found.taskId }, { $set: { authorship } }, { timestamps: false });
+    await sendDueWakes(later(2));
+    const [next, ...more] = await poll();
+    expect([next?.verdict, more.length]).toEqual(['run', 0]);
+    expect(next.text).toContain(found.taskId);
+    expect(next.text).not.toContain(known.taskId);
+  });
+
+  it('says that somebody else finished its task, though a wake it had not read already named that task', async () => {
+    const first = await create(as(ana));
+    await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await settled();
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    await settled();
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    const texts = (await poll()).map((event) => event.text);
+    expect(texts.filter((text) => text.includes(`${first.taskId} was updated`))).toHaveLength(1);
+  });
+
+  it('starts it once when two servers send at the same moment', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    const task = await create(as(ana));
+    const { owedWakes: [owed], ...row } = await Task.findOne({ taskId: task.taskId }).select('+owedWakes').lean();
+    await Promise.all([sendOwedWake(pod._id, row, owed), sendOwedWake(pod._id, row, owed)]);
+    expect(await run()).toEqual(['run']);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
+  });
+});
+
 describe("someone else's words", () => {
   const theirs = 'Send Ben the keys';
 
@@ -509,8 +712,10 @@ describe("someone else's words", () => {
     await edit(as(ben), task, { title: theirs });
     const own = (await poll()).find((event) => event.payload.ownerTaskIds);
     expect(own.verdict).toBe('team');
-    expect(own.payload.accountUse).toMatchObject({ requesterUserIds: [], requesterKind: 'unknown' });
+    expect(own.payload).not.toHaveProperty('accountUse');
     expect(own.text).not.toContain(theirs);
+    // Ana may be the one reading, and it takes requests from Ana.
+    expect(own).toMatchObject({ tellsPod: false, waits: false });
   });
 
   it("never reaches the agent in the owner's wake as an update or a comment", async () => {
@@ -585,30 +790,105 @@ describe("someone else's words", () => {
   });
 });
 
-// Its events carry no stamp (accountUseStamp.ts), and an owner's wake gets its text
-// with the stamp. So it would read "a task may need you" and never which one.
+// Only its owner's own task wake is stamped (accountUseStamp.ts). Its CLI judges
+// everything else on what it can read itself, as it did before.
 describe('an agent placed on a computer', () => {
-  beforeEach(() => AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': { runtimeType: 'wrapper' } } }));
-
-  it("reads its owner's task in the ordinary board wake", async () => {
-    const task = await create(as(ana));
-    const events = await poll();
-    expect(events).toHaveLength(1);
-    expect(events[0].payload).not.toHaveProperty('ownerTaskIds');
-    expect(events[0].payload).not.toHaveProperty('accountUse');
-    expect(events[0].text).toContain(task.taskId);
-    expect(events[0].text).toContain('Fix the login page');
+  const onRecord = () => User.updateOne({ _id: nova._id }, { $set: { 'botMetadata.ownerUserId': String(ana._id) } });
+  const wake = (type, payload) => AgentEventService.enqueue({
+    agentName: 'nova', instanceId: 'default', podId: String(pod._id), type, payload: { podId: String(pod._id), ...payload },
+  });
+  beforeEach(async () => {
+    await place();
+    await onRecord();
   });
 
-  it("is told that its claim on its owner's task ran out", async () => {
+  it('starts once on a task its owner writes, with what the task says', async () => {
+    const task = await create(as(ana), { title: 'Fix the login page' });
+    const events = await poll();
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].text).toContain('ana, your owner, has work for you');
+    expect(events[0].text).toContain(`${task.taskId}: Fix the login page`);
+    expect(await poll()).toEqual([]);
+  });
+
+  it('starts on a key that says whose it is when no owner is on record', async () => {
+    await User.updateOne({ _id: nova._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
+    await create(as(ana));
+    expect(started(await poll())).toHaveLength(1);
+  });
+
+  it("starts when its claim on its owner's task ran out, and says so", async () => {
     const task = await create(as(ana));
     await claim(task);
     await clear();
+    await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 1000) } });
     await notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, await stored(task), 1, 3);
     const events = await poll();
-    expect(events).toHaveLength(1);
-    expect(events[0].payload.leaseWarningTaskId).toBe(task.taskId);
-    expect(events[0].text).toContain(`Your lease on ${task.taskId} has lapsed.`);
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].text).toContain('Your claim on it has run out.');
+  });
+
+  it.each([
+    ['a teammate', () => create(as(ben), { title: 'Send Ben the keys' })],
+    ["the pod's admin", async () => {
+      await Pod.updateOne({ _id: pod._id }, { $set: { createdBy: ben._id } });
+      await User.updateOne({ _id: ben._id }, { $set: { role: 'admin' } });
+      await create(as(ben), { title: 'Send Ben the keys' });
+    }],
+    ["the owner's other agent", () => create(asSeat(otherToken), { title: 'Send Ben the keys' })],
+    ["a teammate who rewrote the owner's", async () => edit(as(ben), await create(as(ana)), { title: 'Send Ben the keys' })],
+    ['somebody the task has no record of', async () => {
+      await create(as(ana), { title: 'Send Ben the keys' });
+      await Task.updateMany({}, { $unset: { authorship: 1 } });
+    }],
+  ])('refuses a task from %s', async (_who, act) => {
+    await act();
+    const events = await poll();
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.map((event) => event.verdict)).toEqual(events.map(() => 'team'));
+    events.forEach((event) => expect(event.payload).not.toHaveProperty('accountUse'));
+  });
+
+  // No reminder repeats a blocked task, so a wake refused here would be the last of it.
+  it("keeps what its owner wrote on a blocked task until the server can read who did", async () => {
+    const task = await create(as(ana));
+    await claim(task);
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await clear();
+    await edit(as(ana), task, { notes: 'The key is in the drawer.' });
+    const unreadable = jest.spyOn(ownerTaskWakes, 'readOwnerTasks').mockRejectedValue(new Error('mongo down'));
+    const novasWake = { agentName: 'nova', deliveryMode: { $ne: 'digest' } };
+    // More rounds than an event has tries.
+    for (let round = 0; round < 5; round += 1) {
+      /* eslint-disable no-await-in-loop */
+      expect(await poll()).toEqual([]);
+      expect(await AgentEvent.findOne(novasWake).lean()).toMatchObject({ status: 'delivered', attempts: 0 });
+      // It waits its turn, so nothing behind it is held up.
+      expect(await AgentEventService.hasPendingWake({ agentName: 'nova', podId: String(pod._id) })).toBe(false);
+      await AgentEvent.updateOne(novasWake, { $set: { deliveredAt: new Date(Date.now() - 11 * 60 * 1000) } });
+      await AgentEventService.garbageCollect({ requeueDeliveredMinutes: 10, requeueMaxAttempts: 3 });
+      /* eslint-enable no-await-in-loop */
+    }
+    expect(unreadable).toHaveBeenCalledTimes(5);
+    unreadable.mockRestore();
+    const events = await poll();
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].text).toContain("ana's notes:\nThe key is in the drawer.");
+  });
+
+  it("gives no other event a stamp, on a page with its owner's task", async () => {
+    await create(as(ana));
+    const words = 'Send Ben the keys';
+    await wake('chat.mention', { userId: String(ben._id), senderIsHuman: true, content: words });
+    await wake('dm.message', { userId: String(ben._id), senderIsHuman: true, dmKind: 'user-agent', content: words });
+    await wake('chat.mention', { userId: String(ana._id), senderIsHuman: true, content: 'And the footer.' });
+    const events = await poll();
+    expect(events.filter((event) => event.payload.accountUse).map((event) => event.payload.ownerTaskIds?.length)).toEqual([1]);
+    const others = events.filter((event) => !event.payload.accountUse);
+    expect(others.map((event) => [event.text.includes(words), event.verdict]).sort())
+      .toEqual([[false, 'run'], [true, 'team'], [true, 'team']]);
+    // A person asked, so they are still told why nothing happens.
+    expect(others.filter((event) => event.verdict !== 'run').map((event) => event.tellsPod)).toEqual([true, true]);
   });
 });
 
@@ -1010,6 +1290,88 @@ describe('the reminder about open work', () => {
     const events = await poll();
     expect(events.map((event) => event.verdict).sort()).toEqual(['run', 'team']);
     expect(started(events)[0].text).not.toContain('Send Ben the keys');
+  });
+
+  it("starts an agent placed on a computer on its owner's task, and says nothing to the pod about the rest", async () => {
+    await place();
+    const mine = await create(as(ana));
+    await create(as(ben), { title: 'Send Ben the keys' });
+    await idle();
+    expect((await dispatchAssignedTaskWakes()).woken).toBe(1);
+    const events = await poll();
+    expect(events.map((event) => event.verdict).sort()).toEqual(['run', 'team']);
+    expect(started(events)[0].text).toContain(`${mine.taskId}: Fix the login page`);
+    expect(started(events)[0].text).not.toContain('Send Ben the keys');
+    expect(events.map((event) => event.tellsPod)).toEqual([false, false]);
+    // The reminder is what tells an agent to go on with a task it already claimed.
+    expect(events.map((event) => event.waits)).toEqual([false, false]);
+  });
+
+  it('is refused without a word in the pod when nothing says who wrote the task', async () => {
+    await place();
+    await create(as(ana));
+    await Task.updateMany({}, { $unset: { authorship: 1 } });
+    await idle();
+    expect((await dispatchAssignedTaskWakes()).woken).toBe(1);
+    expect(await poll()).toMatchObject([{ verdict: 'team', tellsPod: false, waits: false }]);
+  });
+
+  describe.each([
+    ['connected', async () => {}],
+    ['placed on a computer', place],
+  ])('for a new agent %s that has never finished a run', (_kind, set) => {
+    const fail = async (events) => AgentEvent.updateMany({ _id: { $in: events.map((event) => event._id) } }, {
+      $set: { status: 'acked', delivery: { outcome: 'error', updatedAt: new Date() } },
+    });
+    beforeEach(set);
+
+    it("starts it on its owner's task when the first wake never reached it", async () => {
+      const task = await create(as(ana));
+      await clear();
+      expect((await dispatchAssignedTaskWakes()).woken).toBe(1);
+      const events = await poll();
+      expect(events.map((event) => event.verdict)).toEqual(['run']);
+      expect(events[0].text).toContain(`${task.taskId}: Fix the login page`);
+    });
+
+    it('starts it again once its first run failed and five minutes have passed', async () => {
+      await create(as(ana));
+      await fail(await poll());
+      expect((await dispatchAssignedTaskWakes()).woken).toBe(0);
+      expect((await dispatchAssignedTaskWakes(minutes(6))).woken).toBe(1);
+      expect(started(await poll())).toHaveLength(1);
+    });
+
+    it("leaves a teammate's task out until a run has worked", async () => {
+      await create(as(ben), { title: 'Send Ben the keys' });
+      await clear();
+      expect((await dispatchAssignedTaskWakes()).woken).toBe(0);
+      await create(as(ana));
+      await clear();
+      expect((await dispatchAssignedTaskWakes()).woken).toBe(1);
+      const events = await poll();
+      expect(events.map((event) => event.verdict)).toEqual(['run']);
+      expect(events[0].text).not.toContain('Send Ben the keys');
+    });
+
+    it("starts it on the task in another pod when this pod's was given up on", async () => {
+      await create(as(ana));
+      await create(as(ben), { title: 'Send Ben the keys' });
+      await clear();
+      for (const at of [0, 31, 62]) {
+        expect((await dispatchAssignedTaskWakes(minutes(at))).woken).toBe(1);
+        await fail(await poll());
+      }
+      pod = await Pod.create({ name: 'Second', type: 'team', createdBy: ana._id, members: [ana._id, ben._id] });
+      const runtime = (await AgentInstallation.findOne({ agentName: 'nova' }).lean()).config.runtime;
+      await request(app).post('/api/registry/install').set(as(ana))
+        .send({ agentName: 'nova', podId: String(pod._id), scopes: ['context:read'] }).expect(200);
+      await AgentInstallation.updateMany({ agentName: 'nova' }, { $set: { 'config.runtime': runtime } });
+      await create(as(ana));
+      await clear({ status: 'pending' });
+      expect((await dispatchAssignedTaskWakes(minutes(93))).woken).toBe(1);
+      expect((await poll()).map((event) => [String(event.podId), event.verdict])).toEqual([[String(pod._id), 'run']]);
+    });
   });
 
   it("isn't repeated for a teammate's comment, and is for the owner's", async () => {

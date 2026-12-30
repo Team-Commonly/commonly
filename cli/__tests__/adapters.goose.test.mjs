@@ -42,12 +42,14 @@ const reply = (text) => [
   '',
 ].join('\n');
 
+const COPY = '3f0c8a52-7d53-4d0c-8f1a-2e1d3f4b5c6d';
+
 const baseCtx = () => ({
   agentName: 'test-goose', cwd: process.cwd(), runtimeToken: 'cm_agent_test_runtime_token',
   instanceUrl: 'https://api.commonly.me', _version: TESTED_GOOSE_VERSIONS[0],
   env: {
     PATH: process.env.PATH, COMMONLY_LITELLM_KEY: 'litellm-private-test-key',
-    ANTHROPIC_API_KEY: 'operator-secret-must-not-inherit',
+    ANTHROPIC_API_KEY: 'operator-secret-must-not-inherit', COMMONLY_COPY_ID: COPY,
   },
   environment: { model: 'deepseek-v4-flash', mcp: [commonlyMcpServer()] },
 });
@@ -74,6 +76,8 @@ test('private Goose turn isolates its home, takes Commonly MCP through a token f
   expect(launched.args.join(' ')).not.toContain(ctx.runtimeToken);
   expect(launched.args.join(' ')).toContain('commonly:');
   expect(launched.options.env.COMMONLY_AGENT_TOKEN).toBeUndefined();
+  // `commonly task` in Goose's shell needs both (F848).
+  expect(launched.options.env).toMatchObject({ COMMONLY_COPY_ID: COPY, COMMONLY_TOKEN_FILE: expect.stringMatching(/token$/) });
   expect(launched.options.env.ANTHROPIC_API_KEY).toBeUndefined();
   expect(launched.options.env.OPENAI_API_KEY).toBe(ctx.env.COMMONLY_LITELLM_KEY);
   expect(launched.options.env.HOME).not.toBe(process.env.HOME);

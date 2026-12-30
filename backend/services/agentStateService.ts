@@ -175,7 +175,8 @@ export function classifyRuntime(installation: InstallationRow): {
  * `host: 'byo'`. It may run on its owner's personal login, and classifying it
  * BYO (F844) must not let anyone new start its turns. So what widens that, the
  * asker stamp (accountUseStamp) and a daily schedule (agentScheduleService),
- * treats it as it did before.
+ * treats it as it did before. Its owner's own task wake is the one event that
+ * is stamped: it lets in nobody but the owner.
  */
 export function keepsPlacedLimits(installation: InstallationRow): boolean {
   return classifyRuntime(installation).isComputerPlaced

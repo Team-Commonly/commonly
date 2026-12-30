@@ -15,6 +15,7 @@ jest.mock('node-cron', () => ({
 const TimeMatcher = require('node-cron/src/time-matcher');
 const cron = require('node-cron');
 const scheduler = require('../../../services/schedulerService');
+const AgentEventService = require('../../../services/agentEventService');
 
 const minutesIn = (expression, hour) => {
   const matcher = new TimeMatcher(expression, 'UTC');
@@ -26,11 +27,14 @@ const minutesIn = (expression, hour) => {
 };
 
 let expressions;
+let jobs;
 beforeAll(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   cron.schedule.mockClear();
   scheduler.start();
-  expressions = cron.schedule.mock.calls.map(([expression]) => expression);
+  // Read here: the calls are cleared before each test.
+  jobs = [...cron.schedule.mock.calls];
+  expressions = jobs.map(([expression]) => expression);
   scheduler.stop();
 });
 afterAll(() => jest.restoreAllMocks());
@@ -38,6 +42,23 @@ afterAll(() => jest.restoreAllMocks());
 describe('cron table (F668)', () => {
   it('registered the jobs this test reasons about', () => {
     expect(expressions.length).toBeGreaterThanOrEqual(20);
+  });
+
+  // F846: silent renewed deliveries are checked each minute; the full GC, which
+  // does far more, keeps its ten-minute cadence.
+  it('checks silent renewed deliveries every minute, without the full GC', async () => {
+    const [job] = jobs.filter(([, fn]) => String(fn).includes('requeueSilentRenewed'));
+    expect(job?.[0]).toBe('* * * * *');
+    const requeue = jest.spyOn(AgentEventService, 'requeueSilentRenewed').mockResolvedValue(0);
+    const collect = jest.spyOn(AgentEventService, 'garbageCollect').mockResolvedValue({});
+    const uptime = jest.spyOn(process, 'uptime').mockReturnValue(179);
+    await job[1]();
+    expect(requeue).not.toHaveBeenCalled(); // clients renew first after a restart
+    uptime.mockReturnValue(180);
+    await job[1]();
+    uptime.mockRestore();
+    expect(requeue).toHaveBeenCalledTimes(1);
+    expect(collect).not.toHaveBeenCalled();
   });
 
   it('no two sparse jobs start in the same minute, in any hour of the day', () => {

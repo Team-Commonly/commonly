@@ -5,7 +5,12 @@
 // This file spawns a public seat through each adapter that runs public seats,
 // with the flag declared, and reads the MCP launch config the adapter produced.
 // goose once refused the key outright, so a public goose seat would not start.
+//
+// The id of the running copy (src/lib/running-copy.js, F848) travels the same way,
+// on private seats too. Each check starts a small server with the settings that the
+// adapter's launch config gives it, and reads both from inside.
 import { jest } from '@jest/globals';
+import { spawnSync as reallySpawnSync } from 'node:child_process';
 import { EventEmitter } from 'events';
 import { readFileSync } from 'fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile, chmod } from 'fs/promises';
@@ -30,19 +35,29 @@ const claude = (await import('../src/lib/adapters/claude.js')).default;
 const codexAdapter = (await import('../src/lib/adapters/codex.js')).default;
 const opencode = (await import('../src/lib/adapters/opencode.js')).default;
 const { default: qwen, TESTED_QWEN_VERSIONS } = await import('../src/lib/adapters/qwen.js');
-const { default: goose, TESTED_GOOSE_VERSIONS } = await import('../src/lib/adapters/goose.js');
+const { default: goose, TESTED_GOOSE_VERSIONS, extensionArgs } = await import('../src/lib/adapters/goose.js');
 const { resolveMcpServers } = await import('../src/lib/adapters/pi.js');
 const { connectStdioMcp } = await import('../src/lib/adapters/pi-mcp-client.mjs');
 const { withPublicSeatMcpFlag } = await import('../src/lib/public-seat-mcp-flag.js');
+const { COPY_ID_ENV, withRunningCopy } = await import('../src/lib/running-copy.js');
+const { buildAcpMcpServers } = await import('../src/lib/adapters/acp.js');
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 
 const OPENCODE_VERSION = '1.19.4';
 
 // What a public seat's environment looks like after agent.js has flagged it.
-const flaggedMcp = () => withPublicSeatMcpFlag({ mcp: [commonlyMcpServer()] }).mcp;
+const COPY = '3f0c8a52-7d53-4d0c-8f1a-2e1d3f4b5c6d';
+const privateMcp = () => withRunningCopy({ mcp: [commonlyMcpServer()] }, COPY).mcp;
+const flaggedMcp = () => withPublicSeatMcpFlag({ mcp: privateMcp() }).mcp;
 
 let root;
 let mcpHome;
+let entry;
+
+// What the server finds in its own environment, given these settings and no others.
+const insideTheServer = (env) => JSON.parse(reallySpawnSync(process.execPath, [entry], { env, encoding: 'utf8' }).stdout);
+const PUBLIC_SEAT = ['1', COPY];
+const PRIVATE_SEAT = [null, COPY];
 let priorHome;
 
 beforeAll(async () => {
@@ -54,7 +69,8 @@ beforeAll(async () => {
   await writeFile(join(pkgDir, 'package.json'), JSON.stringify({
     name: '@commonlyai/mcp', version: '0.3.13', bin: { 'commonly-mcp': 'src/index.js' }, commonly: { readyFile: true },
   }));
-  await writeFile(join(pkgDir, 'src', 'index.js'), '');
+  entry = join(pkgDir, 'src', 'index.js');
+  await writeFile(entry, `process.stdout.write(JSON.stringify([process.env.${FLAG}, process.env.${COPY_ID_ENV}]));`);
   await writeFile(join(mcpHome, 'current'), '0.3.13\n');
   // A held warm lock keeps prepareMcpSpawn from starting a real warm.
   await writeFile(join(mcpHome, '.warm.lock'), 'warming\n');
@@ -141,7 +157,7 @@ test("a public claude seat's Commonly server gets the public-seat flag", async (
     // the launch config is what this test reads.
   }).catch((error) => { if (!seen.length) throw error; });
   expect(seen).toHaveLength(1);
-  expect(seen[0].mcpServers.commonly.env[FLAG]).toBe('1');
+  expect(insideTheServer(seen[0].mcpServers.commonly.env)).toEqual(PUBLIC_SEAT);
 });
 
 // ---- codex ----------------------------------------------------------------
@@ -175,7 +191,8 @@ test("a public codex seat's Commonly server gets the public-seat flag", async ()
   const { args } = calls[0];
   const override = args.find((arg) => arg.startsWith('mcp_servers.commonly.env='));
   expect(override).toBeDefined();
-  expect(override).toContain(`${FLAG} = "1"`);
+  const env = Object.fromEntries([...override.matchAll(/(\w+) = ("(?:[^"\\]|\\.)*")/g)].map(([, name, value]) => [name, JSON.parse(value)]));
+  expect(insideTheServer(env)).toEqual(PUBLIC_SEAT);
 });
 
 // ---- opencode -------------------------------------------------------------
@@ -215,7 +232,7 @@ test("a public opencode seat's Commonly server gets the public-seat flag", async
     },
   }).catch((error) => { if (!calls.length) throw error; });
   expect(calls).toHaveLength(1);
-  expect(calls[0].config.mcp.commonly.environment[FLAG]).toBe('1');
+  expect(insideTheServer(calls[0].config.mcp.commonly.environment)).toEqual(PUBLIC_SEAT);
 });
 
 // ---- qwen -----------------------------------------------------------------
@@ -248,7 +265,7 @@ test("a public qwen seat's Commonly server gets the public-seat flag", async () 
     },
   });
   expect(calls).toHaveLength(1);
-  expect(calls[0].mcpServers.commonly.env[FLAG]).toBe('1');
+  expect(insideTheServer(calls[0].mcpServers.commonly.env)).toEqual(PUBLIC_SEAT);
 });
 
 // ---- goose ----------------------------------------------------------------
@@ -278,7 +295,24 @@ test("a public goose seat's Commonly server gets the public-seat flag", async ()
   });
   expect(seen).toHaveLength(1);
   const extension = seen[0].extensions.find((entry) => entry.name === 'commonly');
-  expect(extension.envs[FLAG]).toBe('1');
+  expect(insideTheServer(extension.envs)).toEqual(PUBLIC_SEAT);
+});
+
+test("a private goose seat's Commonly server gets the running copy", () => {
+  const args = extensionArgs(privateMcp(), {
+    credentialFile: '/tmp/seat-token', instanceUrl: 'https://api.commonly.me', publicSeat: false,
+  });
+  const extension = args[args.indexOf('--with-extension') + 1];
+  const env = Object.fromEntries([...extension.matchAll(/"(COMMONLY_\w+)=([^"]*)"/g)].map(([, name, value]) => [name, value]));
+  expect(insideTheServer(env)).toEqual(PRIVATE_SEAT);
+});
+
+// ---- acp ------------------------------------------------------------------
+test("an acp seat's Commonly server gets the running copy", () => {
+  const [server] = buildAcpMcpServers(privateMcp(), {
+    credentialFile: '/tmp/seat-token', instanceUrl: 'https://api.commonly.me', pathValue: process.env.PATH, warn: () => {},
+  });
+  expect(insideTheServer(Object.fromEntries(server.env.map(({ name, value }) => [name, value])))).toEqual(PRIVATE_SEAT);
 });
 
 // ---- pi -------------------------------------------------------------------
@@ -306,7 +340,7 @@ test("a public pi seat's Commonly server gets the public-seat flag", async () =>
   });
   await Promise.resolve(pending).catch(() => {});
   expect(spawned).toHaveLength(1);
-  expect(spawned[0].env[FLAG]).toBe('1');
+  expect(insideTheServer(spawned[0].env)).toEqual(PUBLIC_SEAT);
 });
 
 // dsh (F115): a public seat's MCP entry carries the flag, declared or not, and
@@ -319,6 +353,8 @@ test('a public dsh seat hands the Commonly MCP the flag; a private one never doe
   expect(resolveCommonlyMcp(flagged, { ...base, publicSeat: true }).config.env[FLAG]).toBe('1');
   expect(resolveCommonlyMcp([], base).config.env[FLAG]).toBeUndefined();
   expect(() => resolveCommonlyMcp(flagged, base)).toThrow(/this spawn's credential file/);
+  expect(insideTheServer(resolveCommonlyMcp(flaggedMcp(), { ...base, publicSeat: true }).config.env)).toEqual(PUBLIC_SEAT);
+  expect(insideTheServer(resolveCommonlyMcp(privateMcp(), base).config.env)).toEqual(PRIVATE_SEAT);
 });
 
 // F468: the withheld list is the adapter's, never the declaration's.

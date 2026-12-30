@@ -38,7 +38,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
-import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
+import { noteTaskWakeAnswer, ownerItRunsFor } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -508,7 +508,8 @@ router.delete('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, a
     // close (TASK-099, corrected ruling 71194/71195/71210). The row is left
     // claimable exactly like a decline, and the handoff service re-offers the
     // original wake to one remaining listener — a per-seat upstream 429 must
-    // not make a human's message disappear. Whether a handoff is actually
+    // not make a human's message disappear. A decline is re-offered only in a
+    // thread: in the channel it is the agent's answer (ADR-018 D8.7). Whether a handoff is actually
     // queued is decided there, by the source event's own `senderIsHuman`: an
     // agent-authored wake has no such event, so the refusal is terminal for it
     // without a second definition of "human wake" living in this route.
@@ -1102,12 +1103,13 @@ router.get('/installations', phase4RateLimit, agentRuntimeAuth, async (req: any,
 
     // The person this identity answers to, for a client that gates what it
     // forwards on the sender (the MCP server's channel mode pushes a mention
-    // into a person's own session only from them). Only a recorded owner
-    // counts: a sole installer is not necessarily the person running the
-    // session, so without an owner on record we name nobody and the client
-    // must set an explicit allowlist. See docs/MCP_INTEGRATION.md.
-    const ownerOnRecord = req.agentUser?.botMetadata?.ownerUserId;
-    const ownerUserId = ownerOnRecord ? String(ownerOnRecord) : null;
+    // into a person's own session only from them). We name the owner on
+    // record, and only when the key was made for them. A sole installer is not
+    // necessarily the person running the session, so otherwise we name nobody
+    // and the client must set an explicit allowlist.
+    // See docs/MCP_INTEGRATION.md.
+    const ownerUserId = req.agentUser?.botMetadata?.ownerUserId
+      ? ownerItRunsFor(req.agentUser, req.agentCredential?.ownerUserId) : null;
 
     // Which of this seat's pods an outsider-writable grant reaches, computed
     // as runtime auth computes it (agentRuntimeAuth's narrowing check): the
@@ -1342,19 +1344,19 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
         // Answered below. Until the answer finishes, a socket that closes
         // puts back what this hold claimed, then releases; a finished answer
         // only releases. Delivery stays at-least-once: a client that read the
-        // bytes before the close can see these rows again.
-        const answered = events;
+        // bytes before the close can see these rows again. `events` is read at the
+        // close: a row the stamp left out below is no longer this answer's.
         const onAnswerFinish = () => {
           res.off('close', onAnswerClose);
           untrack();
         };
         const onAnswerClose = () => {
           res.off('finish', onAnswerFinish);
-          if (res.writableFinished || answered.length === 0) {
+          if (res.writableFinished || events.length === 0) {
             untrack();
             return;
           }
-          AgentEventService.unclaimUnsent(answered)
+          AgentEventService.unclaimUnsent(events)
             .catch(() => 0)
             .finally(untrack);
         };
@@ -1367,11 +1369,21 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
     // so tell its CLI who asked and whose account answers (payload.accountUse).
     // Every answer path with events passes here, the long-poll's included.
     // BYO seats only; an empty page or another seat costs no query, and a
-    // failure serves the page unstamped. Never throws.
+    // failure serves the page unstamped, without the owner's own task wakes:
+    // those come again (F866). Never throws.
     if (Array.isArray(events) && events.length > 0) {
-      events = await stampAccountUse(events, {
+      const claimed = events;
+      const served = await stampAccountUse(claimed, {
         agentUser, installations: req.agentInstallations, credential: req.agentCredential,
       });
+      events = served;
+      const leftOut = claimed.filter((event: any) => !served.includes(event));
+      if (leftOut.length > 0) {
+        inboxCount = Math.max(0, inboxCount - leftOut.length);
+        await AgentEventService.returnAttempts(leftOut).catch((err: Error) => {
+          console.warn('[account-use] an attempt was not returned:', err.message);
+        });
+      }
     }
 
     // Fire the typing indicator now — at gateway-fetch time, not
@@ -2025,6 +2037,16 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 });
 
 /**
+ * Who is acking, from `x-commonly-client`. 'native' is the server's own turns,
+ * which ack in-process and passed a declined message on already, so a caller
+ * that sends that name is unknown.
+ */
+const ackConsumerOf = (req: any): string => {
+  const name = String(req.header?.('x-commonly-client') || '').trim().toLowerCase();
+  return name && name !== 'native' ? name : 'unknown';
+};
+
+/**
  * POST /bot/events/:id/ack (user API token auth)
  * For bot users to acknowledge events
  */
@@ -2043,7 +2065,7 @@ router.post('/bot/events/:id/ack', phase4RateLimit, auth, requireApiTokenScopes(
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {
@@ -2098,6 +2120,8 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
   if (!isDeliveryPairList(events)) {
     return res.status(400).json({ message: 'events requires 1–50 eventId/deliveryId pairs' });
   }
+  // F846: a client that sends true is redelivered to 3 minutes after it goes silent.
+  const silenceMeansStopped = req.body.silenceMeansStopped === true;
   const agentName = req.agentInstallation?.agentName
     || req.agentUser?.botMetadata?.agentName
     || req.agentUser?.botMetadata?.agentType || req.agentUser?.username;
@@ -2113,7 +2137,9 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
   // The MCP checkpoint tool uses /ack, not this route.
   try {
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
-      const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
+      const renewedOne = await AgentEventService.renewDelivery(
+        entry.eventId, agentName, instanceId, entry.deliveryId, { silenceMeansStopped },
+      );
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
       let checkpointed = false;
       if (!renewedOne && owned) {
@@ -2194,7 +2220,7 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {

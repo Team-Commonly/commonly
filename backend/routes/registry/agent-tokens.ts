@@ -9,7 +9,6 @@ import { SharedRateLimitStore } from '../../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { createHash } from 'crypto';
 import { logAdminTokenIssue } from '../../services/auditService';
-import { isPlatformAgent } from '../../services/agentNames';
 import { effectiveApiTokenScopes } from '../../services/apiTokenService';
 
 interface TokenRateReq { get?: (name: string) => string | undefined; ip?: string }
@@ -110,16 +109,12 @@ const issuesAsAdminOnly = async (
     .then((check: { owned?: boolean }) => check?.owned !== true, () => true);
 };
 
-/** Whose name an older key is recorded under: the installer, or for the platform's own agent the admin who asked. */
-const legacyKeyOwner = (installation: any, userId: unknown): unknown => (
-  isPlatformAgent(installation.agentName || '') ? userId : installation.installedBy || userId
-);
-
 // Legacy embedded keys predate the credential ledger. Record their metadata
 // before a replacement or revoke removes the only embedded copy, so Settings
 // can still show the revoked state after the authenticating copies are pulled.
+// Nothing says who made one, so it's on record under the agent itself.
 const recordLegacyKeys = async (
-  agentUser: any, ownerUserId: unknown, agentName: string, instanceId: string,
+  agentUser: any, agentName: string, instanceId: string,
 ) => {
   const { AgentInstallation } = require('../../models/AgentRegistry');
   const installations = await AgentInstallation.find({ agentName, instanceId })
@@ -134,7 +129,7 @@ const recordLegacyKeys = async (
   }).map((record) => AgentCredential.updateOne(
     { tokenHash: record.tokenHash },
     { $setOnInsert: {
-      kind: 'runtime', ownerUserId, agentUserId: agentUser._id,
+      kind: 'runtime', ownerUserId: agentUser._id, agentUserId: agentUser._id,
       label: record.label || 'Runtime token', status: 'active',
       createdAt: record.createdAt || new Date(), lastUsedAt: record.lastUsedAt || null,
     } },
@@ -279,10 +274,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       };
       const read = await readRuntimeTokens(owner);
       if (!(await stillAuthorized())) throw new MintAuthorityLost();
-      await recordLegacyKeys(
-        agentUser, legacyKeyOwner(installation, userId),
-        installation.agentName || name, normalizedInstanceId,
-      );
+      await recordLegacyKeys(agentUser, installation.agentName || name, normalizedInstanceId);
       ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const issued = await issueRuntimeTokenForAgent(
@@ -401,7 +393,7 @@ agentTokensRouter.delete('/pods/:podId/agents/:name/runtime-tokens/:tokenId', to
       return res.status(404).json({ error: 'Runtime token not found' });
     }
 
-    await recordLegacyKeys(agentUser, legacyKeyOwner(installation, userId), installation.agentName || name, instanceId);
+    await recordLegacyKeys(agentUser, installation.agentName || name, instanceId);
     await revokeRuntimeTokenEverywhere(record.tokenHash);
     return res.json({ success: true });
   } catch (error) {
@@ -729,7 +721,7 @@ agentTokensRouter.delete('/pods/:podId/agents/:name/tokens', tokenRouteLimit, au
 
     const agentUsername = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);
     const agentUser = await User.findOne({ username: agentUsername, isBot: true });
-    if (agentUser) await recordLegacyKeys(agentUser, legacyKeyOwner(installation, userId), agentName, instanceId);
+    if (agentUser) await recordLegacyKeys(agentUser, agentName, instanceId);
     await revokeEveryIdentityToken(agentName, instanceId);
 
     return res.json({ success: true });

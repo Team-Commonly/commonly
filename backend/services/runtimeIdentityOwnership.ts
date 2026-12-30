@@ -873,14 +873,6 @@ export const identityIsPaused = async (agentName: string, instanceId: string): P
   return Boolean(await statusRow('paused')) && !(await statusRow('active'));
 };
 
-/** Whoever installed the identity in a pod that isn't a DM, for recording a key an admin finds. */
-export const standingInstaller = async (agentName: string, instanceId: string): Promise<unknown> => {
-  const { installations, dmPodTypes } = await identityRows(agentName, instanceId, PLACED_ROWS);
-  return installations.find((installation) => (
-    installation.installedBy && !dmPodTypes.has(String(installation.podId))
-  ))?.installedBy;
-};
-
 /**
  * The same rule at install time, when the owner's installation is about to be
  * created and so cannot exist yet: only the negative clause is checked.

@@ -65,6 +65,10 @@ describe('what counts as Commonly unreachable', () => {
       expect(showsCommonlyUnreachable(new HttpError(status, null))).toBe(false);
     }
     expect(showsCommonlyUnreachable(new Error('prUrl must be https://github.com/<owner>/<repo>/pull/<n>'))).toBe(false);
+    // A write that was not sent because the look-up before it failed.
+    const unsent = (cause) => new Error('Nothing was changed', { cause });
+    expect(showsCommonlyUnreachable(unsent(new HttpError(503, null)))).toBe(true);
+    expect(showsCommonlyUnreachable(unsent(new HttpError(403, null)))).toBe(false);
   });
 
   test('the answerable statuses are the CLI\'s, so the two sides judge a failure alike', () => {

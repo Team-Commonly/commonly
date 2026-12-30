@@ -821,7 +821,7 @@ class DiscordService {
           integrationId: this.integrationId,
         });
 
-        console.log('Discord summary generated:', summary);
+        console.log(`Discord summary generated: ${String(summary ?? '').length} characters`);
       }
     } catch (error) {
       logOutboundFailure('Error triggering summarization:', error);

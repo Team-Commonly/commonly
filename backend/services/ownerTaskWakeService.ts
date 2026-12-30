@@ -24,13 +24,14 @@ import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { escapeRegExp } from '../utils/escape';
 import { compareTaskPriority } from '../utils/taskPriority';
-import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
+import { classifyRuntime } from './agentStateService';
 import { formatBoardPodLine } from './boardPodCue';
 import { boardNameOf } from './taskAssigneeService';
 import {
   AUTHORSHIP_FIELDS, claimHolder, dependencySetBySeat, ownerNotes, ownerWroteTask, type OwnedSeat,
 } from './taskAuthorship';
 import { rowKey, unfinishedDependencies } from './taskDependencyService';
+import { stampTasks } from './taskWriteService';
 
 type Row = Record<string, any>;
 export interface SeatRef { agentName: string; instanceId: string; podId: string }
@@ -63,15 +64,25 @@ export const OWNER_TASK_WAKE_NOTE = [
 const idOf = (value: unknown): string => String(value ?? '');
 
 /**
+ * Whose requests an agent takes: the person its key was made for, who is also
+ * its owner on record when anyone is. Null when the two differ or the key names
+ * nobody. A key on record under the agent itself has no known maker.
+ */
+export function ownerItRunsFor(agentUser: Row | null | undefined, keyOwner: unknown): string | null {
+  const madeFor = idOf(keyOwner);
+  const onRecord = idOf(agentUser?.botMetadata?.ownerUserId);
+  if (!madeFor || madeFor === idOf(agentUser?._id)) return null;
+  return onRecord && onRecord !== madeFor ? null : madeFor;
+}
+
+/**
  * The seat as its owner's: the person its key was made for, who is also the one
  * on record for the agent when anyone is. Null otherwise. The key says whose
  * machine and account answer, and an agent on record for one person can still
  * run on a key made for another. So a key with no owner proves nothing.
  */
 export function ownedSeatOf(agentUser: Row | null | undefined, keyOwner: unknown): OwnedSeat | null {
-  const ownerUserId = idOf(keyOwner);
-  const onRecord = idOf(agentUser?.botMetadata?.ownerUserId);
-  if (onRecord && onRecord !== ownerUserId) return null;
+  const ownerUserId = ownerItRunsFor(agentUser, keyOwner);
   const agentUserId = idOf(agentUser?._id);
   const boardName = agentUser ? boardNameOf(resolveTokenAgentIdentity(agentUser)) : '';
   return ownerUserId && agentUserId && boardName ? { ownerUserId, agentUserId, boardName } : null;
@@ -80,13 +91,10 @@ export function ownedSeatOf(agentUser: Row | null | undefined, keyOwner: unknown
 /**
  * The owner of a seat that polls from its owner's machine, or null for any
  * other seat: a hosted one, a webhook, one whose keys name two owners, or one
- * with no key made for the owner on record. Null too for one placed on a computer
- * (`keepsPlacedLimits`, F844): an owner's wake gets its text only for a seat that
- * is stamped (`isByoSeat`, accountUseStamp.ts), so that agent would read the fixed
- * words and never the task. It only picks the kind of wake to send. The event is
- * judged again as it's served, against the credential that asked for it. A failed
- * read answers null too: the ordinary wake still goes out, and a login refuses
- * that one.
+ * with no key made for the owner on record. It only picks the kind of wake to
+ * send. The event is judged again as it's served, against the credential that
+ * asked for it. A failed read answers null too: the ordinary wake still goes out,
+ * and a login refuses that one.
  */
 export async function ownerSeatFor(ref: SeatRef): Promise<OwnerSeat | null> {
   try {
@@ -101,9 +109,8 @@ async function readOwnerSeat({ agentName, instanceId, podId }: SeatRef): Promise
   const name = agentName.toLowerCase();
   const installs = await AgentInstallation.find({ agentName: name, instanceId, status: 'active' })
     .select('config').lean() as Row[];
-  const stamped = installs.some((install) => (
-    classifyRuntime(install as never).isByo && !keepsPlacedLimits(install as never)));
-  if (!stamped || installs.some((install) => classifyRuntime(install as never).isPushWebhook)) return null;
+  const kinds = installs.map((install) => classifyRuntime(install as never));
+  if (!kinds.some((kind) => kind.isByo) || kinds.some((kind) => kind.isPushWebhook)) return null;
   const bot = await User.findOne({
     isBot: true, 'botMetadata.agentName': name, 'botMetadata.instanceId': instanceId,
   }).select('username botMetadata').lean() as Row | null;
@@ -125,7 +132,9 @@ export async function ownerTasksAmong(seat: OwnerSeat, taskIds: unknown[]): Prom
 }
 
 /** Add these tasks to the seat's own wake that it hasn't read yet, if there is one. */
-const joinWaitingWake = ({ agentName, instanceId, podId }: SeatRef, tasks: string[]): Promise<Row | null> => (
+const joinWaitingWake = (
+  { agentName, instanceId, podId }: SeatRef, tasks: string[], owedKey?: string,
+): Promise<Row | null> => (
   AgentEvent.findOneAndUpdate(
     {
       agentName,
@@ -138,7 +147,10 @@ const joinWaitingWake = ({ agentName, instanceId, podId }: SeatRef, tasks: strin
       createdAt: { $gte: new Date(Date.now() - JOINABLE_FOR_MS) },
       'payload.ownerTaskIds': { $exists: true },
     },
-    { $addToSet: { 'payload.ownerTaskIds': { $each: tasks } } },
+    {
+      $addToSet: { 'payload.ownerTaskIds': { $each: tasks } },
+      ...(owedKey ? { $push: { owedKeys: owedKey } } : {}),
+    },
     { returnDocument: 'after' },
   )
 );
@@ -186,12 +198,13 @@ async function inTurn({ agentName, instanceId, podId }: SeatRef, queue: () => Pr
  * Queue the seat's own wake for these tasks, or add them to the one it hasn't read
  * yet. Two changes saved at the same moment both find none, so the wake is made in
  * turn, after a second look: whoever comes second joins the first one's, unless the
- * agent has picked that one up by then.
+ * agent has picked that one up by then. `owedKey` marks the event as the one for a
+ * saved change (taskOwedWakes.ts).
  */
-export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[]): Promise<Row> {
+export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[], owedKey?: string): Promise<Row> {
   const tasks = taskIds.map(idOf);
-  return await joinWaitingWake(seat, tasks) ?? inTurn(seat, async () => {
-    const waiting = await joinWaitingWake(seat, tasks);
+  return await joinWaitingWake(seat, tasks, owedKey) ?? inTurn(seat, async () => {
+    const waiting = await joinWaitingWake(seat, tasks, owedKey);
     if (waiting) return waiting;
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const AgentEventService = require('./agentEventService');
@@ -200,6 +213,7 @@ export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[]): Pro
       instanceId: seat.instanceId,
       podId: seat.podId,
       type: 'chat.mention',
+      owedKey,
       payload: {
         podId: seat.podId,
         triggerAuthor: 'kernel',
@@ -216,45 +230,57 @@ export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[]): Pro
  * they just changed, and tasks they wrote whose dependency just finished.
  * `changed` is the changed task when the change itself reaches this seat.
  * Returns what an ordinary board wake still has to carry.
+ *
+ * `owedKey` marks the wake as the one for a saved change, and says whether it carries
+ * the changed task as the owner's own change: a wake it joined can name that task for
+ * an older reason. `sentBefore` tasks went in earlier wakes for the same change.
+ * Rejects when it couldn't tell whose these tasks are.
  */
-export async function wakeForOwnerChange(ref: SeatRef, { changed, actor, unblocked }: {
-  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean }; unblocked: Row[];
+export async function wakeForOwnerChange(ref: SeatRef, {
+  changed, actor, unblocked, owedKey, sentBefore = 0,
+}: {
+  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[];
+  owedKey?: string; sentBefore?: number;
 }): Promise<{ changed: boolean; unblocked: Row[] }> {
   const rest = { changed: Boolean(changed), unblocked };
   const person = changed && actor?.isAgent === false ? idOf(actor.userId) : '';
   if (!person && !unblocked.length) return rest;
-  const seat = await ownerSeatFor(ref);
+  const seat = await readOwnerSeat(ref);
   if (!seat) return rest;
   const proven = new Map((await ownerTasksAmong(seat, [
     ...(person === seat.ownerUserId ? [changed?._id] : []), ...unblocked.map((row) => row._id),
   ])).map((row) => [idOf(row._id), row]));
   const own = person === seat.ownerUserId && proven.has(idOf(changed?._id));
-  const ready = unblocked.map((row) => proven.get(idOf(row._id)))
-    .filter((row): row is Row => Boolean(row) && dependencySetBySeat(row as Row, seat));
+  const ready = unblocked.filter((row) => {
+    const wrote = proven.get(idOf(row._id));
+    return Boolean(wrote && dependencySetBySeat(wrote, seat));
+  });
+  const carried = new Set(ready.map((row) => idOf(row._id)));
   const now = new Date();
   const keyOf = (id: string): string => rowWakeKey(seatKey(seat.agentName, seat.instanceId), id);
   const states = await findRowWakeStates(ready.map((row) => keyOf(idOf(row._id))));
   const told = new Set(states.filter((state) => state.lastWakeAt
     && now.getTime() - new Date(state.lastWakeAt).getTime() < UNBLOCKED_INTERVAL_MS).map((state) => state._id));
   const fresh = ready.map((row) => idOf(row._id)).filter((id) => !told.has(keyOf(id)));
-  // Recorded before it's queued, where the reminder about open work keeps its own
-  // wakes (assignedTaskWakeService.ts), so that doesn't repeat this one.
-  if (fresh.length) await recordRowWakes(fresh.map(keyOf), { lastWakeAt: now, lastWakeEventId: null });
   const tasks = [...(own ? [idOf(changed?._id)] : []), ...fresh];
-  const wake = tasks.length ? await queueOwnerTaskWake(seat, tasks) : null;
+  const wake = tasks.length
+    ? await queueOwnerTaskWake(seat, tasks, owedKey && `${owedKey}:${own ? 'changed' : sentBefore}`) : null;
   if (wake && fresh.length) {
-    await recordRowWakes(fresh.map(keyOf), { lastWakeEventId: wake._id })
-      // Only this run's outcome goes uncounted, so the reminder can repeat it once.
+    // Recorded where the reminder about open work keeps its own wakes
+    // (assignedTaskWakeService.ts), so that doesn't repeat this one. Only once it's
+    // queued: a note about a wake that was never saved would hold back the next try.
+    // A server that stops between the two leaves no note, and the reminder can
+    // repeat it once.
+    await recordRowWakes(fresh.map(keyOf), { lastWakeAt: now, lastWakeEventId: wake._id })
       .catch((error: Error) => console.warn('[owner-task] wake not linked to its tasks:', error.message));
   }
-  const carried = new Set(ready.map((row) => idOf(row._id)));
   return { changed: Boolean(changed) && !own, unblocked: unblocked.filter((row) => !carried.has(idOf(row._id))) };
 }
 
 /**
  * Whether the seat's own claim on a task its owner wrote ran out, and its own wake
- * now says so. A teammate who presses Start leaves an earlier claim's end on the
- * row, and that running out says nothing about this seat.
+ * now says so. A row that a teammate started before Start took old claims off
+ * can still carry an earlier one's end, which says nothing about this seat.
  */
 export async function wakeForOwnerLease(ref: SeatRef, taskId: unknown): Promise<boolean> {
   const seat = await ownerSeatFor(ref);
@@ -383,7 +409,8 @@ export async function noteTaskWakeAnswer(
       Pod.findById(event.podId as never).select('publicRead communityListed').lean() as Promise<Row | null>,
     ]);
     const open = !pod || pod.publicRead || pod.communityListed;
-    await Task.updateMany({ _id: { $in: notOwners.map((row) => row._id) } }, {
+    // Not a change to the task: it wakes nobody and offers it to nobody again.
+    await stampTasks({ _id: { $in: notOwners.map((row) => row._id) } }, {
       $set: {
         ownerOnlyAgent: {
           agentUserId: seat.agentUserId,
@@ -392,8 +419,7 @@ export async function noteTaskWakeAnswer(
           ownerName: open ? null : owner?.displayName || owner?.username || null,
         },
       },
-      // Not a change to the task: it wakes nobody and offers it to nobody again.
-    }, { timestamps: false });
+    });
   } catch (error) {
     console.warn('[owner-task] refusal not shown on the board:', (error as Error).message);
   }

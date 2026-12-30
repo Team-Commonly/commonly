@@ -1063,6 +1063,8 @@
       "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
+      "agentNeedsNewKey": "{{name, gap(side: end)}}需要换一个新密钥，才能接它所有者的请求。它现在用的密钥看不出是为所有者创建的。所有者可以在它的接入页面或设置里创建新密钥。",
+      "agentNeedsNewKeyLink": "创建新密钥",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
       "mentionUnanswered": "{{name}} 没有回复，可能已离线。稍后再问，或者问问 Pod 里的其他人。",
       "taskClaimedVerb": "认领了"

@@ -582,6 +582,48 @@ describe('an agent a person runs has one owner', () => {
       expect(await owner()).toBeUndefined();
     });
 
+    describe('with a key that still works', () => {
+      const key = (madeBy, extra = {}) => AgentCredential.create({
+        kind: 'runtime', tokenHash: 'held-key', ownerUserId: madeBy._id, agentUserId: bot._id, label: 'held', status: 'active', ...extra,
+      });
+
+      it.each([
+        ['is not recorded as theirs while it is someone else\'s', () => key(maya), undefined],
+        ['is recorded as theirs once that key has ended', () => key(maya, { status: 'revoked' }), 'devon'],
+        ['is recorded as theirs once that key has run out', () => key(maya, { expiresAt: new Date(Date.now() - 1000) }), 'devon'],
+        ['is recorded as theirs once the agent\'s own copy of that key has run out', async () => {
+          await key(maya);
+          await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [
+            { tokenHash: 'held-key', label: 'held', expiresAt: new Date(Date.now() - 1000) },
+          ] } });
+        }, 'devon'],
+        ['is not recorded as theirs while the agent\'s own copy of that key has time left', async () => {
+          await key(maya);
+          await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [
+            { tokenHash: 'held-key', label: 'held', expiresAt: new Date(Date.now() + 60000) },
+          ] } });
+        }, undefined],
+        ['is recorded as theirs when only a short-lived key made from that one is left', () => key(maya, { scopes: ['spawn'] }), 'devon'],
+        ['is recorded as theirs when the key is theirs', () => key(devon), 'devon'],
+        ['is recorded as theirs when nothing says who made it and nobody else had it', () => key(bot), 'devon'],
+        ['is not recorded as theirs when nothing says who made it and someone else had it', async () => {
+          await key(bot);
+          await recorded(maya);
+        }, undefined],
+      ])('%s, and whoever has it installed can add it again', async (_label, arrange, expected) => {
+        await arrange();
+        await row(devonPod, devon);
+        expect((await install(devon, await podOf(devon))).status).toBe(200);
+        expect(await owner()).toBe(expected && String(devon._id));
+      });
+
+      it('is refused to a new person, its publisher included', async () => {
+        await key(devon);
+        expect((await install(maya, mayaPod)).status).toBe(409);
+        expect(await owner()).toBeUndefined();
+      });
+    });
+
     it('is read off the installer ledger once its rows are gone', async () => {
       recorded(devon);
       expect((await install(maya, mayaPod)).status).toBe(409);

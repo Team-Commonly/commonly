@@ -255,7 +255,7 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
     // the pod itself.
     try {
       // eslint-disable-next-line global-require
-      const Task = require('../models/Task');
+      const { createTasks } = require('../services/taskWriteService');
       const starter = [
         {
           sourceRef: 'onboarding:connect-agent',
@@ -277,7 +277,7 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
       // stable identity under the unique (podId, sourceRef, title) partial
       // index, so re-running the seeding for a pod cannot silently duplicate
       // the checklist.
-      await Task.create(starter.map((t, i) => ({
+      await createTasks(starter.map((t, i) => ({
         podId: pod._id,
         taskNum: i + 1,
         taskId: `TASK-${String(i + 1).padStart(3, '0')}`,

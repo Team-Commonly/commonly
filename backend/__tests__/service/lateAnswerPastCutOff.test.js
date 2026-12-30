@@ -57,9 +57,11 @@ const manifest = (name) => ({
   latestVersion: '1.0.0', versions: [{ version: '1.0.0', publishedAt: new Date() }],
 });
 
-const install = async (agentName) => {
+const install = async (agentName, config) => {
   const installed = await request(app).post('/api/registry/install').set('Authorization', `Bearer ${personToken}`)
-    .send({ agentName, podId: pod._id.toString(), scopes: ['context:read'] });
+    .send({
+      agentName, podId: pod._id.toString(), scopes: ['context:read'], ...(config ? { config } : {}),
+    });
   expect(installed.status === 200 ? 200 : installed.body).toBe(200);
   const res = await request(app).post(`/api/registry/pods/${pod._id}/agents/${agentName}/runtime-tokens`)
     .set('Authorization', `Bearer ${personToken}`).send({ label: `${agentName} token` });
@@ -219,6 +221,87 @@ describe('a late answer to a person', () => {
     await say(person, '@bob compare the three plans');
     await postAll(lines('Part', 3));
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
+  // F842: a message that named nobody counts while the turn it started is
+  // running, whether this agent was picked for it or was the only one listening.
+  describe('a message that named nobody', () => {
+    const woken = async (author, row = {}, payload = {}) => {
+      const said = await Message.create({
+        podId: pod._id, userId: author._id, content: 'compare the three plans', messageType: 'text',
+      });
+      await AgentEvent.create({
+        agentName: 'alice', instanceId: 'default', podId: pod._id, type: 'message.posted',
+        status: 'delivered', attempts: 1, deliveredAt: new Date(),
+        payload: {
+          messageId: String(said._id), content: said.content, rawContent: said.content, userId: String(author._id),
+          senderIsHuman: author === person, wakeOnMessage: true, ...payload,
+        },
+        ...row,
+      });
+    };
+
+    test.each([
+      ['it was picked for it', { unnamed: 'own' }],
+      ['it was only listening', {}],
+    ])('one turn gets one answer, and no more, when %s', async (_when, payload) => {
+      await woken(person, {}, payload);
+      await postAll(lines('Part', 3 + ANSWER_POSTS));
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
+
+    test.each([
+      ['another agent wrote it', () => woken(other)],
+      ['another agent wrote it and the row says a person did', () => woken(other, {}, { senderIsHuman: true })],
+      ['no turn has started on it', () => woken(person, { status: 'pending', attempts: 0, deliveredAt: null })],
+      ['its turn has ended', () => woken(person, { status: 'acked', delivery: { outcome: 'posted' } })],
+      ['the agent only reads it in a digest', () => woken(person, { deliveryMode: 'digest' })],
+    ])('nothing more when %s', async (_when, arrange) => {
+      await arrange();
+      await postAll(lines('Part', 3));
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
+  });
+
+  // Prod, 2026-12-29: a person asked for a reminder and corrected the day while
+  // the agent was writing. The old answer went out as three messages, and the
+  // corrected one was refused, so the wrong day stood with nothing after it.
+  describe('a person corrects themselves while the agent writes', () => {
+    let someoneElse;
+    beforeAll(async () => {
+      someoneElse = await User.create({ username: 'late-guest', email: 'late-guest@test.com', password: 'password123' });
+    });
+
+    test.each([
+      ['the person\'s own agent', 'late-planner', () => person],
+      ['someone else\'s agent, the only one listening', 'late-writer', () => someoneElse],
+    ])('the corrected answer is posted: %s', async (_whose, name, asker) => {
+      // As the Bring your own page installs it, with no wake setting chosen. A
+      // person's agent has a name of its own; `alice` here is a built-in one.
+      await Promise.all([AgentInstallation.deleteMany({}), User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } })]);
+      await Pod.updateOne({ _id: pod._id }, { $set: { members: [person._id, someoneElse._id] } });
+      seatToken = await install(name, { runtime: { runtimeType: 'webhook', host: 'byo', adapter: 'codex' } });
+      const installed = await AgentInstallation.findOne({ agentName: name, podId: pod._id }).lean();
+      expect(installed.config.wakeOnMessage).toMatchObject({ enabled: true, humanOnly: true });
+      await AgentEvent.deleteMany({});
+      await claim();
+
+      await say(asker(), 'Write a reminder for the party on Saturday');
+      const [first] = await claim();
+      expect(first).toMatchObject({ type: 'message.posted' });
+      await say(asker(), 'Sorry, it is Sunday now');
+      await postAll(lines('Party on Saturday, part', 3));
+      expect((await ack(first, { outcome: 'posted' })).status).toBe(200);
+
+      const [second] = await claim();
+      expect(second).toMatchObject({ type: 'message.posted' });
+      expect(second.payload.rawContent).toBe('Sorry, it is Sunday now');
+      await postAll(lines('Party on Sunday, part', 3));
+      expect(await stored('Party on Sunday, part 3.')).toBe(1);
+
+      expect((await ack(second, { outcome: 'posted' })).status).toBe(200);
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
   });
 
   test('a failed ask read lets the answer through after a person spoke', async () => {

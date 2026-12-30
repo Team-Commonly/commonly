@@ -65,6 +65,25 @@ describe('summarizePosts reads feed posts only', () => {
   });
 });
 
+describe('the all-posts summary', () => {
+  beforeAll(async () => { await setupMongoDb(); });
+  afterAll(async () => { await closeMongoDb(); });
+  afterEach(async () => { jest.restoreAllMocks(); await clearMongoDb(); });
+
+  test('is logged by its length, not its words', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGenerateText.mockReset().mockResolvedValue('Maya wrote the marker sentence.');
+    await Post.create({ userId: new mongoose.Types.ObjectId(), content: 'FEED-POST-ALPHA' });
+
+    const summary = await summarizerService.summarizeAllPosts();
+
+    expect(summary.content).toContain('marker sentence');
+    const printed = log.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(printed).toContain('all-posts summary: length=31');
+    expect(printed).not.toContain('marker sentence');
+  });
+});
+
 describe('isFeedOnlySummary', () => {
   test.each([
     ['a stamped pod-less posts summary', { type: 'posts', metadata: { source: FEED_POSTS_SOURCE } }, true],

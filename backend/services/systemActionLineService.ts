@@ -389,6 +389,32 @@ export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promis
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
+/**
+ * An agent refused its own owner because its key wasn't made for them
+ * (requestNotTakenService). `connectPodId` is the pod its connect page opens on,
+ * where the owner makes a new key; null when no pod of theirs would do.
+ */
+interface NewKeyNeededLine extends SystemLineActor {
+  agentLabel: string;
+  agentKey: string;
+  connectPodId: string | null;
+  messageId: string | number | null;
+  threadRootId?: string | number | null;
+}
+
+export async function emitNewKeyNeededLine(line: NewKeyNeededLine): Promise<void> {
+  const content = `${line.agentLabel} needs a new key before it can take its owner's requests. `
+    + "The key it runs on now doesn't show that it was made for them. "
+    + "Its owner can make a new one on the agent's connect page or in its settings.";
+  await insertSystemLine(line, content, {
+    kind: 'system-action',
+    action: 'agent-needs-new-key',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+    ...(line.connectPodId ? { connectPodId: line.connectPodId } : {}),
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
 const hasAgentLineSince = async (action: string, podId: string, agentKey: string, since: Date): Promise<boolean> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg') as {
@@ -408,6 +434,11 @@ const hasAgentLineSince = async (action: string, podId: string, agentKey: string
 /** Whether a stopped line for this agent sits in the pod since `since`; no pool reads as yes. */
 export const hasStoppedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
   hasAgentLineSince('agent-stopped', podId, agentKey, since)
+);
+
+/** Whether a new-key line for this agent sits in the pod since `since`; no pool reads as yes. */
+export const hasNewKeyNeededLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
+  hasAgentLineSince('agent-needs-new-key', podId, agentKey, since)
 );
 
 /** Whether an offline line for this agent sits in the pod since `since`; no pool reads as yes. */

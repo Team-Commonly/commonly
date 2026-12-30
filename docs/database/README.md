@@ -16,4 +16,4 @@ This directory contains documentation for the dual-database architecture (MongoD
 - **MongoDB**: Users, posts, pod metadata, authentication (primary)
 - **PostgreSQL**: Chat messages, user/pod references for joins (default for chat)
 - **Synchronization**: Automatic user/pod sync between databases
-- **Fallback**: Graceful fallback to MongoDB if PostgreSQL unavailable
+- **No fallback**: with PostgreSQL configured, chat is read and written there only, and fails while it is unavailable. MongoDB may still hold messages from before; nothing shows them until `backend/scripts/backfill-local-messages-to-pg.ts` has copied them

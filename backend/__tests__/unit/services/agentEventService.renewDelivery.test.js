@@ -55,7 +55,8 @@ describe('live inbox delivery renewal', () => {
     expect((await AgentEvent.findById(row._id).lean()).deliveredAt).toEqual(row.deliveredAt);
   });
 
-  test.each(['pending', 'acked', 'failed'])('does not revive a %s event', async (status) => {
+  // A pending one is taken back while its nonce is still the last one handed out (agentEventSilentRenewed).
+  test.each(['acked', 'failed'])('does not revive a %s event', async (status) => {
     const row = await delivery({ status });
     expect(await AgentEventService.renewDelivery(String(row._id), 'wren', 'default', 'current-nonce')).toBe(false);
     expect((await AgentEvent.findById(row._id).lean()).status).toBe(status);

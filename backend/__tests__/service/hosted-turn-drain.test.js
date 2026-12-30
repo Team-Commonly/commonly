@@ -21,6 +21,7 @@ beforeEach(async () => {
   Service.inProcessLaneWaitMs = 180000; Service.inProcessLaneRefreshMs = 30000;
   jest.clearAllMocks(); await clearMongoDb();
   jest.spyOn(Service, 'resolveInProcessInstallation').mockResolvedValue(install);
+  jest.spyOn(Service, 'inProcessEventTargets').mockResolvedValue([{ agentName: 'clerk', instanceId: 'default', podId }]);
 });
 afterEach(async () => {
   jest.restoreAllMocks();

@@ -53,6 +53,8 @@ export const READ_ONLY_TOOLS = new Set([
 export const showsCommonlyUnreachable = (error) => (
   error instanceof TransportError
   || (error instanceof HttpError && !ANSWERABLE_API_STATUSES.has(error.status))
+  // A write that wasn't sent, because a look-up before it failed (claim-numbers.js).
+  || Boolean(error?.cause && showsCommonlyUnreachable(error.cause))
 );
 
 export const createPublicSeatGate = (env = process.env) => {

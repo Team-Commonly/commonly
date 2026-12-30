@@ -56,11 +56,12 @@ describe('a failure concludes nothing', () => {
     expect(tool).toMatchObject({ success: true, skipped: true });
   });
 
-  it('logs the suppressed content for the operator, as before', async () => {
+  it('tells the operator which failure it was, without the text', async () => {
     await post('All models failed (3): openrouter/a: 429');
     const warned = console.warn.mock.calls.map((c) => String(c[0])).join('\n');
     expect(warned).toContain('suppressed runtime model-failure');
-    expect(warned).toContain('All models failed');
+    expect(warned).toContain('status=429');
+    expect(warned).not.toContain('All models failed');
   });
 });
 

@@ -16,6 +16,7 @@
 import { hostedStoppedAt } from './hostedEngine';
 import { agentReach } from './neverConnectedMentionService';
 import { approverFor } from './runRequestService';
+import { HEARD_ALONE_CUE, type UnnamedVia } from './unnamedMessage';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -30,6 +31,12 @@ const AgentIdentityService = require('./agentIdentityService');
 export const HOST_AGENT_NAME = 'scout';
 
 type CannotRunReason = 'never-connected' | 'offline' | 'stopped' | 'out-of-turns';
+
+/**
+ * F842: why the agent that heard an unnamed message first didn't answer it
+ * (messageClaimHandoffService.passUnnamedOn).
+ */
+export type UnansweredReason = 'failed' | 'spend-cap' | 'turns-used' | 'not-picked-up';
 
 const REASON_TEXT: Record<CannotRunReason, string> = {
   'never-connected': 'it has never connected',
@@ -48,6 +55,29 @@ const handoffFrame = (label: string, reason: CannotRunReason, placed = false): s
   + `right now (${REASON_TEXT[reason]}), and the room already says so. You are this pod's host and the person is `
   + `waiting: answer them yourself if you can, or tell them plainly what to do next.${placed ? PLACED_NEXT_STEP : ''} `
   + 'This is addressed to you.]';
+
+const UNANSWERED_TEXT: Record<UnansweredReason, string> = {
+  failed: 'couldn\'t finish its turn',
+  'spend-cap': 'has reached its spend cap for today',
+  'turns-used': 'has no turns left today',
+  'not-picked-up': 'hasn\'t got to it yet (its computer may be asleep, or it may still be busy)',
+};
+
+const isUnanswered = (reason: CannotRunReason | UnansweredReason): reason is UnansweredReason => (
+  Object.prototype.hasOwnProperty.call(UNANSWERED_TEXT, reason)
+);
+
+// Nobody was named, so the pod carries no "can't answer" line and the host says
+// why it is the one answering. Only the spend cap leaves a line, because its
+// next step is someone's. `forSomeoneElse`: another person is in the pod, so
+// the message may be for them.
+const unansweredFrame = (label: string, reason: UnansweredReason, forSomeoneElse: boolean): string => (
+  `[Nobody was named in this message. ${label} heard it first and ${UNANSWERED_TEXT[reason]}`
+  + `${reason === 'spend-cap' ? ', and the pod already says so' : ''}. You are this pod's host and the person is `
+  + `waiting: answer them yourself, and say in a few words why it's you and not ${label}. `
+  + `${forSomeoneElse ? 'If the message is plainly meant for someone else, return NO_REPLY as your ENTIRE reply. ' : ''}`
+  + `This is addressed to you.]\n${HEARD_ALONE_CUE}`
+);
 
 /**
  * Why this agent's install in this pod can't take a turn now, with the label
@@ -130,12 +160,13 @@ const firstHandoff = (key: string, nowMs: number): boolean => {
  * the person's words, ids and thread. `content` is the host's framed copy.
  */
 export async function handOffToHost({
-  podId, from, label, reason, placed = false, payload: givenPayload, storedPayload, sender, excludeKeys, now = new Date(),
+  podId, from, label, reason, placed = false, payload: givenPayload, storedPayload, sender, excludeKeys,
+  forSomeoneElse = false, now = new Date(),
 }: {
   podId: string;
   from: { agentName: string; instanceId?: string };
   label: string;
-  reason: CannotRunReason;
+  reason: CannotRunReason | UnansweredReason;
   // A computer starts this agent, so the host has no command to pass on.
   placed?: boolean;
   payload: Record<string, unknown>;
@@ -148,6 +179,8 @@ export async function handOffToHost({
   sender: { isBot?: boolean; botMetadata?: unknown } | null;
   // Agents this message already reached or held for their owner.
   excludeKeys?: Set<string>;
+  // An unnamed message in a pod with other people may not be for an agent.
+  forSomeoneElse?: boolean;
   now?: Date;
 }): Promise<string | null> {
   const stored = storedPayload && typeof storedPayload === 'object' ? storedPayload : null;
@@ -163,7 +196,8 @@ export async function handOffToHost({
   if (await approverFor(host as Parameters<typeof approverFor>[0], sender as Parameters<typeof approverFor>[1], askerId)) {
     return null;
   }
-  if (!firstHandoff(`${podId}:${messageId}`, now.getTime())) return null;
+  const handoffKey = `${podId}:${messageId}`;
+  if (!firstHandoff(handoffKey, now.getTime())) return null;
   const first = typeof payload.rawContent === 'string' ? payload.rawContent : String(payload.content || '');
   // A joined row carries later messages, and joined messages can be other
   // people's (mentionCoalesce.carriesOtherAuthors). From the stored row, the
@@ -193,10 +227,13 @@ export async function handOffToHost({
   // How the ask reached the first agent says nothing about the host: drop the
   // edges so the host's row reads as a plain ask of its own. The peer-work
   // cue marker (ADR-038 §9) passed the first agent's consent check, not the
-  // host's, so it is dropped too: the host's row gets no frame.
+  // host's, so it is dropped too: the host's row gets no frame. An unnamed
+  // message stays marked as one (F842), so it is answered where it was written
+  // and only one agent answers it.
   const {
     implicitReply: _implicit, adjacentReply: _adjacent, coalesced: _coalesced, replyToMessageId: _replyTo,
-    handoffCue: _cue, workCue: _workCue, ...ask
+    handoffCue: _cue, workCue: _workCue, unnamed, wakeOnMessage: _wake, repliesToYourMessage: _replies,
+    answersYourQuestion: _answers, claimHandoff: _handoff, ...ask
   } = payload;
   await AgentEventService.enqueue({
     agentName: host.agentName,
@@ -205,15 +242,21 @@ export async function handOffToHost({
     type: 'chat.mention',
     payload: {
       ...ask,
-      content: `${handoffFrame(label, reason, placed)}\n${first}`,
+      content: `${isUnanswered(reason) ? unansweredFrame(label, reason, forSomeoneElse)
+        : handoffFrame(label, reason, placed)}\n${first}`,
       rawContent: first,
       ...(carried.length ? { coalesced: carried } : {}),
       // The person named another agent; this ask is the host's now.
       mentions: [],
       addressed: true,
+      ...(unnamed ? { unnamed: 'handoff' satisfies UnnamedVia } : {}),
       handoffFrom: fromKey,
       handoffReason: reason,
     },
+  }).catch((err: Error) => {
+    // Never saved, so a second attempt may ask the host again.
+    handedOff.delete(handoffKey);
+    throw err;
   });
   return hostKey;
 }

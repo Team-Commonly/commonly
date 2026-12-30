@@ -250,6 +250,40 @@ describe('findRecentDuplicate and a person\'s open ask', () => {
       await expect(check(rows)).resolves.toMatchObject({ id: 11 });
     });
 
+    // F842: the message named nobody, and this agent was picked for it.
+    describe.each(['own', 'talking-to', 'adjacent', 'listener', 'its-work'])('a message it heard first (%s)', (unnamed) => {
+      const picked = (over, coalesced) => ({
+        type: 'message.posted', payload: { messageId: coalesced ? '9' : '12', unnamed, ...(coalesced ? { coalesced } : {}) }, ...over,
+      });
+
+      it('lets the repeat through while the turn posting holds the row', async () => {
+        eventRows([picked({ status: 'delivered', deliveredAt: secondsAgo(20) })]);
+        await expect(check(rows)).resolves.toBeNull();
+        const [filter] = AgentEvent.find.mock.calls[0];
+        expect(filter.type.$in).toContain('message.posted');
+        // Every other message it only listens to stays out.
+        expect(filter.$nor).toEqual([{
+          type: 'message.posted', 'payload.unnamed': { $nin: expect.arrayContaining([unnamed]) },
+        }]);
+        expect(filter.$nor[0]['payload.unnamed'].$nin).not.toContain('handoff');
+      });
+
+      it('counts one that joined its row', async () => {
+        eventRows([picked({ status: 'delivered', deliveredAt: secondsAgo(20) }, [{ messageId: '12' }])]);
+        await expect(check(rows)).resolves.toBeNull();
+      });
+
+      it.each([
+        ['waits', { status: 'pending' }],
+        ['was held by a turn that is over', { status: 'acked', delivery: { outcome: 'acknowledged' }, deliveredAt: secondsAgo(60) }],
+      ])('keeps the guard while the row %s', async (_when, over) => {
+        eventRows([picked(over)]);
+        await expect(check(rows)).resolves.toMatchObject({ id: 11 });
+        eventRows([picked(over, [{ messageId: '12' }])]);
+        await expect(check(rows)).resolves.toMatchObject({ id: 11 });
+      });
+    });
+
     it('an agent following the agent opens nothing, held or not', async () => {
       eventRows([adjacent({ status: 'delivered', deliveredAt: secondsAgo(20) })]);
       User.exists.mockResolvedValue(null);
