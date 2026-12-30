@@ -417,12 +417,19 @@ d('deleting a message by hand', () => {
       });
 
       describe('and an agent in the pod', () => {
-        beforeEach(() => AgentInstallation.create({
-          agentName: 'nova', instanceId: 'default', podId: pod._id, displayName: 'Nova', version: '1.0.0', status: 'active', installedBy: owner._id,
-        }));
+        const install = (agentName, displayName) => AgentInstallation.create({
+          agentName, instanceId: 'default', podId: pod._id, displayName, version: '1.0.0', status: 'active', installedBy: owner._id,
+        });
+        beforeEach(() => install('nova', 'Nova'));
 
         test('that the answer mentions gets none of its words', async () => {
-          const mention = `@nova ${WORDS}`;
+          // Not the one that asked: that one gets the decision itself.
+          await User.create({
+            username: 'iris', email: 'iris@example.test', password: 'x'.repeat(12),
+            isBot: true, botMetadata: { agentName: 'iris', instanceId: 'default' },
+          });
+          await install('iris', 'Iris');
+          const mention = `@iris ${WORDS}`;
           await choose(await ask(), mention);
           expect(events('chat.mention').map((event) => event.payload.content)).toEqual([expect.stringContaining('hunter2')]);
           mockEnqueue.mockClear();
@@ -432,6 +439,7 @@ d('deleting a message by hand', () => {
           await choose(card, mention);
           spy.mockRestore();
           expect(ruledEvents()).toHaveLength(1);
+          expect(JSON.stringify(ruledEvents())).toContain(GONE);
           expect(JSON.stringify(mockEnqueue.mock.calls)).not.toContain('hunter2');
         });
 
