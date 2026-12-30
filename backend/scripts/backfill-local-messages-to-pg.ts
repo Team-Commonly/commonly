@@ -274,10 +274,20 @@ interface PgPool {
 
 export interface BackfillScope { since?: Date }
 
+type Filter = Record<string, unknown>;
+
+export interface NeverCopied {
+  /** Pending rows whose pod exists in neither store. */
+  orphaned: Filter;
+  /** Pending rows past retention, in pods that still exist. Null when nothing expires. */
+  expired: Filter | null;
+  cutoff: Date | null;
+}
+
 export const productionDeps = (
   pool: PgPool,
   { since }: BackfillScope = {},
-): LocalBackfillDeps & VerifyDeps => {
+): LocalBackfillDeps & VerifyDeps & { neverCopied: () => Promise<NeverCopied> } => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const Message = require('../models/Message');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -321,6 +331,18 @@ export const productionDeps = (
     })();
     return rule;
   };
+  // The rows no run will copy. clear-old-mongo-messages deletes by these too.
+  const neverCopied = async (): Promise<NeverCopied> => {
+    const gone = await pendingGonePods();
+    const { cutoff, protectedPods } = await expiryRule();
+    const kept = [...protectedPods].filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    return {
+      orphaned: { ...unreconciled, podId: { $in: gone } },
+      expired: cutoff && { $and: [unreconciled, { createdAt: { $lt: cutoff } }, { podId: { $nin: [...kept, ...gone] } }] },
+      cutoff,
+    };
+  };
   const pastRetention = async (podId: string, createdAt: Date) => {
     const { cutoff, protectedPods } = await expiryRule();
     return Boolean(cutoff && new Date(createdAt) < cutoff && !protectedPods.has(podId));
@@ -340,20 +362,12 @@ export const productionDeps = (
     },
     // An orphan's pod is in neither store: a pod already in PG copies without
     // a mirror, and a Mongo-only pod gets mirrored, so only the rest fail the FK.
-    countOrphaned: async () => {
-      const gone = await pendingGonePods();
-      return gone.length ? Message.countDocuments({ ...unreconciled, podId: { $in: gone } }) : 0;
-    },
+    countOrphaned: async () => Message.countDocuments((await neverCopied()).orphaned),
     countExpired: async () => {
-      const { cutoff, protectedPods } = await expiryRule();
-      if (!cutoff) return 0;
-      const kept = [...protectedPods].filter((id) => mongoose.Types.ObjectId.isValid(id))
-        .map((id) => new mongoose.Types.ObjectId(id));
-      const skipped = [...kept, ...await pendingGonePods()];
-      return Message.countDocuments({
-        $and: [unreconciled, { createdAt: { $lt: cutoff } }, { podId: { $nin: skipped } }],
-      });
+      const { expired } = await neverCopied();
+      return expired ? Message.countDocuments(expired) : 0;
     },
+    neverCopied,
     // A row in a gone pod goes on to copy(), which counts it as orphaned.
     isExpired: async (doc) => {
       const podId = doc.podId.toString();
