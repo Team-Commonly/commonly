@@ -56,7 +56,7 @@ import { useWelcomeHostedStart, WELCOME_HOSTED_ACTION } from '../hooks/useWelcom
 import { isHostedStart, type WelcomePick } from '../utils/welcomePick';
 import { isDefaultWorkspaceName } from '../utils/defaultWorkspacePod';
 import { buildThreadView, freezeOrphanReplyIds } from '../utils/threadView';
-import { isDeletedMessage } from '../utils/deletedMessages';
+import { DELETED_CONTENT, isDeletedMessage } from '../utils/deletedMessages';
 import { agentKeyFor } from '../utils/agentKey';
 import { runtimeChipLabel } from '../utils/runtimeChip';
 import { localizeRelativeTime } from '../utils/localizeRelativeTime';
@@ -185,6 +185,36 @@ interface ThreadDecision extends V2DecisionCardData {
   ruling?: V2DecisionRuling | null;
   subject?: { type?: string; id?: string; stage?: string };
 }
+
+/** `isChoice`: the answer was one of the card's own choices, not the person's words. */
+type SettledRuling = V2DecisionRuling & { isChoice: boolean };
+
+const rulingOn = (card: V2DecisionCardData, ruling: V2DecisionRuling): SettledRuling => {
+  const plain = (text: string) => text.trim().toLocaleLowerCase();
+  const choices = [
+    ...(card.options || []).map((option) => option.label),
+    ...(card.allowedValues || []).map((allowed) => allowed.value),
+  ];
+  return { ...ruling, isChoice: choices.some((choice) => plain(choice || '') === plain(ruling.value)) };
+};
+
+// The same words the server drops from a decision when its answer is deleted.
+const withoutWords = (ruling: SettledRuling): SettledRuling => ({
+  ...ruling,
+  value: ruling.isChoice ? ruling.value : DELETED_CONTENT,
+  reason: ruling.reason ? DELETED_CONTENT : undefined,
+});
+
+/** A settled hand-back card, showing no more of its answer than `shown` does. */
+const showingOnly = (card: ThreadDecision, shown?: V2DecisionRuling): ThreadDecision => {
+  const reason = card.ruling?.reason;
+  if (!shown || !reason || shown.reason === reason) return card;
+  const history = card.handBack?.history?.map((attempt) => ({
+    ...attempt,
+    steps: attempt.steps.map((step) => (step.reason === reason ? { ...step, reason: shown.reason } : step)),
+  }));
+  return { ...card, ruling: shown, handBack: card.handBack && { ...card.handBack, history } };
+};
 
 interface DecisionPage<T> {
   items?: T[];
@@ -707,7 +737,15 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     const queued = new Set(queueDecisions.map((item) => item.id));
     return [...queueDecisions, ...waitingDecisions.filter((item) => !queued.has(item.id))];
   }, [queueDecisions, waitingDecisions]);
-  const [settledDecisionByMessageId, setSettledDecisionByMessageId] = useState<Map<string, V2DecisionRuling>>(new Map());
+  const [settledRulings, setSettledRulings] = useState<Map<string, SettledRuling>>(new Map());
+  // The history kept here can be older than the deletion of a reply that
+  // answered a card, and the next read of it can fail.
+  const settledDecisionByMessageId = useMemo(() => {
+    const gone = (ruling: SettledRuling) => Boolean(ruling.messageId && deletionOf?.(String(ruling.messageId)));
+    if (![...settledRulings.values()].some(gone)) return settledRulings;
+    return new Map([...settledRulings].map(([id, ruling]) => [id, gone(ruling) ? withoutWords(ruling) : ruling]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a deletion shows as new messages
+  }, [settledRulings, messages, deletionOf]);
   // ADR-037: the hand-back records behind hand-back cards, open and ruled, by
   // record id, with the attempts chained to them (F687).
   const [handBacks, setHandBacks] = useState<HandBackCache>({ byId: new Map(), people: {}, names: {} });
@@ -732,7 +770,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (!podId) {
       setQueueDecisions([]);
       setWaitingDecisions([]);
-      setSettledDecisionByMessageId(new Map());
+      setSettledRulings(new Map());
       setClosedDecisions([]);
       return undefined;
     }
@@ -847,8 +885,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             && typeof item.messageId === 'string'
             && item.ruling?.value
           ));
-          setSettledDecisionByMessageId(new Map(
-            settled.map((item) => [String(item.messageId), item.ruling as V2DecisionRuling]),
+          setSettledRulings(new Map(
+            settled.map((item) => [String(item.messageId), rulingOn(item, item.ruling as V2DecisionRuling)]),
           ));
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
           setClosedDecisions(openCards((historyData.items || []).filter((item) => item.status === 'closed' && !item.ruling)));
@@ -927,7 +965,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     const ruled = settledHandBacks
       .filter((decision) => !pendingIds.has(String(decision.messageId)))
       .map(withRecord)
-      .filter(([, decision]) => Boolean(decision.handBack));
+      .filter(([, decision]) => Boolean(decision.handBack))
+      .map(([id, decision]): [string, ThreadDecision] => [id, showingOnly(decision, settledDecisionByMessageId.get(id))]);
     // F709: an open card this person can't rule shows read-only, never in
     // place of one they can rule or one already ruled.
     const ruledIds = new Set(ruled.map(([messageId]) => messageId));
@@ -941,10 +980,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // replaces the closed one.
     const closed = closedDecisions.map(withRecord);
     return new Map([...closed, ...watching, ...open.map(withRecord), ...ruled]);
-  }, [decisions, settledHandBacks, closedDecisions, handBacks, readOnlyCards]);
+  }, [decisions, settledHandBacks, closedDecisions, handBacks, readOnlyCards, settledDecisionByMessageId]);
 
   useEffect(() => {
-    setSettledDecisionByMessageId(new Map());
+    setSettledRulings(new Map());
     setSettledHandBacks([]);
     setReadOnlyCards([]);
     setClosedDecisions([]);
@@ -954,9 +993,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const handleDecisionRuled = useCallback((decisionId: string, ruling: V2DecisionRuling) => {
     const source = decisions.find((decision) => decision.id === decisionId);
     if (!source) return;
-    setSettledDecisionByMessageId((current) => {
+    setSettledRulings((current) => {
       const next = new Map(current);
-      next.set(String(source.messageId), ruling);
+      next.set(String(source.messageId), rulingOn(source, ruling));
       return next;
     });
     onDecisionSettled?.();

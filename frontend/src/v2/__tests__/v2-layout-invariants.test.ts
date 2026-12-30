@@ -7028,6 +7028,22 @@ test('the app confirm sits above a modal that opened it', () => {
   expect(ruleBody(css, '.v2-confirm__message')).toContain('overflow-wrap: anywhere');
 });
 
+test('a long file name wraps in the delete question and in the report under it', () => {
+  const css = readV2Css();
+  expect(ruleBody(css, '.v2-confirm__details')).toContain('overflow-wrap: anywhere');
+  const report = ruleBody(css, '.v2-composer__error');
+  expect(report).toContain('white-space: pre-line');
+  expect(report).toContain('overflow-wrap: anywhere');
+});
+
+test('a deleted row wraps, and a message menu can open upwards', () => {
+  const css = readV2Css();
+  expect(ruleBody(css, '.v2-msg--deleted .v2-msg__body')).toContain('flex-wrap: wrap');
+  const above = ruleBody(css, '.v2-msg__more-menu--above');
+  expect(above).toContain('top: auto');
+  expect(above).toContain('bottom: calc(100% + 6px)');
+});
+
 test('the CLI approval page never clips the hostname being approved', () => {
   const host = ruleBody(read('../components/V2CliAuthorize.css'), '.v2-cli-authorize__host');
   expect(host).toContain('overflow-wrap: anywhere');

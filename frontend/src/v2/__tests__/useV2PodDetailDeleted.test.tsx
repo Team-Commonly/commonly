@@ -107,6 +107,46 @@ describe('messageDeleted', () => {
     expect(row(view, '4')).toBe(untouched);
   });
 
+  // A message copied from MongoDB answers to its old id, while quotes and
+  // threads name it by its Postgres one.
+  describe('a message copied from MongoDB', () => {
+    const OLD = '6a1f00000000000000000001';
+    const quote = { id: '40', content: `words of ${OLD}`, username: 'ana' };
+    const rows = () => [message(OLD, 1, { pgId: '40' }), message('41', 2, { pgId: '41', replyTo: quote })];
+
+    it('loses its words in the quotes of it too', async () => {
+      serve(rows());
+      const view = await open();
+      emit('messageDeleted', { podId: 'pod-1', messageId: OLD, message: placeholder(OLD, 1, { pgId: '40' }) });
+      expect(ids(view)).toEqual([OLD, '41']);
+      expect(row(view, '41').replyTo.deleted).toBe(true);
+      expect(shown(view)).not.toContain(`words of ${OLD}`);
+    });
+
+    it('loses its words when only a quote of it brings the news', async () => {
+      serve(rows());
+      const view = await open();
+      pages[LIST] = [[message('41', 2, {
+        pgId: '41', replyTo: { ...quote, content: 'This message was deleted.', deleted: true },
+      })]];
+      await reconnect(view);
+      await waitFor(() => expect(isPlaceholder(row(view, OLD))).toBe(true));
+      expect(shown(view)).not.toContain(`words of ${OLD}`);
+      expect(view.result.current.deletionOf(OLD)).toBe('placeholder');
+    });
+
+    it.each([
+      ['a quote', { replyTo: quote }],
+      ['a thread reply', { thread_root_id: 40 }],
+    ])('leaves a placeholder under %s when its author deletes it with the socket down', async (_name, link) => {
+      serve([message(OLD, 1, { pgId: '40' }), message('41', 2, link)]);
+      const view = await open();
+      act(() => { view.result.current.dropDeletedMessage(OLD); });
+      expect(isPlaceholder(row(view, OLD))).toBe(true);
+      expect(shown(view)).not.toContain(`words of ${OLD}`);
+    });
+  });
+
   it('does not add a placeholder from further back than the loaded history', async () => {
     serve(Array.from({ length: 50 }, (_, i) => message(`n${i}`, 5 + i)));
     const view = await open();
@@ -264,6 +304,57 @@ describe('a deletion missed while disconnected', () => {
     expect(asked().map((some) => some.length)).toEqual([500, 1]);
     expect(ids(view)).not.toEqual(expect.arrayContaining(['n0']));
     expect(ids(view)).not.toEqual(expect.arrayContaining(['n500']));
+  });
+
+  it('asks once about each quoted message too, and takes its words out of the quotes', async () => {
+    const held = many(50, 5);
+    const far = { id: '900', content: 'words of 900', username: 'ana' };
+    held[3].replyTo = far;
+    held[4].replyTo = far;
+    held[5].replyTo = { id: 'n0', content: 'words of n0', username: 'ana' };
+    serve(held);
+    const view = await open();
+    pages[LIST] = [many(50, 60, 'new')];
+    answerWith({ messageId: '900', message: placeholder('900', 1) });
+    await reconnect(view);
+    await waitFor(() => expect(row(view, 'n3').replyTo.deleted).toBe(true));
+    expect(asked()).toHaveLength(1);
+    expect([...asked()[0]].sort()).toEqual([...many(50).map((entry) => entry.id), '900'].sort());
+    expect(shown(view)).not.toContain('words of 900');
+    expect(row(view, 'n5').replyTo.content).toBe('words of n0');
+    // The message itself is further back than what is loaded.
+    expect(ids(view)).not.toContain('900');
+  });
+
+  it.each([
+    ['an older page', (view) => view.result.current.loadOlder()],
+    ['the search for a quoted message', (view) => view.result.current.searchOlderForMessage('gone-target')],
+  ])('does not show it from %s asked for before and answered after', async (_name, page) => {
+    const late = deferred();
+    const older = `${LIST}&before=`;
+    serve(many(50, 5), { [older]: [late.promise, [message('older', 1)]] });
+    const view = await open();
+    let done;
+    act(() => { done = page(view); });
+    await reconnect(view);
+    await act(async () => { late.resolve([message('older', 1), message('old', 2)]); await done; });
+    expect(ids(view)).toContain('older');
+    expect(ids(view)).not.toContain('old');
+    expect(mockApi.get.mock.calls.filter(([url]) => url.startsWith(older))).toHaveLength(2);
+  });
+
+  it('does not show it from a first page asked for before and answered after', async () => {
+    const late = deferred();
+    serve(null);
+    pages[LIST] = [late.promise, [message('kept', 2)], [message('kept', 2)]];
+    const reads = () => mockApi.get.mock.calls.filter(([url]) => url === LIST).length;
+    const view = renderHook(({ podId }) => useV2PodDetail(podId), { initialProps: { podId: 'pod-1' } });
+    await waitFor(() => expect(reads()).toBe(1));
+    await reconnect(view);
+    await act(async () => { late.resolve([message('gone', 1), message('kept', 2)]); });
+    await waitFor(() => expect(view.result.current.initialLoadComplete).toBe(true));
+    expect(ids(view)).toEqual(['kept']);
+    expect(reads()).toBe(3);
   });
 
   it('changes nothing when the answer comes after switching pods', async () => {

@@ -39,6 +39,14 @@ describe('Delete message in the menu', () => {
     expect(screen.getByRole('button', { name: 'More' })).toHaveFocus();
   });
 
+  test('is there for your own reply that answered a decision', () => {
+    const onDelete = jest.fn();
+    show(base, { isDecisionRuling: true, sourceMessageId: '3', onDelete });
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete message' }));
+    expect(onDelete).toHaveBeenCalledWith(base);
+  });
+
   test.each([
     ["someone else's", { user_id: 'ben', user: { username: 'ben', isBot: false } }, {}],
     ["an agent's", { user_id: 'nova', user: { username: 'nova', isBot: true } }, {}],

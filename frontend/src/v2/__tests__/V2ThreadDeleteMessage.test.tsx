@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import V2Thread from '../components/V2Thread';
 import { AuthContext } from '../../context/AuthContext';
 import i18n from '../../i18n';
+import { setupFocusManagement } from '../../utils/focusUtils';
 
 jest.mock('../../context/SocketContext', () => ({ useSocket: () => ({ socket: null, connected: false }) }));
 beforeAll(() => { Element.prototype.scrollIntoView = jest.fn(); });
@@ -144,13 +145,16 @@ describe('asking and answering', () => {
     expect(within(rowNode('2')).getByRole('button', { name: 'More' })).toHaveFocus();
   });
 
-  test('Escape sends nothing', async () => {
+  // App.tsx installs it in production, and its Escape listener blurs whatever has focus.
+  test("Escape sends nothing and gives focus back, with the app's keyboard handler installed", async () => {
+    setupFocusManagement();
     render(tree());
     await pick();
     await dialog();
     await act(async () => { fireEvent.keyDown(document.activeElement, { key: 'Escape' }); });
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(mockApi.del).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(rowNode('2')).getByRole('button', { name: 'More' })).toHaveFocus());
   });
 
   test('Delete takes the message out and leaves the reader at the next one', async () => {

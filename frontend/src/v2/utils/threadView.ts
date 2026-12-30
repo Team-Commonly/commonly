@@ -4,6 +4,9 @@ import { V2ThreadParticipant } from '../components/V2ThreadCard';
 import { kernelLineText } from './kernelLineText';
 import { isDeletedMessage } from './deletedMessages';
 
+/** Starts the id of a row that shows a ruling while no real reply does. */
+export const RULING_STAND_IN = 'decision-ruling-';
+
 /**
  * Fold a flat message list into the threaded render order (W-T 4/4).
  *

@@ -4,7 +4,7 @@ import { HistorySearchState, V2Message, V2Start } from '../hooks/useV2PodDetail'
 import { UseV2ThreadState } from '../hooks/useV2ThreadState';
 import { WELCOME_HOSTED_ACTION, type WelcomeHostedStartState } from '../hooks/useWelcomeHostedStart';
 import { orderStarts, primaryStartIds, type WelcomePick } from '../utils/welcomePick';
-import { ThreadViewItem } from '../utils/threadView';
+import { RULING_STAND_IN, ThreadViewItem } from '../utils/threadView';
 import { answerText, isDeletedMessage } from '../utils/deletedMessages';
 import { isGroupedWithPrevious } from '../utils/messageGrouping';
 import V2MessageRow from './V2MessageRow';
@@ -452,7 +452,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
     }
     return {
       ...source,
-      id: `decision-ruling-${source.id}`,
+      id: `${RULING_STAND_IN}${source.id}`,
       user_id: 'decision-ruling',
       content: [ruling.value, ruling.reason].filter(Boolean).map((text) => answerText(text, t)).join(': '),
       created_at: ruling.at || source.created_at,

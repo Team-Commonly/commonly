@@ -153,17 +153,21 @@ describe('V2Thread decision cards', () => {
     const placeholder = {
       ...reply, content: GONE, message_type: 'system', payload: { kind: 'system-action', action: 'message-deleted' },
     };
-    const page = (messages) => (
+    const page = (messages, extra = {}) => (
       <AuthContext.Provider value={auth}>
-        <MemoryRouter><V2Thread detail={{ ...detail, messages: [...detail.messages, ...messages] }} /></MemoryRouter>
+        <MemoryRouter><V2Thread detail={{ ...detail, messages: [...detail.messages, ...messages], ...extra }} /></MemoryRouter>
       </AuthContext.Provider>
     );
     let ruling;
+    let historyFails;
+    const historyReads = () => mockGet.mock.calls.filter(([url]) => url === '/api/activity/decision-history').length;
     beforeEach(() => {
+      historyFails = false;
       ruling = { value: 'after lunch', by: 'lily', byName: 'Lily', messageId: '43', at: '2026-09-05T12:01:00.000Z' };
       mockGet.mockImplementation((url) => {
         if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
         if (url === '/api/activity/decision-history') {
+          if (historyFails) return Promise.reject(new Error('history unavailable'));
           return Promise.resolve({ data: { items: [{
             id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42', title: 'Pick one',
             options: [{ label: 'Ship' }, { label: 'Hold' }], status: 'ruled', ruling,
@@ -181,6 +185,28 @@ describe('V2Thread decision cards', () => {
       await waitFor(() => expect(screen.getByTestId('decision-ruling-row')).toHaveTextContent(GONE));
       expect(document.body.textContent).not.toContain('after lunch');
       expect(screen.getByTestId('decision-ruling-row')).toHaveTextContent('Lily');
+    });
+
+    describe.each([
+      ['a reply that is gone', []],
+      ['a reply that left its place behind', [placeholder]],
+    ])('when the history cannot be read again, after %s', (_name, left) => {
+      test.each([
+        ['the choice, not the reason', { value: 'Hold', reason: 'wait for Ana' }, 'Hold: wait for Ana', `Hold: ${GONE}`],
+        ['none of an answer they typed', { value: 'after lunch' }, 'after lunch', GONE],
+      ])('it shows %s', async (_shown, answer, words, rest) => {
+        ruling = { ...ruling, ...answer };
+        const { rerender } = render(page([{ ...reply, content: words }]));
+        expect(await screen.findByTestId('decision-ruling-row')).toHaveTextContent(words);
+        const reads = historyReads();
+        historyFails = true;
+        rerender(page(left, { deletionOf: (id) => (id === '43' ? 'removed' : undefined) }));
+        await waitFor(() => expect(historyReads()).toBeGreaterThan(reads));
+        const row = screen.getByTestId('decision-ruling-row');
+        expect(row).toHaveTextContent(rest);
+        expect(row).toHaveTextContent('Lily');
+        expect(document.body.textContent).not.toContain(answer.reason || answer.value);
+      });
     });
 
     test('shows what was chosen when the deleted reply left its place behind', async () => {
@@ -974,11 +1000,12 @@ describe('V2Thread decision cards', () => {
       }
       return Promise.resolve({ data: {} });
     });
-    render(
+    const page = (shown) => (
       <AuthContext.Provider value={auth}>
-        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
-      </AuthContext.Provider>,
+        <MemoryRouter><V2Thread detail={shown} /></MemoryRouter>
+      </AuthContext.Provider>
     );
+    const { rerender } = render(page(detail));
     const card = await screen.findByTestId('decision-card');
     expect(await within(card).findByText('Scribe for Alice Wu')).toBeInTheDocument();
     expect(within(card).getByRole('status')).toHaveTextContent('Bea ruled: Refuse. Fix the race, not the clock');
@@ -988,6 +1015,12 @@ describe('V2Thread decision cards', () => {
     expect(history).toHaveTextContent('Plan refused by Bea');
     expect(history).toHaveTextContent('“Pinning hides the race”');
     expect(screen.queryByTestId('decision-ruling-row')).not.toBeInTheDocument();
+
+    // The reply behind the ruling is deleted: the verdict stays, the reason goes from both places.
+    rerender(page({ ...detail, deletionOf: (id) => (id === 'ruling-42' ? 'removed' : undefined) }));
+    expect(within(card).getByRole('status')).toHaveTextContent('Bea ruled: Refuse. This message was deleted.');
+    expect(card).not.toHaveTextContent('Fix the race, not the clock');
+    expect(history).toHaveTextContent('“Pinning hides the race”');
   });
 
   // F711: a card withdrawn before anyone ruled read "withdrawn" live and, after a
