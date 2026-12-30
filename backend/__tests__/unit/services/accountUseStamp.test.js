@@ -257,6 +257,23 @@ describe('stampAccountUse', () => {
     warn.mockRestore();
   });
 
+  it("a failed lookup takes the owner's task wake off the page, and no unread context goes out alone", async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    User.find.mockImplementation(() => { throw new Error('mongo down'); });
+    const wake = ev({ triggerAuthor: 'kernel', assignedTaskWake: true, ownerTaskIds: [POD] });
+    const mention = ev({ userId: HUMAN_A });
+    const digest = ev({ userId: HUMAN_B }, { deliveryMode: 'digest' });
+    const placed = [{ podId: POD, config: { runtime: { runtimeType: 'wrapper' } } }];
+    for (const installations of [byoInstallations, placed]) {
+      const serve = (events) => stampAccountUse(events, { agentUser, installations });
+      // eslint-disable-next-line no-await-in-loop
+      expect(await serve([wake, mention, digest])).toEqual([mention, digest]);
+      // eslint-disable-next-line no-await-in-loop
+      expect(await serve([wake, digest])).toEqual([]);
+    }
+    warn.mockRestore();
+  });
+
   it('a page of many events makes one Pod.find and one User.find, both projected and lean', async () => {
     const events = [
       ev({ userId: HUMAN_A }),

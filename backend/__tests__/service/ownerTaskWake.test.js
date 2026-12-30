@@ -52,11 +52,12 @@ const taskEvents = require('../../services/taskEventService');
 const AgentEventService = require('../../services/agentEventService');
 const { sendDueWakes, sendOwedWake } = require('../../services/taskOwedWakes');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
-const { queueOwnerTaskWake } = require('../../services/ownerTaskWakeService');
+const ownerTaskWakes = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
 const { notifyLeaseWarning } = taskEvents;
+const { queueOwnerTaskWake } = ownerTaskWakes;
 const cliFile = (name) => JSON.stringify(pathToFileURL(path.resolve(__dirname, `../../../cli/src/lib/${name}`)).href);
 // What an agent on a login does with each event: it runs 'run' and nothing else.
 // An event without a stamp is judged on the agent's own read of its pods, as the
@@ -846,6 +847,33 @@ describe('an agent placed on a computer', () => {
     expect(events.length).toBeGreaterThan(0);
     expect(events.map((event) => event.verdict)).toEqual(events.map(() => 'team'));
     events.forEach((event) => expect(event.payload).not.toHaveProperty('accountUse'));
+  });
+
+  // No reminder repeats a blocked task, so a wake refused here would be the last of it.
+  it("keeps what its owner wrote on a blocked task until the server can read who did", async () => {
+    const task = await create(as(ana));
+    await claim(task);
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await clear();
+    await edit(as(ana), task, { notes: 'The key is in the drawer.' });
+    const unreadable = jest.spyOn(ownerTaskWakes, 'readOwnerTasks').mockRejectedValue(new Error('mongo down'));
+    const novasWake = { agentName: 'nova', deliveryMode: { $ne: 'digest' } };
+    // More rounds than an event has tries.
+    for (let round = 0; round < 5; round += 1) {
+      /* eslint-disable no-await-in-loop */
+      expect(await poll()).toEqual([]);
+      expect(await AgentEvent.findOne(novasWake).lean()).toMatchObject({ status: 'delivered', attempts: 0 });
+      // It waits its turn, so nothing behind it is held up.
+      expect(await AgentEventService.hasPendingWake({ agentName: 'nova', podId: String(pod._id) })).toBe(false);
+      await AgentEvent.updateOne(novasWake, { $set: { deliveredAt: new Date(Date.now() - 11 * 60 * 1000) } });
+      await AgentEventService.garbageCollect({ requeueDeliveredMinutes: 10, requeueMaxAttempts: 3 });
+      /* eslint-enable no-await-in-loop */
+    }
+    expect(unreadable).toHaveBeenCalledTimes(5);
+    unreadable.mockRestore();
+    const events = await poll();
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].text).toContain("ana's notes:\nThe key is in the drawer.");
   });
 
   it("gives no other event a stamp, on a page with its owner's task", async () => {

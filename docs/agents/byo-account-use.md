@@ -124,6 +124,10 @@ without a stamp and with `senderIsHuman: false`. Nobody is waiting on it, so an
 agent that refuses it doesn't tell the pod that it takes requests only from its
 owner, who may be the one who wrote the task.
 
+If the server can't read the tasks or the people when it serves the page, the wake
+isn't on it. It comes back after 10 to 20 minutes and is read again. The server gives
+back the try such a round used, so the round counts only if that write fails too.
+
 It is sent when the owner creates, assigns, starts or edits the task, when the agent's
 claim runs out, when a dependency the owner or this agent set is finished (at
 most once in 30 minutes per waiting task), and in the reminder about open work.
@@ -132,8 +136,9 @@ task from its owner goes first. A dependency set by anyone else never counts.
 The reminder normally waits until the agent has finished a run. For its owner's own
 tasks it doesn't: a new agent that never got its first wake, or whose first run
 failed, is reminded of them once nothing has reached it for five minutes. As for
-any agent, three runs that end in an error stop the reminders about a task. A
-provider that refuses the run, such as a login that has expired, isn't counted.
+any agent, three runs that end in an error stop the reminders about a task. The
+run a new task starts by itself isn't one of the three, and neither is one the
+provider refuses, such as a login that has expired.
 
 The reminder repeats an owner's task when the owner wrote on it, when its claim
 ran out or such a dependency was finished, when the owner or the agent finished
@@ -198,6 +203,7 @@ This is the busiest poll in the system.
 - A non-empty page adds one `Pod.find` and one `User.find`, both lean and projected, however many events it holds.
 - A page with a DM row that someone other than the owner wrote adds one `Pod.aggregate`, for the team-pod check.
 - A page with an owner's task wake adds one `Task.find`, or two when a task there has a dependency.
-- If the stamp fails, the page goes out unstamped and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
+- If the stamp fails, the page goes out unstamped, without its owner's task wakes, and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
 
-The stamp never touches enqueue, ack or event storage.
+The stamp never touches enqueue, ack or event storage. The route returns the try of a
+wake it left out.

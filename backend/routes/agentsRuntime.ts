@@ -1343,19 +1343,19 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
         // Answered below. Until the answer finishes, a socket that closes
         // puts back what this hold claimed, then releases; a finished answer
         // only releases. Delivery stays at-least-once: a client that read the
-        // bytes before the close can see these rows again.
-        const answered = events;
+        // bytes before the close can see these rows again. `events` is read at the
+        // close: a row the stamp left out below is no longer this answer's.
         const onAnswerFinish = () => {
           res.off('close', onAnswerClose);
           untrack();
         };
         const onAnswerClose = () => {
           res.off('finish', onAnswerFinish);
-          if (res.writableFinished || answered.length === 0) {
+          if (res.writableFinished || events.length === 0) {
             untrack();
             return;
           }
-          AgentEventService.unclaimUnsent(answered)
+          AgentEventService.unclaimUnsent(events)
             .catch(() => 0)
             .finally(untrack);
         };
@@ -1368,11 +1368,21 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
     // so tell its CLI who asked and whose account answers (payload.accountUse).
     // Every answer path with events passes here, the long-poll's included.
     // BYO seats only; an empty page or another seat costs no query, and a
-    // failure serves the page unstamped. Never throws.
+    // failure serves the page unstamped, without the owner's own task wakes:
+    // those come again (F866). Never throws.
     if (Array.isArray(events) && events.length > 0) {
-      events = await stampAccountUse(events, {
+      const claimed = events;
+      const served = await stampAccountUse(claimed, {
         agentUser, installations: req.agentInstallations, credential: req.agentCredential,
       });
+      events = served;
+      const leftOut = claimed.filter((event: any) => !served.includes(event));
+      if (leftOut.length > 0) {
+        inboxCount = Math.max(0, inboxCount - leftOut.length);
+        await AgentEventService.returnAttempts(leftOut).catch((err: Error) => {
+          console.warn('[account-use] an attempt was not returned:', err.message);
+        });
+      }
     }
 
     // Fire the typing indicator now — at gateway-fetch time, not

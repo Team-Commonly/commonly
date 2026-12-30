@@ -295,6 +295,23 @@ describe('GET /events?waitMs', () => {
     expect((await AgentEvent.findById(event._id).lean()).status).toBe('delivered');
   });
 
+  test('a row left off the page gets its attempt back once, whoever writes first (returnAttempts)', async () => {
+    const event = await enqueue('claimed, left off the page');
+    const row = () => AgentEvent.findById(event._id).lean();
+    const { body: { events } } = await poll('');
+    await AgentEventService.returnAttempts(events);
+    expect(await row()).toMatchObject({ status: 'delivered', attempts: 0, deliveryNonce: null });
+    // The client leaves now, and the hold puts back the page it claimed.
+    expect(await AgentEventService.unclaimUnsent(events)).toBe(0);
+    expect(await row()).toMatchObject({ status: 'delivered', attempts: 0 });
+
+    await AgentEvent.updateOne({ _id: event._id }, { $set: { status: 'pending' } });
+    const { body: { events: again } } = await poll('');
+    expect(await AgentEventService.unclaimUnsent(again)).toBe(1);
+    await AgentEventService.returnAttempts(again);
+    expect(await row()).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
   test('a released delivery wakes a held poll', async () => {
     const event = await enqueue('handed back');
     const first = await poll('');

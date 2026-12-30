@@ -3292,6 +3292,22 @@ class AgentEventService {
     return restored;
   }
 
+  /**
+   * F866: rows a page left out because the server couldn't read who wrote their
+   * tasks. Each wake gets back the attempt its claim charged, so a lookup that
+   * keeps failing doesn't use it up. They stay delivered, and the requeue serves
+   * them again: put back at once, the oldest would head every page and hold up
+   * the agent's other pods. The nonce goes, since no client was given it: a hold
+   * that puts its page back can't return the attempt twice (unclaimUnsent), and no
+   * claim is tied to it. A digest row was charged nothing.
+   */
+  static async returnAttempts(events: EventDoc[]): Promise<void> {
+    await Promise.all(events.filter((event) => event.deliveryMode !== 'digest').map((event) => AgentEvent.updateOne(
+      { _id: String(event._id), status: 'delivered', deliveryNonce: String(event.payload?.deliveryId) },
+      { $set: { deliveryNonce: null }, $inc: { attempts: -1 } },
+    )));
+  }
+
   private static async claimPage({
     agentName, podId, podIds, limit = 20, instanceId = 'default', onlyIds,
   }: ListOptions, { onePod = false, includeInboxCount = false } = {}): Promise<InboxPage> {

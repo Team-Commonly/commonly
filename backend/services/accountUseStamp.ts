@@ -45,11 +45,11 @@
  * page, or a placed agent's page without an owner's task wake costs no query;
  * any other page costs one `Pod.find` and one
  * `User.find`, both lean and projected, whatever its length. A failure leaves
- * the whole page unstamped (older CLIs and the CLI fallback handle that) and
- * logs one line. A page holding such a DM row costs one `Pod.aggregate` more,
- * for the team-pod check, and a page holding an owner's task wake costs one
- * `Task.find`, or two when a task there has a dependency. Nothing here touches
- * enqueue, ack or storage.
+ * the whole page unstamped (older CLIs and the CLI fallback handle that), takes
+ * the owner's task wakes off it and logs one line. A page holding such a DM row
+ * costs one `Pod.aggregate` more, for the team-pod check, and a page holding an
+ * owner's task wake costs one `Task.find`, or two when a task there has a
+ * dependency. Nothing here touches enqueue, ack or storage.
  */
 import { Types } from 'mongoose';
 import Pod from '../models/Pod';
@@ -355,10 +355,14 @@ const buildStamps = async (
  * Stamp `payload.accountUse` on each event of a page served to a BYO seat, or on
  * its owner's own task wake alone for an agent placed on a computer. An owner's
  * task wake that isn't proven gets no stamp on either, and a task wake nobody
- * asked for gets `payload.senderIsHuman: false` (`nobodyAsked`). Returns the same
- * array; never throws. Other seats, and empty pages, are returned untouched
- * without a query. `credential` is the runtime credential agent auth already
- * loaded (req.agentCredential), for the owner fallback.
+ * asked for gets `payload.senderIsHuman: false` (`nobodyAsked`). Other seats, and
+ * empty pages, are returned untouched without a query. `credential` is the runtime
+ * credential agent auth already loaded (req.agentCredential), for the owner fallback.
+ *
+ * Returns what to serve; never throws. When the lookup fails, an owner's task wake
+ * isn't in it: unstamped, a login would refuse the owner's own words for good, and
+ * no reminder repeats those on a blocked task. The caller keeps what is missing for
+ * a later page (AgentEventService.returnAttempts).
  */
 export async function stampAccountUse<T extends ServedEvent>(
   events: T[],
@@ -370,6 +374,7 @@ export async function stampAccountUse<T extends ServedEvent>(
   const placed = isPlacedSeat(installations);
   if (!placed && !isByoSeat(installations)) return events;
   const judged = placed ? events.filter(isOwnerTaskWake) : events;
+  let served = events;
   try {
     const stamps = judged.length > 0 ? await buildStamps(judged, agentUser, credential) : [];
     // Assigned only once every stamp is built, so a failure stamps nothing.
@@ -381,7 +386,10 @@ export async function stampAccountUse<T extends ServedEvent>(
     });
   } catch (err) {
     console.warn('[account-use] stamp failed; page served unstamped:', describeError(err).message);
+    served = events.filter((event) => !isOwnerTaskWake(event));
+    // Unread context goes out beside a wake, never alone.
+    if (served.every((event) => event.deliveryMode === 'digest')) served = [];
   }
-  events.filter((event) => nobodyAsked(event, placed)).forEach((event) => { event.payload!.senderIsHuman = false; });
-  return events;
+  served.filter((event) => nobodyAsked(event, placed)).forEach((event) => { event.payload!.senderIsHuman = false; });
+  return served;
 }
