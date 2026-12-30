@@ -147,6 +147,28 @@ describe('a stop with many deliveries open', () => {
     expect(ranFor(event)).toBe(1);
   });
 
+  it('leaves one to be collected when its agent has moved to somebody’s computer since', async () => {
+    const [event] = await open('nova', 1);
+    Service.inProcessDraining = true;
+    await Service.garbageCollect();
+    Service.inProcessDraining = false;
+    // It keeps the number of its last delivery.
+    expect(await rowOf(event)).toMatchObject({ status: 'pending', inProcessQueued: true, deliveryNonce: 'nova-0' });
+    await AgentInstallation.updateOne({ agentName: 'nova' }, {
+      $set: { 'config.runtime.runtimeType': 'wrapper' }, $unset: { 'config.hosted': 1 },
+    });
+    pushEvent.mockClear();
+    await Service.pollInProcessQueue();
+    // With a number, the push would count as the delivery itself.
+    expect(pushEvent).toHaveBeenCalledTimes(1);
+    expect(pushEvent.mock.calls[0][0]).not.toHaveProperty('deliveryId');
+    const [served] = await Service.list({ agentName: 'nova', instanceId: 'default', podId });
+    expect(String(served._id)).toBe(String(event._id));
+    expect(served.payload.deliveryId).toEqual(expect.any(String));
+    expect(served.payload.deliveryId).not.toBe('nova-0');
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
   it('runs them after a week off, instead of removing what it just took up', async () => {
     const hosted = await open('nova', 60, 8 * 24 * 60);
     let finish;

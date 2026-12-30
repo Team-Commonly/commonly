@@ -2141,11 +2141,11 @@ class AgentEventService {
       createdAt: event.createdAt,
       // D6: present only for a native event, which is born 'delivered' and
       // therefore already claimed. For every other route this push fires
-      // while the event is still 'pending' — no claim has happened, so no
-      // nonce exists and none can be invented here. The push is a wake
-      // signal, not a delivery: a WS driver still fetches through list(),
-      // and that claim is what hands it the deliveryId to ack with.
-      ...(event.deliveryNonce ? { deliveryId: event.deliveryNonce } : {}),
+      // while the event is still 'pending': a wake signal, not a delivery. A
+      // WS driver still fetches through list(), and that claim is what hands
+      // it the deliveryId to ack with. A pending row that was put back still
+      // has its last delivery's nonce, which must not go out as a new one.
+      ...(event.status === 'delivered' && event.deliveryNonce ? { deliveryId: event.deliveryNonce } : {}),
     });
   }
 
