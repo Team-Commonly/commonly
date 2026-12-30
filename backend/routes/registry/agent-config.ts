@@ -794,8 +794,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     // An agent Commonly ran that this write hands to a runtime or an address of
     // its owner's first leaves the direct chats its owner isn't in. If that
-    // fails no row is saved. Asked after the rename, the last write that can
-    // refuse, so a refused one ends no chat.
+    // fails no row is saved. Asked after the rename, so a save refused for its
+    // name ends no chat.
     const leavesOurRuntime = (entry: any) => (
       configRunsHere(normalizeConfigMap(entry.config) || {}) && !configRunsHere(runtimeAfter(entry))
     );

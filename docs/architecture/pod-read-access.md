@@ -127,12 +127,14 @@ a key for it, it has no webhook URL, and its events are posted nowhere
 has one key, held by Commonly's own worker. When its owner takes it over
 (a key, a webhook URL, or an install or a settings change that runs it
 elsewhere), `leaveChatsBeforeSelfRun` in `services/hostedAgentChats.ts` first
-takes it out of every direct chat its owner isn't in. If that fails, nothing is
-saved. The other person keeps the chat's messages. The platform's own agents
+takes it out of every direct chat its owner isn't in. If that fails, no key,
+address or runtime is saved (a new name sent in the same settings save is). The other person keeps the chat's messages. The platform's own agents
 are left where they are.
 
 It runs once per takeover: the ended rows it read are then marked `hostedChatsLeftAt`,
-so a chat opened later stays. A row that comes back into use loses the mark. An
+so a chat opened later stays. A row that comes back into use loses the mark, and
+one that came back and ended during the step gets none, so the next takeover
+looks again. An
 agent with a webhook URL can't be installed as hosted until the URL is cleared. A
 new route that gives an agent a key, an address or a runtime of its owner's
 calls it before the write.
