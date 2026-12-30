@@ -187,6 +187,14 @@ describe('a late answer to a person', () => {
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
   });
 
+  test('notices past the cap spend the ask\'s allowance', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(Array.from({ length: 4 }, () => CUT_OFF_NOTICE));
+    await postAll(lines('Part', 2 + ANSWER_POSTS));
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
   test('the ask is still found after a hundred messages from others', async () => {
     await say(person, '@alice compare the three plans');
     await claim();
@@ -256,6 +264,82 @@ describe('a late answer to a person', () => {
       read.mockRestore();
       console.warn.mockRestore();
     }
+  });
+});
+
+// The app's own English for the line, so the stored text can't drift from it.
+const ANSWER_CUT = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '../../../frontend/src/i18n/locales/en.json'), 'utf8',
+)).kernelLine.answerCut;
+const LAST = [expect.objectContaining({ code: 'last_post_for_answer' })];
+
+describe('an answer longer than its ask allows', () => {
+  const ALL = 3 + ANSWER_POSTS;
+
+  test('the agent is told when its next post is the last', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Part', ALL - 2));
+    const lastButOne = (await post(seatToken, 'Nearly there.')).body;
+    expect(lastButOne).toMatchObject({ success: true, warnings: LAST });
+    const last = (await post(seatToken, 'The rest.')).body;
+    expect(last.success).toBe(true);
+    expect(last.warnings).toBeUndefined();
+    expect(await stored(ANSWER_CUT)).toBe(0);
+  });
+
+  test('a refused post leaves one Commonly line, however often it is retried', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Part', ALL));
+    const first = (await post(seatToken, 'One more.')).body;
+    expect(first).toMatchObject(CAPPED);
+    expect(first.guidance).toMatch(/cut short/);
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    const said = await Message.find({ podId: pod._id, content: ANSWER_CUT }).lean();
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ authorKind: 'kernel', payload: { kind: 'kernel-line', line: 'answerCut' } });
+    expect(String(said[0].userId)).toBe(String(seat._id));
+    expect(await stored('One more.')).toBe(0);
+  });
+
+  test('asking for the rest opens a full allowance, and a second cut says so again', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Part', ALL));
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    await say(person, '@alice the rest please');
+    await claim();
+    await postAll(lines('Rest', ALL));
+    expect((await post(seatToken, 'Even more.')).body).toMatchObject(CAPPED);
+    expect(await stored(ANSWER_CUT)).toBe(2);
+  });
+
+  test('a line that can\'t be stored leaves the refusal as it was', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Part', ALL));
+    const target = jest.spyOn(AgentMessageService, '_postToTarget').mockRejectedValue(new Error('store down'));
+    try {
+      const refused = (await post(seatToken, 'One more.')).body;
+      expect(refused).toMatchObject(CAPPED);
+      expect(refused.guidance).not.toMatch(/The pod shows/);
+      expect(target).toHaveBeenCalledTimes(1);
+    } finally {
+      target.mockRestore();
+      console.warn.mockRestore();
+    }
+  });
+
+  test('no line when only an agent asked, or nobody did', async () => {
+    await postAll(lines('Part', 3));
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    await say(other, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Answer', 3));
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    expect(await stored(ANSWER_CUT)).toBe(0);
   });
 });
 
