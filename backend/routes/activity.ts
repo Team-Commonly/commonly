@@ -39,7 +39,7 @@ interface Res {
 const router: ReturnType<typeof express.Router> = express.Router();
 const MAX_MESSAGE_IDS_PER_REQUEST = 200;
 
-// The forms a `since` bound may take: a date, or a date-time WITH a zone.
+// The forms a `since` or `before` bound may take: a date, or a date-time WITH a zone.
 // A date-time without a zone is refused rather than parsed, because `Date.parse`
 // reads it in the SERVER's local zone (`'2026-09-28T04:00:00'` -> 11:00Z on this
 // host, 04:00Z on a UTC one) while `createdAt` is stored UTC, so the same request
@@ -69,6 +69,10 @@ const readFeedPage = (query: Record<string, string>): { limit: number; before?: 
   const limit = parseInt(query.limit ?? '20', 10);
   if (!Number.isSafeInteger(limit) || limit < 1) return null;
   if (!query.before) return { limit };
+  if (typeof query.before !== 'string' || !ISO_SINCE.test(query.before)) return null;
+  // `Date` turns February 30 into March 2, so the day has to come back as it was sent.
+  const day = new Date(query.before.slice(0, 10)).getUTCDate();
+  if (day !== Number(query.before.slice(8, 10))) return null;
   const before = new Date(query.before);
   const year = before.getUTCFullYear();
   // Postgres reads a year outside 1 to 9999 in another notation than ISO's.
@@ -76,7 +80,7 @@ const readFeedPage = (query: Record<string, string>): { limit: number; before?: 
 };
 
 const refuseFeedPage = (res: Res) => res.status(400).json({
-  error: 'limit must be a positive integer and before must be a date',
+  error: 'limit must be a positive integer and before must be an ISO-8601 date or timestamp',
 });
 
 /** Answers a chat-store outage as one, so the caller knows to try again. */

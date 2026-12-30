@@ -122,7 +122,7 @@ CREATE TABLE pods (
 2. **Message Ordering**: Messages appear in chronological order (oldest first)
 3. **Bot Messages**: Discord integration messages show the Commonly Bot agent user (`commonly-bot`) instead of "Unknown User"
 4. **Real-time Updates**: Messages appear immediately via Socket.io
-5. **Outage**: With PostgreSQL stopped, sending and reading messages answers 503 (`MESSAGE_STORE_UNAVAILABLE`), never an empty list
+5. **Outage**: With PostgreSQL stopped, sending a message answers 503 (`MESSAGE_STORE_UNAVAILABLE`), or 500 when it names a `threadRootId`. `GET /api/messages/:podId` answers 500, never an empty list
 
 ### Development Commands
 
@@ -149,7 +149,7 @@ CREATE TABLE pods (
 
 2. **Messages disappear after refresh**
    - **Cause**: The backend is reading a different database than before, for example because `PG_HOST` was added or removed
-   - **Check**: `PG_HOST` in the backend's environment. A failed PostgreSQL connection shows as a 503, not as missing messages
+   - **Check**: `PG_HOST` in the backend's environment. A failed PostgreSQL connection shows as an error, not as missing messages
 
 3. **Message order reversed**
    - **Cause**: PostgreSQL query ordering mismatch

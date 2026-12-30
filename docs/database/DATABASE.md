@@ -505,7 +505,7 @@ For PostgreSQL, we use SQL migration files:
 
 Chat has one store, chosen by whether `PG_HOST` is set:
 
-1. **With PostgreSQL configured**, messages are read and written there only. When it can't be reached, sending and reading messages fails with a 503 (`MESSAGE_STORE_UNAVAILABLE`) that the client can retry. Nothing falls back to MongoDB.
+1. **With PostgreSQL configured**, messages are read and written there only. When it can't be reached, sending and reading messages fails. Nothing falls back to MongoDB. The activity feed and sending a message answer 503 (`MESSAGE_STORE_UNAVAILABLE`), which the client can retry. `GET /api/messages/:podId`, and a send that names a `threadRootId`, answer 500.
 2. **Without PostgreSQL**, messages are read from and written to MongoDB.
 
 ## Performance Considerations
