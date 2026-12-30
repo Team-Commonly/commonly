@@ -26,7 +26,7 @@ import { prWriteApprovalSummary } from './prWriteScope';
 import { APPROVAL_OUTCOME_UNKNOWN } from './brokerWriteOutcome';
 import { PLACEHOLDER_AGENT_DESCRIPTION } from './agentInstallationIdentity';
 import {
-  releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded, withoutHeldWords,
+  releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded, tellRunRequestEnded, withoutHeldWords,
 } from './runRequestService';
 import { mirrorRegistryRow } from './installable/registryReconciler';
 
@@ -1746,7 +1746,7 @@ export const takeBackDeletedRequests = async (
     // eslint-disable-next-line no-await-in-loop
     let current = await ApprovalAction.findOneAndUpdate(
       { _id: row._id, status: 'flagged' },
-      { $set: { ...withoutHeldWords(row), ...mark, status: 'expired', resolvedAt: new Date(), askDeletedUntold: true } },
+      { $set: { ...withoutHeldWords(row), ...mark, status: 'expired', resolvedAt: new Date(), askDeletedUntold: new Date() } },
       { returnDocument: 'after' },
     );
     if (!current) {
@@ -1767,15 +1767,44 @@ export const takeBackDeletedRequests = async (
   return untold;
 };
 
-/** Tells the pod that these requests ended with their message, beside what is left of it. */
+/** Longer than telling the pod takes, so nobody tries again while one still is. */
+const RETELL_MS = 2 * 60 * 1000;
+/** A pod that can't be told for this long isn't told any more. */
+const TELL_FOR_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Tells the pod that these requests ended with their message, beside what is left
+ * of it. Never throws: one that couldn't be told stays marked for the sweep. It is
+ * told twice only if the server stops right after the line was posted.
+ */
 export const noteDeletedRequests = async (untold: IApprovalAction[]): Promise<void> => {
   for (const row of untold) {
-    // Claimed first, so two callers that both found it untold tell the pod once.
-    // eslint-disable-next-line no-await-in-loop
-    const claim = await ApprovalAction.updateOne({ _id: row._id, askDeletedUntold: true }, { $unset: { askDeletedUntold: '' } });
-    // eslint-disable-next-line no-await-in-loop
-    if (claim.modifiedCount) await noteRunRequestEnded(row, await agentLabelFor(row));
+    try {
+      const now = Date.now();
+      // Put off first, so two callers that both found it untold tell the pod once.
+      // eslint-disable-next-line no-await-in-loop
+      const claim = await ApprovalAction.updateOne(
+        { _id: row._id, askDeletedUntold: { $lte: new Date(now) } }, { $set: { askDeletedUntold: new Date(now + RETELL_MS) } },
+      );
+      if (!claim.modifiedCount) continue;
+      // eslint-disable-next-line no-await-in-loop
+      await tellRunRequestEnded(row, await agentLabelFor(row));
+      // eslint-disable-next-line no-await-in-loop
+      await ApprovalAction.updateOne({ _id: row._id }, { $unset: { askDeletedUntold: '' } });
+    } catch (error) {
+      console.warn('[run-request] the pod could not be told about a deleted request:', (error as Error).message);
+    }
   }
+};
+
+/** Every minute: tells the pods that a deletion couldn't tell. It gives that deletion the time to do it itself. */
+export const sweepUntoldRequests = async (): Promise<void> => {
+  const now = Date.now();
+  await noteDeletedRequests(await ApprovalAction.find({
+    actionType: 'run_request',
+    askDeletedUntold: { $lte: new Date(now - RETELL_MS) },
+    askDeletedAt: { $gt: new Date(now - TELL_FOR_MS) },
+  }).limit(200) as IApprovalAction[]);
 };
 
 const executeApprovedToolCall = async (

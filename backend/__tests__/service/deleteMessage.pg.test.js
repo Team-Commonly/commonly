@@ -41,7 +41,9 @@ const { signAttachmentToken } = require('../../services/attachmentAccess');
 const { holdRunRequest } = require('../../services/runRequestService');
 const { resolveApproval } = require('../../services/approvalActionService');
 const { sweepLeavingFiles } = require('../../services/messageFileService');
+const { sweepDeletions } = require('../../services/messageDeletionService');
 const { chooseDecision } = require('../../services/decisionRequestService');
+const { registerDecisionSubject } = require('../../services/decisionSubjectRegistry');
 const { updateDecisionAnswer } = require('../../services/decisionAnswerText');
 const ActivityService = require('../../services/activityService');
 
@@ -207,10 +209,24 @@ d('deleting a message by hand', () => {
   });
 
   test('of two deletes at once, one deletes it and the other finds nothing', async () => {
+    // With a reply the row stays, so the second one still finds something under this id.
     const id = await say(asker);
+    await say(owner, 'on it', { replyTo: id });
+    const real = PGMessage.delete.bind(PGMessage);
+    let release;
+    const bothHere = new Promise((resolve) => { release = resolve; });
+    let waiting = 0;
+    jest.spyOn(PGMessage, 'delete').mockImplementation(async (...args) => {
+      waiting += 1;
+      if (waiting === 2) release();
+      await bothHere;
+      return real(...args);
+    });
     const answers = await Promise.all([del(id, asker), del(id, asker)]);
+    expect(waiting).toBe(2);
     expect(answers.map((res) => res.status).sort()).toEqual([200, 404]);
     expect(deletedEvents()).toHaveLength(1);
+    expect((await row(id)).content).toBe(GONE);
   });
 
   describe('POST /api/messages/:podId/deleted, for a page that was offline', () => {
@@ -290,6 +306,9 @@ d('deleting a message by hand', () => {
       return DecisionRequest.findById(card._id).lean();
     };
     const ruling = async (card) => (await DecisionRequest.findById(card._id).lean()).ruling;
+    const answerLater = (card) => DecisionRequest.collection.updateOne(
+      { _id: card._id }, { $set: { 'ruling.replyLeavingSince': new Date(Date.now() - 5 * 60 * 1000) } },
+    );
     const edit = (id, content) => request(app).put(`/api/pg/messages/${id}`).set(...as(asker)).send({ content });
     const accepts = { allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }] };
     const history = async () => (await ActivityService.getDecisionHistory(String(owner._id), { podId: String(pod._id) })).items;
@@ -362,16 +381,43 @@ d('deleting a message by hand', () => {
       expect((await ruling(card)).value).toBe(GONE);
     });
 
-    test('a reply deleted before the decision was saved is caught right after', async () => {
-      const card = await ask();
-      const real = DecisionRequest.findOneAndUpdate.bind(DecisionRequest);
-      const spy = jest.spyOn(DecisionRequest, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
-        if (update.$set?.status !== 'ruled') return real(filter, update, ...rest);
-        return PGMessage.delete(update.$set.ruling.messageId).then(() => real(filter, update, ...rest));
+    describe('a reply deleted before the decision was saved', () => {
+      const deletedFirst = () => {
+        const real = DecisionRequest.findOneAndUpdate.bind(DecisionRequest);
+        return jest.spyOn(DecisionRequest, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
+          if (update.$set?.status !== 'ruled') return real(filter, update, ...rest);
+          return PGMessage.delete(update.$set.ruling.messageId).then(() => real(filter, update, ...rest));
+        });
+      };
+      const choose = (card) => chooseDecision({ decisionId: String(card._id), callerUserId: String(asker._id), value: WORDS });
+      const ruledEvents = () => mockEnqueue.mock.calls.map(([event]) => event).filter((event) => event.type === 'decision.ruled');
+
+      test('is caught right after, and neither the agent nor the answer to the person has its words', async () => {
+        const card = await ask();
+        const spy = deletedFirst();
+        const res = await choose(card);
+        spy.mockRestore();
+        expect(await ruling(card)).toMatchObject({ value: GONE, replyDeleted: true });
+        expect(await ruling(card)).not.toHaveProperty('replyLeavingSince');
+        expect(res.body.decision.ruling.value).toBe(GONE);
+        expect(ruledEvents()).toHaveLength(1);
+        expect(JSON.stringify(ruledEvents())).toContain(GONE);
+        expect(JSON.stringify([res.body, ruledEvents()])).not.toContain('hunter2');
       });
-      await rule(card, { value: WORDS });
-      spy.mockRestore();
-      expect(await ruling(card)).toMatchObject({ value: GONE, replyDeleted: true });
+
+      test('loses its words at the next sweep when that fails', async () => {
+        const card = await ask();
+        const spies = [
+          deletedFirst(),
+          jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); }),
+        ];
+        expect((await choose(card)).status).toBe(200);
+        spies.forEach((spy) => spy.mockRestore());
+        expect((await ruling(card)).value).toBe(WORDS);
+        await answerLater(card);
+        await sweepDeletions();
+        expect(await ruling(card)).toMatchObject({ value: GONE, replyDeleted: true });
+      });
     });
 
     test('the clean-up of old messages leaves the decision as it was', async () => {
@@ -390,12 +436,48 @@ d('deleting a message by hand', () => {
       expect(await DecisionRequest.findById(card._id).lean()).toEqual(before);
     });
 
-    test('a delete that cannot reach the decision still deletes the message', async () => {
+    test('a delete that cannot reach the decision still deletes the message, and its words go at the next sweep', async () => {
       const card = await ask();
-      const { ruling: { messageId } } = await rule(card, { value: WORDS });
-      jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); });
+      const before = await rule(card, { value: WORDS });
+      const { messageId } = before.ruling;
+      const down = jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('store down'); });
       expect((await del(messageId, asker)).status).toBe(200);
       expect(await row(messageId)).toBeUndefined();
+      down.mockRestore();
+      // Not while that delete could still be going on.
+      await sweepDeletions();
+      expect((await ruling(card)).value).toBe(WORDS);
+
+      await answerLater(card);
+      await sweepDeletions();
+      expect(await DecisionRequest.findById(card._id).lean())
+        .toEqual({ ...before, ruling: { ...before.ruling, value: GONE, replyDeleted: true } });
+    });
+
+    test('a copy of the answer kept elsewhere that could not be changed is changed at the next sweep', async () => {
+      const onAnswerChanged = jest.fn().mockRejectedValueOnce(new Error('store down')).mockResolvedValue(undefined);
+      registerDecisionSubject('delete_test', { checkStage: async () => true, onAnswerChanged });
+      const card = await ask({ subject: { type: 'delete_test', id: '1', stage: 'plan' } });
+      const { ruling: { messageId } } = await rule(card, { value: WORDS });
+      expect((await del(messageId, asker)).status).toBe(200);
+      expect(await ruling(card)).toMatchObject({ value: GONE, replyLeavingSince: expect.any(Date) });
+
+      await answerLater(card);
+      await sweepDeletions();
+      expect(onAnswerChanged).toHaveBeenCalledTimes(2);
+      expect(onAnswerChanged.mock.calls[1][0].ruling.value).toBe(GONE);
+      expect(await ruling(card)).not.toHaveProperty('replyLeavingSince');
+    });
+
+    test('a reply whose delete failed keeps its words, there and in the decision', async () => {
+      const card = await ask();
+      const before = await rule(card, { value: WORDS });
+      jest.spyOn(PGMessage, 'delete').mockRejectedValueOnce(new Error('store down'));
+      expect((await del(before.ruling.messageId, asker)).status).toBe(500);
+      await answerLater(card);
+      await sweepDeletions();
+      expect((await row(before.ruling.messageId)).content).toBe(WORDS);
+      expect(await DecisionRequest.findById(card._id).lean()).toEqual(before);
     });
   });
 
@@ -594,6 +676,75 @@ d('deleting a message by hand', () => {
       expect((await lines()).map((line) => line.content)).toEqual(["Ben deleted this request, so Nova won't run it."]);
     });
 
+    describe('when the pod could not be told', () => {
+      const toldLater = (held, ago = 5 * 60 * 1000) => ApprovalAction.collection.updateOne(
+        { _id: held._id }, { $set: { askDeletedUntold: new Date(Date.now() - ago) } },
+      );
+      // Only the line itself fails: everything else about the delete works.
+      const lineFails = () => {
+        const { pool: servicePool } = require('../../config/db-pg');
+        const real = servicePool.query.bind(servicePool);
+        return jest.spyOn(servicePool, 'query').mockImplementation((...args) => (
+          JSON.stringify(args[1] || []).includes('run-request-deleted') ? Promise.reject(new Error('store down')) : real(...args)));
+      };
+
+      test('the message still goes from every open page, with its files, and the pod is told later, once', async () => {
+        const name = await upload(asker);
+        const words = `${WORDS} ${marker(name)}`;
+        const id = await say(asker, words);
+        const held = await hold(id, words);
+        const down = lineFails();
+        const res = await del(id, asker);
+        expect(res.status).toBe(200);
+        expect(res.body.files).toEqual([{ name: 'plan.pdf', outcome: 'deleted' }]);
+        expect(deletedEvents()).toHaveLength(1);
+        expect(await lines()).toEqual([]);
+        down.mockRestore();
+        // Not while that delete could still be telling it.
+        await sweepDeletions();
+        expect(await lines()).toEqual([]);
+
+        await toldLater(held);
+        await Promise.all([sweepDeletions(), sweepDeletions()]);
+        expect((await lines()).map((line) => line.content)).toEqual(["Ben deleted this request, so Nova won't run it."]);
+        expect(await reread(held)).not.toHaveProperty('askDeletedUntold');
+        await sweepDeletions();
+        expect(await lines()).toHaveLength(1);
+      });
+
+      test('a request store that fails there stops neither the news nor the files', async () => {
+        const name = await upload(asker);
+        const words = `${WORDS} ${marker(name)}`;
+        const id = await say(asker, words);
+        const held = await hold(id, words);
+        const real = ApprovalAction.updateOne.bind(ApprovalAction);
+        const down = jest.spyOn(ApprovalAction, 'updateOne').mockImplementation((filter, ...rest) => (
+          filter.askDeletedUntold ? Promise.reject(new Error('store down')) : real(filter, ...rest)));
+        const res = await del(id, asker);
+        expect(res.status).toBe(200);
+        expect(res.body.files).toEqual([{ name: 'plan.pdf', outcome: 'deleted' }]);
+        expect(deletedEvents()).toHaveLength(1);
+        down.mockRestore();
+        await toldLater(held);
+        await sweepDeletions();
+        expect(await lines()).toHaveLength(1);
+      });
+
+      test('it is not told a day later', async () => {
+        const id = await say(asker);
+        const held = await hold(id);
+        const down = lineFails();
+        await del(id, asker);
+        down.mockRestore();
+        await toldLater(held);
+        await ApprovalAction.collection.updateOne(
+          { _id: held._id }, { $set: { askDeletedAt: new Date(Date.now() - 25 * 60 * 60 * 1000) } },
+        );
+        await sweepDeletions();
+        expect(await lines()).toEqual([]);
+      });
+    });
+
     test('one that had already ended gets no such line', async () => {
       const id = await say(asker);
       const held = await hold(id);
@@ -785,6 +936,21 @@ d('deleting a message by hand', () => {
       failing.mockRestore();
       await sweepLeavingFiles();
       expect(await stored(name)).toEqual({ bytes: false, row: false });
+    });
+
+    test('are not served to a link that is being checked while they are deleted', async () => {
+      const { name, id } = await shared();
+      jest.spyOn(getObjectStore(), 'delete').mockRejectedValue(new Error('storage unavailable'));
+      const real = File.findByFileName.bind(File);
+      // The whole delete happens just as the reader's rights to this file are looked up.
+      jest.spyOn(File, 'findByFileName').mockImplementationOnce(async (...args) => {
+        expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'retrying' }]);
+        return real(...args);
+      });
+      const res = await request(app).get(`/api/uploads/${name}`);
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ msg: 'File not found' });
     });
 
     test('are finished when the server stopped right after the message went', async () => {

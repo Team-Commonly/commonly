@@ -501,7 +501,7 @@ describe('Self-serve account deletion', () => {
       decisionClass: 'strategy', title: 'Pick one', question: 'Which?', options: [{ label: 'Ship' }, { label: 'Hold' }], ...more,
     });
     const named = (who) => ({ userId: who._id, username: who.username });
-    const rows = await Promise.all([user, other].flatMap((who) => [
+    const rows = await Promise.all([user, other, stays].flatMap((who) => [
       card({
         status: 'ruled', deciders: [named(who), named(stays)],
         ruling: { value: 'after lunch', byUserId: who._id, byUsername: who.username, at: new Date(), messageId: '1' },
@@ -519,7 +519,8 @@ describe('Self-serve account deletion', () => {
     const anonymous = (row) => (row.ruling ? {
       ...row, ruling: { ...row.ruling, byUsername: gone }, deciders: [{ ...row.deciders[0], username: gone }, row.deciders[1]],
     } : { ...row, closedBy: { ...row.closedBy, username: gone } });
-    expect(await read()).toEqual(before.map(anonymous));
+    // The last two are by someone who stays, and nothing about them changes.
+    expect(await read()).toEqual([...before.slice(0, 4).map(anonymous), ...before.slice(4)]);
   });
 
   it('counts a recap pass only once the name is gone (F819)', async () => {

@@ -432,6 +432,27 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
       });
     });
 
+    test('deleted while the record was copying the ruling, it loses its words too, in what the next agent gets as well', async () => {
+      const { id, decisionId } = (await sendPlan()).body.handBack;
+      await choose(bob, decisionId, { value: 'Accept', reason: 'go' }).expect(200);
+      const resultCard = (await handBack(id)).body.handBack.decisionId;
+      const real = repo.transition;
+      // The card has been read, and the whole delete happens just before the copy is written.
+      const spy = jest.spyOn(repo, 'transition').mockImplementationOnce(async (...args) => {
+        await PGMessage().delete(await replyTo(resultCard));
+        return real(...args);
+      });
+      try {
+        await choose(bob, resultCard, { value: 'Accept', reason: 'the password is hunter2' }).expect(200);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await record(id)).handbackRuling).toMatchObject({ verdict: 'Accept', reason: GONE, replyDeleted: true });
+      const events = await AgentEvent.find({ type: 'handback.received', 'payload.handBackId': id }).lean();
+      expect(events).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain('hunter2');
+    });
+
     test('deleted before the record copied the ruling, it is copied without its words', async () => {
       const { id, decisionId } = (await sendPlan()).body.handBack;
       const spy = jest.spyOn(repo, 'transition').mockRejectedValueOnce(new Error('pg blip'));

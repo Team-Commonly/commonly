@@ -971,17 +971,17 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
-    // Files that go with a deleted message, when the delete was interrupted or
-    // the stored bytes couldn't be removed. Safe on several replicas at once.
-    const messageFileJob: CronJob = cron.schedule(
+    // What goes with a deleted message, when the delete was interrupted or a part
+    // of it failed. Safe on several replicas at once.
+    const messageDeletionJob: CronJob = cron.schedule(
       '* * * * *',
       async () => {
         try {
           // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-          const { sweepLeavingFiles } = require('./messageFileService');
-          await sweepLeavingFiles();
+          const { sweepDeletions } = require('./messageDeletionService');
+          await sweepDeletions();
         } catch (error) {
-          console.error('[message-files] sweep failed:', error instanceof Error ? error.message : 'Unknown error');
+          console.error('[message-delete] sweep failed:', error instanceof Error ? error.message : 'Unknown error');
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -1137,7 +1137,7 @@ class SchedulerService {
       spawnCredentialReapJob,
       accountDeletionUploadJob,
       slackInboundRetryJob,
-      messageFileJob,
+      messageDeletionJob,
       spendAlarmJob,
       personRecordJob,
       ...(process.env.SYNTHETIC_ACCOUNT_PURGE === 'true' ? [syntheticAccountPurgeJob] : []),

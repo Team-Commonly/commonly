@@ -368,33 +368,39 @@ export const noteRunRequestDeclined = async (
   }
 };
 
+interface EndedRequest {
+  podId: unknown; agentName: string; instanceId?: string; params?: Record<string, unknown>;
+  heldEvent?: { payload?: Record<string, unknown> }; askDeletedAt?: Date; askDeletedByAsker?: boolean;
+}
+
 /**
  * Tells the person who asked that their request ended unanswered, with its card or
  * with the message that made it. Nobody decided, so it is the agent's line, as the
- * refusal is. Never fatal: the request is already closed.
+ * refusal is.
  */
-export const noteRunRequestEnded = async (
-  row: { podId: unknown; agentName: string; instanceId?: string; params?: Record<string, unknown>;
-    heldEvent?: { payload?: Record<string, unknown> }; askDeletedAt?: Date; askDeletedByAsker?: boolean },
-  agentLabel: string,
-): Promise<void> => {
+export const tellRunRequestEnded = async (row: EndedRequest, agentLabel: string): Promise<void> => {
+  const agent = await User.findOne({
+    isBot: true, 'botMetadata.agentName': row.agentName, 'botMetadata.instanceId': row.instanceId || 'default',
+  }).select('_id username profilePicture').lean() as { _id?: unknown; username?: string; profilePicture?: string } | null;
+  const held = row.heldEvent?.payload || {};
+  await emitRunRequestEndedLine({
+    podId: String(row.podId),
+    actorUserId: String(agent?._id || ''),
+    actorUsername: agent?.username || row.agentName,
+    actorAvatarUrl: agent?.profilePicture || null,
+    actorIsBot: true,
+    requesterName: String(row.params?.requesterName || 'Someone'),
+    agentLabel,
+    ...(row.askDeletedAt ? { deletedByAsker: row.askDeletedByAsker === true } : {}),
+    messageId: (held.messageId as string | undefined) ?? null,
+    threadRootId: (held.threadRootId as string | undefined) ?? null,
+  });
+};
+
+/** The same where nothing tries again. Never fatal: the request is already closed. */
+export const noteRunRequestEnded = async (row: EndedRequest, agentLabel: string): Promise<void> => {
   try {
-    const agent = await User.findOne({
-      isBot: true, 'botMetadata.agentName': row.agentName, 'botMetadata.instanceId': row.instanceId || 'default',
-    }).select('_id username profilePicture').lean() as { _id?: unknown; username?: string; profilePicture?: string } | null;
-    const held = row.heldEvent?.payload || {};
-    await emitRunRequestEndedLine({
-      podId: String(row.podId),
-      actorUserId: String(agent?._id || ''),
-      actorUsername: agent?.username || row.agentName,
-      actorAvatarUrl: agent?.profilePicture || null,
-      actorIsBot: true,
-      requesterName: String(row.params?.requesterName || 'Someone'),
-      agentLabel,
-      ...(row.askDeletedAt ? { deletedByAsker: row.askDeletedByAsker === true } : {}),
-      messageId: (held.messageId as string | undefined) ?? null,
-      threadRootId: (held.threadRootId as string | undefined) ?? null,
-    });
+    await tellRunRequestEnded(row, agentLabel);
   } catch (error) {
     console.warn('[run-request] ended note failed:', (error as Error).message);
   }
@@ -402,7 +408,7 @@ export const noteRunRequestEnded = async (
 
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
+  noteRunRequestDeclined, tellRunRequestEnded, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

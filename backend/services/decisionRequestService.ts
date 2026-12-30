@@ -1066,7 +1066,8 @@ export const chooseDecision = async (
       console.warn('[decision-request] subject on-ruled hook failed:', (error as Error).message);
     }
   }
-  await settleDecisionAnswer([rulingReply.messageId], rulingReply.message.content);
+  // The agent and the person who answered get what the decision says after that.
+  ruled = (await settleDecisionAnswer([rulingReply.messageId], rulingReply.message.content)) || ruled;
   try {
     await enqueueRuledDecisionEvent(ruled, subjectExtra);
   } catch (error) {

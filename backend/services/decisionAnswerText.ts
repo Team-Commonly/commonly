@@ -12,8 +12,11 @@ const DecisionRequest = require('../models/DecisionRequest');
 
 /** The model's own limit for each of the two. */
 const TEXT_MAX = 2000;
+/** Longer than any delete takes, so the sweep never works on a reply that one is still deleting. */
+const SETTLE_MS = 2 * 60 * 1000;
+const SWEEP_LIMIT = 200;
 
-interface Ruling { value: string; reason?: string; messageId: string }
+interface Ruling { value: string; reason?: string; messageId: string; replyLeavingSince?: Date }
 interface Ruled {
   _id: unknown;
   ruling: Ruling;
@@ -22,6 +25,13 @@ interface Ruled {
   subject?: { type?: string };
 }
 interface Answer { value: string; reason: string }
+
+/** Unless another delete has marked it again since. */
+const unmark = (row: Ruled): Promise<unknown> => DecisionRequest.updateOne(
+  { _id: row._id, 'ruling.replyLeavingSince': row.ruling.replyLeavingSince },
+  { $unset: { 'ruling.replyLeavingSince': 1 } },
+  { timestamps: false },
+);
 
 const sameText = (a: unknown, b: unknown): boolean => (
   String(a ?? '').trim().toLocaleLowerCase() === String(b ?? '').trim().toLocaleLowerCase()
@@ -50,19 +60,19 @@ const fromReply = (row: Ruled, content: string): Answer => {
   return { value, reason: sameText(words, value) ? '' : words };
 };
 
-/** True once every decision these replies answered holds the new text, and there was one. */
+/** The decisions these replies answered, as they are with the new text. */
 const rewrite = async (
   messageIds: unknown[], answerOf: (row: Ruled) => Answer, deleted: boolean,
-): Promise<boolean> => {
+): Promise<Ruled[]> => {
   const ids = messageIds.filter(Boolean).map(String);
-  if (!ids.length) return false;
+  if (!ids.length) return [];
   try {
     // Don't hold a message delete on a buffered write while Mongo is away.
     if (DecisionRequest.db.readyState !== 1) throw new Error('MongoDB is not connected');
     const rows: Ruled[] = await DecisionRequest.find({ status: 'ruled', 'ruling.messageId': { $in: ids } }).lean();
-    await Promise.all(rows.map(async (row) => {
+    const changed = await Promise.all(rows.map(async (row) => {
       const { value, reason } = answerOf(row);
-      const changed = await DecisionRequest.findOneAndUpdate(
+      const now = await DecisionRequest.findOneAndUpdate(
         // An edit that lands after the delete doesn't bring the words back.
         { _id: row._id, ...(deleted ? {} : { 'ruling.replyDeleted': { $ne: true } }) },
         {
@@ -76,18 +86,53 @@ const rewrite = async (
         // Nothing new was decided, so it keeps its place in the pod's history.
         { returnDocument: 'after', timestamps: false },
       );
-      if (changed) await getDecisionSubject(changed.subject?.type)?.onAnswerChanged?.(changed);
+      if (!now) return null;
+      try {
+        await getDecisionSubject(now.subject?.type)?.onAnswerChanged?.(now);
+        // Only now that the copy above has gone too. Until then the sweep comes back.
+        if (deleted && now.ruling.replyLeavingSince) await unmark(now);
+      } catch (error) {
+        console.warn('[decision-request] a copy of an answer keeps its old text:', (error as Error).message);
+      }
+      return now;
     }));
-    return rows.length > 0;
+    return changed.filter(Boolean);
   } catch (error) {
     console.warn('[decision-request] a decision keeps the old text of its answer:', (error as Error).message);
-    return false;
+    return [];
   }
 };
 
+/** Before the reply goes: marks the decision it answered, so words left behind by a failure go later. */
+export const markAnswerLeaving = async (messageIds: unknown[]): Promise<void> => {
+  await DecisionRequest.updateMany(
+    { status: 'ruled', 'ruling.messageId': { $in: messageIds.filter(Boolean).map(String) } },
+    { $set: { 'ruling.replyLeavingSince': new Date() } },
+    { timestamps: false },
+  );
+};
+
 /** The reply was deleted by hand. Never throws: that has already happened. */
-export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<void> => {
-  await rewrite(messageIds, withoutWords, true);
+export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<Ruled[]> => (
+  rewrite(messageIds, withoutWords, true)
+);
+
+/** Every minute: takes the words that a deleted reply left behind when something failed. */
+export const sweepLeavingAnswers = async (): Promise<void> => {
+  const rows: Ruled[] = await DecisionRequest
+    .find({ 'ruling.replyLeavingSince': { $lt: new Date(Date.now() - SETTLE_MS) } })
+    .select('ruling').limit(SWEEP_LIMIT).lean();
+  for (const row of rows) {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- one at a time, there are hardly ever any
+      const reply = await require('../models/pg/Message').findById(row.ruling.messageId);
+      // A reply that is still there kept its place when its delete failed.
+      // eslint-disable-next-line no-await-in-loop
+      await (!reply || isDeletedMessage(reply) ? dropDecisionAnswer([row.ruling.messageId]) : unmark(row));
+    } catch (error) {
+      console.warn('[decision-request] an answer still has the words of its reply:', (error as Error).message);
+    }
+  }
 };
 
 /**
@@ -95,30 +140,34 @@ export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<void> =
  * edit or delete the reply while that happens, and their own change then comes
  * too early for the decision. The reply also stands in the pod a moment before
  * the ruling is saved. So look at the reply again, until the decision has what
- * it says. Never throws, as above.
+ * it says. Returns the decision if that changed it. Never throws, as above.
  */
-export const settleDecisionAnswer = async (messageIds: unknown[], written: unknown): Promise<void> => {
+export const settleDecisionAnswer = async (messageIds: unknown[], written: unknown): Promise<Ruled | null> => {
+  let decision: Ruled | null = null;
   try {
     for (let last = written; ;) {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- goes round again only if the reply changed meanwhile
       const reply = await require('../models/pg/Message').findById(String(messageIds[0]));
       if (!reply || isDeletedMessage(reply)) {
+        // It went before there was a ruling to mark, so mark it for the sweep now.
         // eslint-disable-next-line no-await-in-loop
-        await dropDecisionAnswer(messageIds);
-        return;
+        await markAnswerLeaving(messageIds).catch(() => undefined);
+        // eslint-disable-next-line no-await-in-loop
+        return (await dropDecisionAnswer(messageIds))[0] || decision;
       }
-      if (reply.content === last) return;
+      if (reply.content === last) return decision;
       // eslint-disable-next-line no-await-in-loop
-      await rewrite(messageIds, (row) => fromReply(row, reply.content), false);
+      decision = (await rewrite(messageIds, (row) => fromReply(row, reply.content), false))[0] || decision;
       last = reply.content;
     }
   } catch (error) {
     console.warn('[decision-request] an answer could not be compared with its reply:', (error as Error).message);
+    return decision;
   }
 };
 
 /** The reply was edited. The first id is the one its own store knows it by. Never throws: that has already happened. */
 export const updateDecisionAnswer = async (messageIds: unknown[], content: unknown): Promise<void> => {
   const answered = await rewrite(messageIds, (row) => fromReply(row, String(content ?? '')), false);
-  if (answered) await settleDecisionAnswer(messageIds, content);
+  if (answered.length) await settleDecisionAnswer(messageIds, content);
 };

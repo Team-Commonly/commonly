@@ -10,7 +10,8 @@
  * through here.
  */
 import { dropRecapsCovering } from './summaryRetention';
-import { markLeaving, settleFiles, type FileOutcome } from './messageFileService';
+import { markAnswerLeaving, sweepLeavingAnswers } from './decisionAnswerText';
+import { markLeaving, settleFiles, sweepLeavingFiles, type FileOutcome } from './messageFileService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MongoMessage = require('../models/Message');
@@ -81,6 +82,8 @@ export const deleteMessageByHand = async (
   const { takeBackDeletedRequests, noteDeletedRequests } = require('./approvalActionService');
   const itsRequests = { podId: message.pod_id, messageIds: [message.id, message.pgId], deletedBy };
   const files = await markLeaving(message, deletedBy);
+  // As with the files: marked first, so the sweep finds the words a failure leaves behind.
+  if (message.pgId) await markAnswerLeaving([message.id, message.pgId, message.legacy_mongo_id]);
   // Before the message goes, so a request that can't be taken back isn't left behind without it.
   const ended = await takeBackDeletedRequests(itsRequests);
   try {
@@ -96,7 +99,17 @@ export const deleteMessageByHand = async (
   return { message: left, files: await settleFiles(files) };
 };
 
-export default { deleteMessageByHand };
+/** Every minute: finishes what a failure left behind, each part whatever happens to the others. */
+export const sweepDeletions = async (): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { sweepUntoldRequests } = require('./approvalActionService');
+  const parts = await Promise.allSettled([sweepLeavingFiles(), sweepLeavingAnswers(), sweepUntoldRequests()]);
+  for (const part of parts) {
+    if (part.status === 'rejected') console.error('[message-delete] sweep failed:', (part.reason as Error)?.message);
+  }
+};
+
+export default { deleteMessageByHand, sweepDeletions };
 // CJS compat: let require() return the default export directly
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports["default"]; Object.assign(module.exports, exports);

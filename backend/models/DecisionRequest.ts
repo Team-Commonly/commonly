@@ -40,6 +40,8 @@ export interface DecisionRuling {
   byRole?: 'owner_only_human';
   /** The reply was deleted by hand, so nothing writes its words here again. */
   replyDeleted?: boolean;
+  /** Since when the reply is being deleted. It goes once every copy of its words has gone. */
+  replyLeavingSince?: Date;
 }
 
 /**
@@ -180,6 +182,7 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
       reason: { type: String, trim: true, maxlength: 2000 },
       byRole: { type: String, enum: ['owner_only_human'] },
       replyDeleted: { type: Boolean },
+      replyLeavingSince: { type: Date },
     },
     deciders: {
       type: [new Schema<DecisionDecider>({
@@ -237,6 +240,7 @@ DecisionRequestSchema.index({ podId: 1, status: 1, createdAt: -1 });
 DecisionRequestSchema.index({ messageId: 1 });
 // Deleting or editing any message looks for the decision it answered.
 DecisionRequestSchema.index({ 'ruling.messageId': 1 }, { sparse: true });
+DecisionRequestSchema.index({ 'ruling.replyLeavingSince': 1 }, { sparse: true });
 // One decision per acting card, so two first clicks share one row. Partial, so
 // decision-card rows (which never carry the key) are untouched.
 DecisionRequestSchema.index(
