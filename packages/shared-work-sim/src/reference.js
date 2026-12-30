@@ -123,6 +123,8 @@ function createReference({
       if (timerReads === 'returns') without(event, event.along);
       event.along = null;
     }
+    // It has put the news back, forgets that a turn has it, and tells it again and again.
+    if (broken === 'heldStays') return;
     for (const [to, news] of kept) wake(to, news);
     kept.clear();
   };

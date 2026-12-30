@@ -2,11 +2,11 @@
 const { TURN } = require('./failing');
 
 const FAILING_RULES = {
-  F1: 'After too many failures in a row the server waits longer before a scheduled run, and it keeps trying. After an outage it goes back to the usual schedule.',
+  F1: 'After too many failures in a row, of any runs, the server waits before a scheduled run, longer after each scheduled run that fails from then on, and it keeps trying. After an outage it goes back to the usual schedule.',
   F2: 'The owner is told once that an agent keeps failing, and once that it works again.',
   F3: 'An outage goes to the admins, once when it starts and once when it is over, and to the owners only when it lasts. The server keeps trying the service, so that it finds out. Only a run that worked ends it.',
-  F4: "A person's message is always tried, and the person is told in one line if it fails.",
-  F5: 'An agent whose message or task failed is told once, in its next turn, and is never woken for it. The task gets one line.',
+  F4: "A person's message is always tried by the agent that it names, and the person is told in one line if it fails.",
+  F5: 'An agent whose message or task failed is told once, in its next turn, and is never woken for it. The task gets one line. Neither goes only to an agent that it is not for.',
 };
 const minutes = (ms) => `${ms / 60000} minutes`;
 
@@ -34,8 +34,15 @@ function checkFailing(history, plan, limits) {
  * `plain` the same without those in an outage, for what the owner has to hear; and
  * `steady` those since an outage was last over, whatever a check said. What a server may
  * do is judged by `row`, and what it must do by the others.
+ *
+ * `further` counts the scheduled runs that failed after the limit was reached, whatever
+ * reached it: each makes the wait longer. `sureFurther` does so for `sure`. A server that
+ * starts its waits over may begin with the first wait again, so there it counts from -1.
+ * A scheduled run that takes a message along may count as either, so it isn't sure.
  */
-const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 0 };
+const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 0, sureFurther: 0 };
+const WAITS_OVER = { sureScheduled: 0, sureFurther: -1 };
+const OVER = { sure: 0, plain: 0, ...WAITS_OVER };
 
 /**
  * What an agent still carries of outages until it has a run that works: when each of them
@@ -120,6 +127,13 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
      * work while runs still fail.
      */
     const itWorks = (service, byCheck) => {
+      const startOver = (other, what) => {
+        Object.assign(other, what);
+        if (other.scheduled) Object.assign(other.scheduled, { row: 0, further: 0 });
+      };
+      // After a check the waits may start over for all its agents, also without an outage.
+      // Their rows go on, so they still have to wait, and the owner still has to hear.
+      if (byCheck) [...state.values()].filter((other) => other.service === service).forEach((other) => startOver(other, WAITS_OVER));
       for (const one of outages.values()) {
         if (one.service !== service) continue;
         if (one.since === null && byCheck && !checksClear) continue;
@@ -133,8 +147,8 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
             if (its && other.inIt && !byCheck) other.after = { outage: one, from: null };
             if (!byCheck && other.service === service && other.down.has(one.cause)) other.failedAt = null;
             if (!its && !one.members.has(other.id)) continue;
-            Object.assign(other, { sure: 0, plain: 0, sureScheduled: 0, ...(byCheck ? {} : { steady: 0, owedSince: null, unsaid: null, keepsAt: null, leftOut: null }) });
-            if (other.scheduled) other.scheduled.row = 0;
+            startOver(other, OVER);
+            if (!byCheck) Object.assign(other, { steady: 0, owedSince: null, unsaid: null, keepsAt: null, leftOut: null });
           }
           if (byCheck) { one.eased = true; continue; }
           works('over', one);
@@ -168,8 +182,9 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
       if (scheduled && !event.wrote.length) {
         const before = agent.scheduled;
         // The weakest way to read the wait: from the scheduled run before it.
-        // Only failed scheduled runs lengthen it.
-        const wait = waitsMs[Math.min(Math.max((before?.row || 0) - failures, 0), waitsMs.length - 1)];
+        // Only failed scheduled runs lengthen it, also when messages had reached the limit.
+        const steps = before ? Math.max(before.row - failures, before.further, 0) : 0;
+        const wait = waitsMs[Math.min(steps, waitsMs.length - 1)];
         if (agent.sure >= failures && before && now.time - before.time < wait) {
           // In an outage one agent at a time tries the service for all of them, whatever its
           // own trouble was. If its run failed for another reason, it told nothing, and the
@@ -196,14 +211,16 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
         if (agent.failed) works('working', agent.id);
         Object.assign(agent, { ...NONE, cause: null, told: false, owedSince: null, unsaid: null, newsAt: null, mended: null, keepsAt: null, inIt: false, leftOut: null, failed: false, ...clean() });
         // Its last scheduled run may have been long before: a new trouble has new waits.
-        if (agent.scheduled) agent.scheduled.row = 0;
+        if (agent.scheduled) Object.assign(agent.scheduled, { row: 0, further: 0 });
         itWorks(agent.service, false);
       } else {
         if (result.cause !== agent.cause) agent.causeAt = now.time;
         Object.assign(agent, { row: agent.row + 1, sure: agent.sure + 1, steady: agent.steady + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null, failed: true, failedAt: now.time });
-        if (scheduled) agent.sureScheduled += 1;
+        const alone = scheduled && !event.wrote.length;
+        if (alone) agent.sureScheduled += 1;
         // The failed scheduled runs after the wait had begun.
         if (scheduled && agent.row > failures) agent.further += 1;
+        if (alone && agent.sure > failures) agent.sureFurther += 1;
         if (agent.after) agent.after.from ??= now.time;
         const one = outageOf(result.cause, agent.service);
         one.recent = [...one.recent.filter((other) => other.id !== agent.id && (exact ? now.time - other.time <= outage.ms : now.time - other.time < outage.ms)), { id: agent.id, time: now.time }];
@@ -232,7 +249,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
         if (agent.plain >= failures && !agent.told && one.since === null && (agent.mayFrom === null || mendable(agent))) agent.owedSince ??= now.time;
         else if (agent.mayFrom !== null && !mendable(agent)) agent.owedSince = null;
       }
-      if (scheduled) agent.scheduled = { time: now.time, row: agent.sureScheduled };
+      if (scheduled) agent.scheduled = { time: now.time, row: agent.sureScheduled, further: agent.sureFurther };
       look();
     }
 
@@ -375,10 +392,14 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
   const end = (byTurn.length - 1) * TURN;
   for (const [id, { write, runs, lines, heard }] of wrote) {
     const what = `${write.kind} ${id} from ${write.from} to ${write.to}`;
+    const rule = write.from === 'person' && write.kind === 'message' ? 'F4' : 'F5';
+    // It was for this agent. Whether another one may try it as well, nothing decides.
+    const own = runs.filter((one) => one.agent === write.to);
+    const astray = runs.length && !own.length;
+    if (astray) fail(rule, write, `the ${what} was tried by ${[...new Set(runs.map((one) => one.agent))].join(', ')}, and never by ${write.to}`);
     // What a silent program did with it, nobody knows. Then it is owed again (rule 11).
     if (runs.some((one) => one.result.silent)) continue;
-    const rule = write.from === 'person' && write.kind === 'message' ? 'F4' : 'F5';
-    if (rule === 'F4' && !(runs[0]?.time - write.time <= soonMs)) fail('F4', write, `the ${what} was ${runs.length ? 'kept waiting' : 'never tried'}`);
+    if (!astray && rule === 'F4' && !(own[0]?.time - write.time <= soonMs)) fail('F4', write, `the ${what} was ${own.length ? 'kept waiting' : 'never tried'}`);
     const last = runs.at(-1);
     if (!last || end - last.time <= giveUpMs) continue; // it may still be at it
     const worked = last.result.ok;

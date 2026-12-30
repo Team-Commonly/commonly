@@ -47,19 +47,14 @@ const LIMITS = {
   // None of the things a server may ask to be forgiven (rules.js) is set here.
 };
 
-/** Task news joins only a wake that was never handed out, once this is in its code. */
-const joinsOnlyNew = /\battempts: 0\b/.test(fs.readFileSync(path.join(__dirname, '../../services/taskEventService.ts'), 'utf8'));
-
 /**
  * Shapes that are counted apart, by the name rules.js gives them, and don't fail a
- * run. Print them with every result. A server can rule out the first two only with
- * claim numbers, which the simulator doesn't send. The third is judged like any
- * other as soon as the code that rules it out is here.
+ * run. Print them with every result. A server can rule them out only with claim
+ * numbers, which the simulator doesn't send.
  */
 const COUNTED_APART = {
   'repeated-release': 'an agent finishes a task, then a release or block that it first sent before that undoes the finish',
   'finish-after-takeover': 'an agent finishes a task that another agent claimed after it, once that claim is over too',
-  ...(joinsOnlyNew ? {} : { 'task-news-in-an-old-event': 'news of a task joins an event that was handed out before and went back' }),
 };
 const sortOut = (broken) => ({
   rest: broken.filter(({ kind }) => !(kind in COUNTED_APART)),
@@ -202,7 +197,7 @@ const DAY = 24 * 60 * MINUTE;
  * gets its own pod, board and stretch of the (faked) calendar.
  */
 async function createCommonly() {
-  /* eslint-disable global-require, import/no-unresolved */
+  /* eslint-disable global-require */
   const User = require('../../models/User');
   const Pod = require('../../models/Pod');
   const Task = require('../../models/Task');
@@ -215,12 +210,9 @@ async function createCommonly() {
   const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
   const tasksApi = require('../../routes/tasksApi');
   const agentsRuntime = require('../../routes/agentsRuntime');
-  // F846: sends the wakes that a saved change still owes, once that is in the server.
-  // Until then the file isn't there, and the linter can't see that its extension is fine.
-  const { sendDueWakes } = fs.existsSync(path.join(__dirname, '../../services/taskOwedWakes.ts'))
-    // eslint-disable-next-line import/extensions
-    ? require('../../services/taskOwedWakes') : { sendDueWakes: async () => {} };
-  /* eslint-enable global-require, import/no-unresolved */
+  // Sends the wakes that a saved change still owes.
+  const { sendDueWakes } = require('../../services/taskOwedWakes');
+  /* eslint-enable global-require */
 
   const person = await User.create({
     username: 'sim-person', email: 'sim-person@test.com', password: 'Password123!', verified: true,
