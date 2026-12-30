@@ -186,6 +186,12 @@ rows per pod by count and by a checksum over every column the copy writes (autho
 included), and exits 1 on any difference.
 Production runs only after staging verifies clean.
 
+Nothing shows the two kinds of row the backfill skips, so `scripts/clear-old-mongo-messages.ts` deletes
+them, by the backfill's own filter. It counts by default and deletes only with `--delete=<count>`. It never
+takes a message from a pod that `PG_RETENTION_EXEMPT_POD_IDS` lists, not even when that pod is gone. A chat
+recap that may quote a deleted message goes with it.
+Run `scripts/inbox-deleted-messages.ts` after it, because an inbox item can still quote a message it took.
+
 The three self-creating tables move into a numbered migration, `0003_self_created_tables.sql`,
 written to be a no-op on an instance that already has them. The dual-store helper
 (`backend/repositories/dualStore.ts`) implements D3: the per-model mode (`STORE_MODE_<MODEL>`, default
