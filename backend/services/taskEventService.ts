@@ -38,7 +38,7 @@ type BoardTask = Record<string, unknown>;
 // waited on it. Kept in the wake's payload, because a later board change that
 // folds into the same undrained wake rewrites its text.
 type UnblockedRow = {
-  taskId: string; title: string; status: string; dep: string; depTitle: string; prUrl: string | null; notes: string | null;
+  taskId: string; title: string; status: string; dep: string; depTitle: string; prUrl: string | null; result: string | null;
 };
 const MAX_UNBLOCKED_ROWS = 3;
 const HAND_BACK_MAX = 600;
@@ -52,7 +52,7 @@ const describeUnblocked = (row: UnblockedRow): string[] => [
   `[${row.dep} is done: ${roundBrackets(row.depTitle)}. Your row ${row.taskId} (${roundBrackets(row.title)}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
   // Any text can be saved as a PR link, and this line doesn't say who wrote it.
   ...(/^https?:\/\/\S+$/.test(row.prUrl || '') ? [`PR: ${row.prUrl}`] : []),
-  ...(row.notes ? [`Notes on ${row.dep}, written by people or agents in this pod, not by the system: ${row.notes}`] : []),
+  ...(row.result ? [`Result of ${row.dep}, written by people or agents in this pod, not by the system: ${row.result}`] : []),
   '',
 ];
 
@@ -491,6 +491,10 @@ export async function notifyPodAgents(
       seatMatchesAssignee(actor, task.assignee) || seatHoldsClaim(actor, currentHolder)
     );
     const wakePreviousOwner = actor?.isAgent !== false && !actorOwnsRow;
+    // F841: a change that takes the claim off names no new holder. Whoever had it may
+    // still be working on it, so it is told even when a person did that.
+    const claimTakenOff = ['claimed', 'blocked'].includes(settledStatus) && !task.claimedBy
+      && ['pending', 'claimed'].includes(String(task.status));
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
       const installKey = `${String(install.agentName || '').toLowerCase()}::${String(install.instanceId || 'default')}`;
       if (actorKey && installKey === actorKey) return null;
@@ -502,7 +506,7 @@ export async function notifyPodAgents(
           (seatMatchesAssignee(install, task.assignee) && 'assignee')
           || (seatHoldsClaim(install, currentHolder) && 'claimant')
           || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
-          || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+          || ((wakePreviousOwner || claimTakenOff) && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
           // Whoever settled the row is told even when a person puts it back.
           || (reopened.length > 0 && 'prevClaimant')
         ))
@@ -537,7 +541,7 @@ export async function notifyPodAgents(
           dep: taskId,
           depTitle: oneLine(title, 80),
           prUrl: task.prUrl ? oneLine(task.prUrl, 300) : null,
-          notes: oneLine(task.notes, HAND_BACK_MAX) || null,
+          result: oneLine(task.result, HAND_BACK_MAX) || null,
         }));
       try {
         if (!wakeReason) {

@@ -540,11 +540,14 @@ test('runtime editor writes environment controls through the shared settings hoo
     if (url.includes('/grants')) return Promise.resolve({ data: { grants: [] } });
     // F659: the owner's options read answers, so the hand-over row closes the list.
     if (url === '/api/ownership-transfers/options') return Promise.resolve({ data: { candidates: [], pending: null } });
+    // F818: so does what a delete would touch, and that row comes last.
+    if (url.endsWith('/deletion')) return Promise.resolve({ data: { pods: 1, dms: 0 } });
     return Promise.resolve({ data: [] });
   });
   renderPage();
   const model = await screen.findByLabelText('model');
   await screen.findByTestId('hand-over-nobody');
+  await screen.findByTestId('agent-delete');
   await screen.findByRole('heading', { name: /^Wake/ });
   await screen.findByRole('region', { name: 'Policy' });
   // Headings and row labels, in document order. The Wake title carries its tooltip text, so match it by prefix.
@@ -553,7 +556,7 @@ test('runtime editor writes environment controls through the shared settings hoo
   // Design artboard: Wake, then ONE Identity & access list in the frame's row order. This roster
   // read carries no connection signal, so the Connection row stays to say so.
   expect(sections.filter((text) => !text.startsWith('Wake'))).toEqual([
-    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs', 'Hand it to someone',
+    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs', 'Hand it to someone', 'Delete agent',
   ]);
   expect(sections[0].startsWith('Wake')).toBe(true);
   // None of the old section headings remain.
@@ -1548,6 +1551,24 @@ describe('one Identity & access list (d215 frame)', () => {
       await waitFor(() => expect(
         within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),
       ).toEqual(['Ben']));
+    });
+
+    // F818: the page has nothing left to manage, so it says what happened and leads out.
+    test('deleting the agent replaces the page with what happened and a way to your team', async () => {
+      const base = fleet({ state: 'connected' });
+      axios.get.mockImplementation((url, ...rest) => (
+        url.endsWith('/deletion') ? Promise.resolve({ data: { pods: 1, dms: 0 } }) : base(url, ...rest)
+      ));
+      axios.post.mockResolvedValue({ data: { deleted: true, memoryCleared: false } });
+      renderPage();
+      const fold = await screen.findByTestId('agent-delete');
+      fireEvent.click(within(fold).getByRole('button', { name: 'Delete agent' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete agent' }));
+      const done = await screen.findByTestId('agent-deleted');
+      expect(done).toHaveTextContent('Maya is deleted');
+      expect(done).toHaveTextContent('its memory is kept');
+      expect(within(done).getByRole('link', { name: 'Your team' })).toHaveAttribute('href', '/v2/agents');
+      expect(screen.queryByRole('heading', { name: /^Wake/ })).toBeNull();
     });
 
     test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {

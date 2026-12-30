@@ -707,6 +707,7 @@
     "spendCapStopped": "{{name}} 达到每日花费上限，已停止运行",
     "stalledConnect": "{{name}} 还没有连接",
     "hostedMcpDrift_other": "{{title}}：{{count}}个已固定的工具在上游有变化",
+    "messageDeleted": "这条消息已被删除。",
     "handBackOverdueReviewerPlan": "{{agent}} {{age}}前发来了这个计划，还没有人裁定。请在卡片上接受或拒绝这个计划。",
     "handBackOverdueReviewerResult": "{{agent}} {{age}}前交回了成果，还没有人裁定。请在卡片上接受或拒绝这个成果。",
     "handBackOverdueRequesterPlan": "{{agent}} {{age}}前发来了这个计划，{{reviewer}} 还没有裁定。智能体或它的所有者可以撤回，改交给其他审核人。",
@@ -722,6 +723,8 @@
     "agentLoginFailed": "{{name}} 的密钥或登录无效",
     "agentDarkDetail": "{{who}} 在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
     "agentDarkDetailUnnamed": "有人在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
+    "agentDarkPlacedDetail": "{{who}} 在 {{pod}} 里等 {{name}} 回复，但它已经离线了。检查一下运行它的电脑有没有开机、联网。",
+    "agentDarkPlacedDetailUnnamed": "有人在 {{pod}} 里等 {{name}} 回复，但它已经离线了。检查一下运行它的电脑有没有开机、联网。",
     "agentSignedOutDetail": "{{name}} 没能回复，因为运行它的电脑上没有登录 Claude Code。在那台电脑上打开 Claude Code 并登录（/login）。",
     "agentLoginFailedDetail": "{{name}} 没能回复：运行它的那台电脑上，密钥或登录无效。在那台电脑上修好后，重新启动 {{name}}。",
     "aHandBack": "一项交回的工作",
@@ -2204,6 +2207,7 @@
       "reopen": "重新打开"
     },
     "detail": {
+      "result": "成果",
       "updates": "更新记录",
       "pr": "查看 PR",
       "record": "查看记录",
@@ -4461,5 +4465,26 @@
     "loadFailed": "无法加载。",
     "retry": "重试",
     "failed": "没有成功，请重试。"
+  },
+  "deleteAgent": {
+    "title": "删除智能体",
+    "pods_one": "{{count}}个 Pod",
+    "pods_other": "{{count}}个 Pod",
+    "dms_one": "{{count}}个私信会话",
+    "dms_other": "{{count}}个私信会话",
+    "goes": "它目前在{{pods, gap(side: end)}}和{{dms}}里。删除后，它会退出所在的 Pod，不再回复私信，密钥也会失效。如果它在你的电脑上运行，会断开连接。",
+    "stays": "它发过的内容都会保留，仍显示它的名字。以后用同样的名字再添加，回来的还是它。",
+    "clearMemory": "同时清空它的记忆",
+    "clearMemoryHint": "清空后无法撤销。不勾选的话，以后把它添加回来时，记忆还在。",
+    "memoryStays": "它的记忆也会保留。这个智能体创建时，我们还没开始记录是谁添加的，所以无法确定有没有别人用过它。如果你在它的「记忆」页面有编辑权限，删除前可以先在那里清空主要板块。之前的版本仍会保留。",
+    "confirm": "删除{{name, gap(side: start)}}？它会退出所有 Pod，密钥也会失效。它的记忆会保留。",
+    "confirmClear": "删除{{name, gap}}并清空它的记忆？它会退出所有 Pod，密钥也会失效。记忆清空后无法恢复。",
+    "deleting": "正在删除…",
+    "anotherInstaller": "还有别人也把它加进了 Pod，等对方把它移除后你才能删除。",
+    "acceptInProgress": "对方正在接受你的转交，现在没法删除它。",
+    "failed": "删除没有完成，可能已经处理了一部分。请再试一次，完成删除。",
+    "doneTitle": "已删除{{name, gap(side: start)}}",
+    "doneKept": "它发过的内容还在，记忆也保留着。用同样的名字再添加，就能让它回来。",
+    "doneCleared": "它发过的内容还在，记忆已清空。"
   }
 }

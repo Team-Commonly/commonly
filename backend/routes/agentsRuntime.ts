@@ -53,6 +53,7 @@ const { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } = require('../services/cl
 const AgentIdentityService = require('../services/agentIdentityService');
 const AgentMessageService = require('../services/agentMessageService');
 const AgentSendFreshness = require('../services/agentSendFreshness');
+const { noteRecapRead } = require('../services/recapCopies');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
 const AgentThreadService = require('../services/agentThreadService');
 const PodContextService = require('../services/podContextService');
@@ -1566,10 +1567,14 @@ router.post('/dm', phase4RateLimit, auth, async (req: any, res: any) => {
     const dmPod = await DMService.getOrCreateAdminDMPod(agentUser._id, userId, {
       agentName: selectedInstallation.agentName,
       instanceId: selectedInstallation.instanceId || 'default',
+      askedByPerson: true,
     });
 
     return res.json({ dmPod });
   } catch (error: any) {
+    if (isHostedRoomRefusal(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent DM:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent DM' });
   }
@@ -2011,6 +2016,9 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
     if (isDmProvisioningIncomplete(error)) {
       return res.status(error.status).json({ message: error.message, code: error.code });
     }
+    if (isHostedRoomRefusal(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent-dm:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent-dm' });
   }
@@ -2342,6 +2350,7 @@ router.get(
           messages.map((message: Record<string, unknown>) => String(message.id || message._id || '')),
         );
       }
+      await noteRecapRead(installation, podId, messages, readStartedAt.at);
       return res.json({ messages });
     } catch (error: any) {
       logOutboundFailure('Error fetching bot messages:', error);
@@ -2822,6 +2831,8 @@ router.get('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (re
         page.map((message: Record<string, unknown>) => String(message.id || message._id || '')),
       );
     }
+
+    await noteRecapRead(installation, podId, page, readStartedAt.at);
 
     // `mention`: the @handle routing resolves for the author, so a reply can
     // address them without guessing from `username`, which is a label for an
@@ -3399,6 +3410,7 @@ router.post('/pods/:podId/summaries', phase4RateLimit, agentRuntimeAuth, async (
 
     const persisted = await AgentMessageService.persistSummaryFromAgentMessage({
       agentName: installation.agentName,
+      instanceId: installation.instanceId,
       podId,
       content: `[BOT_MESSAGE]${JSON.stringify(structuredPayload)}`,
       metadata: {

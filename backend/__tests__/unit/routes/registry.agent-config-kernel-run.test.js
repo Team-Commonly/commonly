@@ -119,6 +119,27 @@ describe('agent config PATCH — what an installer cannot write', () => {
     expect(res.body.code).toBe('kernel_run_field');
   });
 
+  // Which messages a heartbeat turn is given.
+  describe.each(['native', 'hosted'])('messagesSinceLastPost on a %s agent', (runtimeType) => {
+    it.each([true, false])('is refused to the installer (%s), and the stored value stays', async (value) => {
+      const row = installation({ runtime: { runtimeType }, messagesSinceLastPost: !value });
+      given(row);
+      const res = await patch({ messagesSinceLastPost: value });
+      expect(res.status).toBe(403);
+      expect(res.body).toMatchObject({ code: 'kernel_run_field', fields: ['config.messagesSinceLastPost'] });
+      expect(row.save).not.toHaveBeenCalled();
+      expect(row.config.get('messagesSinceLastPost')).toBe(!value);
+    });
+
+    it('is an admin\'s to change', async () => {
+      const row = installation({ runtime: { runtimeType }, messagesSinceLastPost: true });
+      given(row, 'admin');
+      const res = await patch({ messagesSinceLastPost: false });
+      expect(res.status).toBe(200);
+      expect(row.config.get('messagesSinceLastPost')).toBe(false);
+    });
+  });
+
   it.each(['user', 'admin'])('refuses config.hosted from any caller (%s): only install and provision write it', async (role) => {
     const row = installation({ runtime: { runtimeType: 'hosted' } });
     given(row, role);

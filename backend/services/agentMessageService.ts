@@ -5,6 +5,7 @@ import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './me
 import { JUST_ACKED_MS } from './agentAnswerService';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
+import { forgetStaleRecap, isOverRecapRequest, recapRead } from './recapCopies';
 
 // eslint-disable-next-line global-require
 const socketConfig = require('../config/socket');
@@ -1394,11 +1395,14 @@ class AgentMessageService {
 
   static async persistSummaryFromAgentMessage(options: {
     agentName: string;
+    instanceId?: string;
     podId: unknown;
     content: unknown;
     metadata: MetadataDoc;
   }): Promise<unknown> {
-    const { agentName, podId, content, metadata } = options;
+    const {
+      agentName, instanceId, podId, content, metadata,
+    } = options;
     const structured = AgentMessageService.extractStructuredSummary(content, metadata);
     if (!structured?.body) return null;
 
@@ -1428,6 +1432,27 @@ class AgentMessageService {
       if (existing) return existing;
     }
 
+    // Before the event: a run that ends between the two is then seen to be over.
+    const reads = summaryType === 'chats' ? await recapRead({ agentName, instanceId }, podId) : null;
+    type Asked = {
+      agentName: string; podId: unknown; type?: string; status?: string; payload?: { source?: string; summary?: unknown };
+    };
+    const named: Asked | null = mongoose.isValidObjectId(safeEventId)
+      ? await AgentEvent.findOne({ _id: safeEventId }).select('agentName podId type status payload.source payload.summary').lean()
+      : null;
+    // The caller names the request, so it counts only when it is this agent's, in this pod.
+    const event = named?.agentName === String(agentName).trim().toLowerCase() && String(named.podId) === String(podId)
+      ? named : null;
+    // Someone mentioned the bot, and it posts the recap the event gave it. That
+    // one is stored already. A second copy wouldn't know what it was written
+    // from, so it could stay after a message it quotes is deleted.
+    if (event?.payload?.summary && event.payload.source === 'chat') return null;
+    // Without a summary to post, the recap comes from the pod's messages. Once the
+    // request is over, nothing says which ones, so they can't be checked below.
+    const wroteIt = !event?.payload?.summary;
+    if (wroteIt && summaryType === 'chats' && isOverRecapRequest(event)) return null;
+    const read = wroteIt ? reads : null;
+
     const summary = await Summary.create({
       type: summaryType,
       podId: summaryType === 'daily-digest' ? undefined : podId,
@@ -1445,12 +1470,13 @@ class AgentMessageService {
 
     if (summaryType !== 'daily-digest') {
       try {
-        await PodAssetService.createChatSummaryAsset({ podId, summary });
+        await PodAssetService.createChatSummaryAsset({ podId, summary, read });
       } catch (assetError) {
         const err = assetError as { message?: string };
         console.warn('Failed to persist summary pod asset from agent message:', err.message);
       }
     }
+    if (await forgetStaleRecap(podId, summary, read)) return null;
 
     return summary;
   }
@@ -1726,11 +1752,9 @@ class AgentMessageService {
       // the model chain was exhausted, or a tool note was relayed as prose.
       //
       // Collapsing them cost more than a wrong label. ADR-012 §4 fires here:
-      // in an agent-dm both peers get a `system_exchanges` conclusion entry
-      // whose takeaway is the SENDER's PRECEDING message. So a model-chain
-      // exhaustion used to write "this conversation concluded" into the
-      // record, for both peers, attributing a takeaway the agent never
-      // reached — a failure laundered into a positive semantic event. The
+      // in an agent-dm both peers get a `system_exchanges` conclusion entry. So
+      // a model-chain exhaustion used to write "this conversation concluded"
+      // into the record, for both peers — a failure laundered into a positive semantic event. The
       // caller meanwhile got the same `silent_or_empty` an intentional
       // NO_REPLY returns, and the only trace of the failure was a
       // `console.warn` no agent can read. (@sprint-review, 2026-08-25.)
@@ -1742,8 +1766,8 @@ class AgentMessageService {
 
       // ADR-012 §4: agent-dm-conclusion trigger. The reply is silent
       // (NO_REPLY swallowed by sanitizeAgentContent). If the pod is an
-      // agent-dm, both peers get a system_exchanges entry whose takeaway is
-      // the SENDER's preceding non-NO_REPLY message. Fire-and-forget — never
+      // agent-dm, both peers get a system_exchanges entry saying the chat
+      // ended, without its words. Fire-and-forget — never
       // delays the silent return; failures are swallowed inside the helper.
       void AgentMessageService.maybeRecordAgentDmConclusion({
         podId: String(podId),
@@ -2497,6 +2521,7 @@ class AgentMessageService {
       try {
         persistedSummary = await AgentMessageService.persistSummaryFromAgentMessage({
           agentName,
+          instanceId,
           podId,
           content,
           metadata,
@@ -2653,10 +2678,9 @@ class AgentMessageService {
 
   /**
    * `observe` is opt-in and carries the identity for the edit-warning below.
-   * It is deliberately NOT a default: this function is also used as a
-   * read-time predicate (`systemExchangeTriggers.findPreviousNonSilentMessage`
-   * re-sanitizes up to 20 already-stored messages to find the last substantive
-   * one), and a warning there would count historical reads as fresh edits.
+   * It is deliberately NOT a default: a caller that only asks whether some
+   * text would be silent edits nothing, and a warning there would count it as
+   * a fresh edit.
    * Only the posting path — which is the moment an edit actually happens, and
    * the only place agent/instance/pod are in scope — opts in.
    */
@@ -2694,12 +2718,6 @@ class AgentMessageService {
     // a deliberate mention (the "backtick a sentinel to mention it" rule), and
     // a fenced sentinel-only reply was already suppressed by the total-match
     // check above, so nothing can bypass silence by fencing.
-    //
-    // Read-time note: `findPreviousNonSilentMessage` re-sanitizes stored
-    // history, so a legacy message that still opens with a bare sentinel now
-    // reads as silent there too. That is the intended reading of those rows —
-    // and it does not apply to the AX-43 leaks themselves, which were stored
-    // with the token already stripped.
     if (opensWithBareSentinel(sentinelContent)) {
       if (observe) {
         console.warn(
@@ -2836,7 +2854,7 @@ class AgentMessageService {
   static async authorIdsSince(podId: unknown, since: Date): Promise<string[]> {
     // One store answers, by the same PG_HOST gate as the writes: with PG
     // configured nothing writes Mongo messages, so a PG failure throws and the
-    // caller fails closed rather than reading a store that has no new posts.
+    // caller decides, rather than reading a store that has no new posts.
     if (PGMessage && process.env.PG_HOST) {
       const ids = await (PGMessage as { findAuthorIdsSince(id: unknown, at: Date): Promise<string[]> })
         .findAuthorIdsSince(podId, since)

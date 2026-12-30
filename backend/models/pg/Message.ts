@@ -543,6 +543,11 @@ class Message {
     // eslint-disable-next-line global-require
     const { dropRecapsCovering } = require('../../services/summaryRetention');
     await dropRecapsCovering(edited?.pod_id, edited?.created_at);
+    if (edited) {
+      // eslint-disable-next-line global-require
+      const { updateMessageExcerpts } = require('../../services/attentionItemService');
+      await updateMessageExcerpts([edited.id, edited.legacy_mongo_id], edited.content);
+    }
     return edited;
   }
 
@@ -591,8 +596,8 @@ class Message {
     const { dropRecapsCovering } = require('../../services/summaryRetention');
     await dropRecapsCovering(deleted?.pod_id, deleted?.created_at);
     // eslint-disable-next-line global-require
-    const { resolve } = require('../../services/attentionItemService');
-    await resolve('message', pgId);
+    const { dropMessageExcerpts } = require('../../services/attentionItemService');
+    await dropMessageExcerpts([pgId, deleted?.legacy_mongo_id]);
     return deleted;
   }
 
@@ -601,8 +606,8 @@ class Message {
     const result = await (pool as PgPool).query(query, [podId]);
     const rows = (result.rows as unknown as MessageRow[]).map(withoutActor);
     // eslint-disable-next-line global-require
-    const { resolveMany } = require('../../services/attentionItemService');
-    await resolveMany('message', rows.map((row) => row.id));
+    const { dropMessageExcerpts } = require('../../services/attentionItemService');
+    await dropMessageExcerpts(rows.flatMap((row) => [row.id, row.legacy_mongo_id]));
     return rows;
   }
 
@@ -760,29 +765,27 @@ class Message {
     const unclosed: string[] = cards.length > 0 ? await endRunRequestsWithCards(cards) : [];
     const spare = unclosed.length > 0
       ? ` AND id NOT IN (${unclosed.map((_, i) => `$${params.length + i + 1}::int`).join(', ')})` : '';
-    const query = `DELETE FROM messages WHERE ${expiring}${spare} RETURNING id, pod_id, created_at`;
+    const query = `DELETE FROM messages WHERE ${expiring}${spare} RETURNING id, legacy_mongo_id, pod_id, created_at`;
     const result = await (pool as PgPool).query(query, [...params, ...unclosed]);
     await endRunRequestsWithoutCards(cutoff);
     const deleted = typeof result.rowCount === 'number'
       ? result.rowCount
       : (Array.isArray(result.rows) ? result.rows.length : 0);
     // eslint-disable-next-line global-require
-    const { resolveMany } = require('../../services/attentionItemService');
-    await resolveMany('message', (result.rows || []).map((row) => row.id));
+    const { dropMessageExcerpts } = require('../../services/attentionItemService');
+    await dropMessageExcerpts((result.rows || []).flatMap((row) => [row.id, row.legacy_mongo_id]), { aged: true });
 
-    // F819: once per pod, with the span of what it lost.
-    const lost = new Map<string, { oldest: Date; newest: Date }>();
+    // F819: once per pod, with when each message it lost was posted.
+    const lost = new Map<string, Date[]>();
     ((result.rows || []) as unknown as Array<{ pod_id: string; created_at: Date }>).forEach((row) => {
-      const span = lost.get(row.pod_id) || { oldest: row.created_at, newest: row.created_at };
-      if (row.created_at < span.oldest) span.oldest = row.created_at;
-      if (row.created_at > span.newest) span.newest = row.created_at;
-      lost.set(row.pod_id, span);
+      const times = lost.get(row.pod_id);
+      if (times) times.push(row.created_at); else lost.set(row.pod_id, [row.created_at]);
     });
     // eslint-disable-next-line global-require
     const { dropRecapsCovering } = require('../../services/summaryRetention');
-    for (const [podId, span] of lost) {
+    for (const [podId, times] of lost) {
       // eslint-disable-next-line no-await-in-loop
-      await dropRecapsCovering(podId, span.oldest, span.newest);
+      await dropRecapsCovering(podId, times);
     }
 
     // Repair before returning. Deleting a thread root orphans everything below
@@ -910,6 +913,46 @@ class Message {
       [String(podId), since],
     );
     return (result.rows as Array<{ user_id: string }>).map((r) => String(r.user_id));
+  }
+
+  // What people wrote in the pod since this user's own last post there: when
+  // that was (null if never), how many messages, and the newest `limit` of them,
+  // oldest first. An agent's posts, system lines and empty rows aren't counted.
+  // One statement, so the three agree, and the start is compared as stored: a
+  // JS Date would cut its microseconds. Throws.
+  static async findFromPeopleSinceOwnPost(
+    podId: unknown,
+    ownUserId: unknown,
+    limit: number,
+  ): Promise<{ since: Date | null; total: number; messages: FormattedMessage[] }> {
+    const result = await (pool as PgPool).query(
+      `SELECT own.last_at, found.*
+         FROM (SELECT MAX(created_at) AS last_at
+                 FROM messages
+                WHERE pod_id = $1 AND user_id = $2 AND message_type != 'system') own
+         LEFT JOIN LATERAL (
+           SELECT m.id, m.legacy_mongo_id, m.pod_id, m.user_id, m.content, m.message_type, m.payload,
+                  m.created_at, u.username, u.is_bot, COUNT(*) OVER () AS total
+             FROM messages m
+             JOIN users u ON m.user_id = u._id
+            WHERE m.pod_id = $1 AND (own.last_at IS NULL OR m.created_at > own.last_at)
+              AND m.message_type != 'system' AND u.is_bot IS NOT TRUE AND m.content <> ''
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT $3
+         ) found ON TRUE
+        ORDER BY found.created_at DESC, found.id DESC`,
+      [String(podId), String(ownUserId), limit],
+    );
+    type Row = MessageRow & { last_at: Date | string | null; total: string | number | null };
+    const rows = result.rows as unknown as Row[];
+    const since = rows[0]?.last_at;
+    // With nothing found there is still one row, holding only the start.
+    const found = rows.filter((row) => row.id !== null);
+    return {
+      since: since ? new Date(since) : null,
+      total: Number(found[0]?.total || 0),
+      messages: found.reverse().map(formatMessage),
+    };
   }
 
   static async findMostRecentPodActivity(

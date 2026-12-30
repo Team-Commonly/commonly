@@ -8,6 +8,8 @@
 //   - agent-dm-loop-trip  : bot-loop guard tripped in an agent-dm pod
 //   - task-completed      : task transitioned to `completed`
 //
+// A built-in agent every pod shares gets none of them (agentNames.keepsNoMemory).
+//
 // Cross-pod-mention is reserved for v1.x (see ADR-012 §4 + §Open questions).
 
 import mongoose from 'mongoose';
@@ -15,7 +17,13 @@ import mongoose from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 import { appendSystemExchange, truncateTakeaway } from './agentMemoryService';
+import { keepsNoMemory } from './agentNames';
 import { resolveAssigneeAgent } from './taskAssigneeService';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentIdentityService = require('./agentIdentityService');
 
 interface AgentMember {
   agentName: string;
@@ -89,12 +97,31 @@ async function resolveAgentMembers(podId: string): Promise<{
   return { podType: pod.type, podName: pod.name, agents };
 }
 
+// F818: an agent that was deleted stays a member of its DMs, and a memory its
+// owner cleared must not start again there. It isn't running to learn from the
+// entry either. A lookup that fails doesn't say it was deleted, so the entry is
+// still written.
+const isGone = async ({ agentName, instanceId }: AgentMember): Promise<boolean> => {
+  try {
+    return await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(agentName), instanceId);
+  } catch (err) {
+    console.warn('[system-exchange] install lookup failed, writing the entry anyway:', (err as Error).message);
+    return false;
+  }
+};
+
 // Build a human-readable surfaceLabel for an entry. Format mirrors the design
 // in ADR-012 §1: "<podType>:<podName>" when name is set, else "<podType>:<podId>".
 function surfaceLabelFor(podType: string | undefined, podName: string | undefined, podId: string): string {
   const type = podType || 'pod';
   const tail = podName && podName.trim() ? podName.trim() : String(podId).slice(0, 8);
   return `${type}:${tail}`;
+}
+
+/** What a finished direct chat's note says: who it was with, never what was said. */
+export function dmConclusionTakeaway(others: AgentMember[]): string {
+  const names = others.map((p) => `@${p.instanceId !== 'default' ? p.instanceId : p.agentName}`);
+  return truncateTakeaway(`Direct chat with ${names.join(', ')} ended`);
 }
 
 interface RecordAgentDmConclusionArgs {
@@ -104,73 +131,14 @@ interface RecordAgentDmConclusionArgs {
   ts?: Date;
 }
 
-// Look up the most recent non-NO_REPLY message from a specific user in a pod.
-// PG-first (matches how the bot-loop guard reads message history); falls back
-// silently if PG is unavailable, with the takeaway degrading to the kind-only
-// literal. NO_REPLY-only messages and bare empty strings are skipped — we want
-// the last *substantive* turn from this sender.
-//
-// Filters at the SQL level by user_id so a noisy DM with frequent cross-talk
-// doesn't push the sender's prior substantive turn outside the scan window.
-export async function findPreviousNonSilentMessage(podId: string, senderUserId: string): Promise<string | null> {
-  try {
-    // Lazy require to avoid pulling pg config at module-load time in unit tests.
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { pool } = require('../config/db-pg') as {
-      pool?: {
-        query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
-      };
-    };
-    if (!pool || typeof pool.query !== 'function') return null;
-    // user_id-scoped scan, most-recent-first; 20 rows is generous for "most
-    // recent substantive turn from THIS sender" since irrelevant turns are
-    // already excluded by the WHERE clause. A pure NO_REPLY row collapses to
-    // empty after stripping, so we keep iterating in JS.
-    const result = await pool.query(
-      `SELECT content FROM messages
-       WHERE pod_id = $1 AND user_id = $2 AND message_type <> 'system'
-       ORDER BY created_at DESC
-       LIMIT 20`,
-      [podId, senderUserId],
-    );
-    if (!result?.rows || result.rows.length === 0) return null;
-    // Lazy require AgentMessageService for sanitizeAgentContent — single source
-    // of truth for "is this a substantive reply?" Keeps NO_REPLY semantics in
-    // sync with the swallow logic in postMessage.
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const AMS = require('./agentMessageService') as {
-      AgentMessageService?: { sanitizeAgentContent?: (s: unknown) => string };
-      default?: { sanitizeAgentContent?: (s: unknown) => string };
-    };
-    const sanitize = (
-      AMS.AgentMessageService?.sanitizeAgentContent
-      ?? AMS.default?.sanitizeAgentContent
-    );
-    for (const m of result.rows) {
-      const raw = typeof m?.content === 'string' ? (m.content as string) : String(m?.content ?? '');
-      const trimmed = raw.trim();
-      const cleaned = typeof sanitize === 'function'
-        ? sanitize(raw)
-        : (/^(?:NO_REPLY\s*)+$/.test(trimmed) ? '' : trimmed);
-      if (cleaned) return cleaned;
-    }
-    return null;
-  } catch (err) {
-    console.warn('[system-exchange] findPreviousNonSilentMessage failed:', (err as Error).message);
-    return null;
-  }
-}
-
 // ADR-012 §4: agent-dm-conclusion — fired when an agent's reply is NO_REPLY
 // (the entire reply) in an agent-dm pod. Both peers' memory envelopes get
 // the entry — pixel reads pixel's record, codex reads codex's. Same event,
 // two private records (ADR-012 §6).
 //
-// Listener vs speaker disambiguation: the speaker's takeaway is the verbatim
-// prior content. The listener's takeaway is prefixed with `@<peer>:` so that
-// reading the entry later doesn't suggest the listener spoke those words.
-// Splitting into two kinds was an alternative; keeping one kind + role-shaped
-// takeaway lets the digest builder render uniformly without a kind-table.
+// The note says who the chat was with; `ts` and `surfacePodId` say when and
+// where. It never carries what was said: the note stays in memory after the
+// message, or the whole pod, is gone.
 export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs): Promise<void> {
   const { podId, senderAgentName, senderInstanceId, ts = new Date() } = args;
   try {
@@ -195,46 +163,12 @@ export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs)
 
     const surfaceLabel = surfaceLabelFor(podType, podName, podId);
 
-    // Find the sender's User._id so we can locate their previous message.
-    // Use the top-level User import (Mongoose model is properly typed) rather
-    // than re-requiring it lazily — avoids the TS2347 "untyped function calls
-    // may not accept type arguments" warning on .lean<...>().
-    let previousContent: string | null = null;
-    try {
-      const senderUser = await User.findOne({
-        'botMetadata.agentName': senderName,
-        'botMetadata.instanceId': senderInst,
-        isBot: true,
-      })
-        .select('_id')
-        .lean<{ _id: unknown } | null>();
-      if (senderUser?._id) {
-        previousContent = await findPreviousNonSilentMessage(String(podId), String(senderUser._id));
-      }
-    } catch (err) {
-      console.warn('[system-exchange] sender lookup failed:', (err as Error).message);
-    }
-
-    // Takeaway derivation — verbatim previous content, head-truncated. v1
-    // skips multi-turn condensation (see ADR-012 §4). When no prior content
-    // exists (fresh DM, PG unavailable), fall back to a kind-only literal.
-    const speakerTakeaway = previousContent && previousContent.trim()
-      ? truncateTakeaway(previousContent.trim())
-      : 'agent-dm concluded (no prior content captured)';
-
     // Write to BOTH peers. Each peer's `peers` field lists the OTHER agents.
-    // Speaker gets the verbatim takeaway; listener(s) get a `@peer:`-prefixed
-    // version so the entry reads as "what the other side said" — eliminates
-    // the "why does my memory say I shipped X when I didn't?" failure mode.
-    const writes = agents.map(async (a) => {
-      const isSpeaker = a.agentName === senderName && a.instanceId === senderInst;
-      const peers = agents
-        .filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId))
-        .map((p) => p.instanceId);
-      const speakerLabel = senderInst && senderInst !== 'default' ? senderInst : senderName;
-      const takeaway = isSpeaker
-        ? speakerTakeaway
-        : truncateTakeaway(`@${speakerLabel}: ${speakerTakeaway}`);
+    const writes = agents.filter((a) => !keepsNoMemory(a.agentName)).map(async (a) => {
+      if (await isGone(a)) return;
+      const others = agents.filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId));
+      const peers = others.map((p) => p.instanceId);
+      const takeaway = dmConclusionTakeaway(others);
       const result = await appendSystemExchange({
         agentName: a.agentName,
         instanceId: a.instanceId,
@@ -300,7 +234,8 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
     // still observable there; what is suppressed is only the memory append.
     const LOOP_TRIP_DEDUPE_WINDOW_MS = 6 * 60 * 60 * 1000;
 
-    const writes = agents.map(async (a) => {
+    const writes = agents.filter((a) => !keepsNoMemory(a.agentName)).map(async (a) => {
+      if (await isGone(a)) return;
       const peers = agents
         .filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId))
         .map((p) => p.instanceId);
@@ -362,7 +297,7 @@ export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promis
     // which tells apart agents sharing an agentName such as 'openclaw'. A name
     // two agents share picks neither.
     const agent = await resolveAssigneeAgent(String(podId), assignee);
-    if (!agent) return;
+    if (!agent || keepsNoMemory(agent.agentName) || await isGone(agent)) return;
     const { podType, podName } = await resolveAgentMembers(String(podId));
     const assigneeLower = agent.agentName.toLowerCase();
     const { instanceId } = agent;

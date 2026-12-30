@@ -320,6 +320,17 @@ describe('close', () => {
     expect(out.lines[0]).toBe('TASK-669  done  P1  wren  gap fix');
   });
 
+  test('sends the result as the notes that /complete saves beside the request', async () => {
+    const api = fakeApi(() => ({ json: { task: row({ status: 'done' }) } }));
+    expect(await runTaskClose('669', { pod: POD, result: 'Fixed, with a test' }, depsFor(api.fetchImpl, sink()))).toBe(0);
+    expect(api.calls[0].body).toEqual({ notes: 'Fixed, with a test' });
+
+    const out = sink();
+    expect(await runTaskClose('669', { pod: POD, result: ' ' }, depsFor(api.fetchImpl, out))).toBe(1);
+    expect(out.errors[0]).toContain('--result');
+    expect(api.calls).toHaveLength(1);
+  });
+
   test('a seat that is neither creator nor holder gets the 409 as one plain line', async () => {
     // Complete answers with the lease helper's refusal (tasksApi.ts, leaseRefusalForWrite).
     const api = fakeApi(() => ({

@@ -63,7 +63,9 @@ import type {
   OwnershipTransferRecord, OwnershipTransferStarter,
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
-import { installationIdentityFilter } from './agentInstallationIdentity';
+import {
+  IDENTITY_COLLATION, installationIdentityFilter, installationIdentityFilterForNames,
+} from './agentInstallationIdentity';
 import { hadAnotherPerson } from './agentHolder';
 import { isPlatformAgent } from './agentNames';
 import { recheckDirectChatViewers } from './sessionSocketService';
@@ -83,6 +85,8 @@ const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AccountDeletion = require('../models/AccountDeletion');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentMemory = require('../models/AgentMemory');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
@@ -101,7 +105,7 @@ const RELEASED_BINDING = {
 
 /** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
-/** How long an admin's retirement holds the agent against a handover. */
+/** How long a retirement or a delete holds the agent against a handover. */
 const RETIRE_HOLD_MS = ACCEPT_LEASE_MS;
 
 /**
@@ -281,7 +285,6 @@ export const NOTICE_GRACE_MS = 2 * 60 * 1000;
 const DM_TYPES: Set<string> = AgentIdentityService.DM_POD_TYPES_GUARD;
 /** Pods with no owner to hand over: DMs, and an agent's admin channel. */
 const UNOWNED_POD_TYPES: Set<string> = new Set([...DM_TYPES, 'agent-admin']);
-const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
 const HOLDS_OWNER_RUNTIME_SECRET = Object.keys(OWNER_RUNTIME_SECRETS).map((path) => ({ [path]: { $exists: true } }));
 
 export class OwnershipTransferError extends Error {
@@ -448,7 +451,7 @@ const missingFrom = (pods: PodSnapshot[], userId: unknown): string[] => (
   pods.filter((pod) => !isListedPodMember(pod, userId)).map((pod) => String(pod._id))
 );
 
-const agentContext = async (agentName: string, instanceId: string) => {
+export const agentContext = async (agentName: string, instanceId: string) => {
   const raw = String(agentName || '').trim();
   if (!raw) fail(400, 'invalid_request', 'agentName is required');
   // A legacy alias and its canonical name load the same bot and rows, so the
@@ -954,6 +957,9 @@ const acceptAgent = async (transfer: Transfer) => {
     // no request from the recipient behind it, and their account may have
     // been suspended or set to be deleted since. A run past the move finishes.
     if (!(await livePerson(to))) return fail(409, 'recipient_not_eligible', 'The person this was offered to can no longer take it');
+    // Taken out of every pod since, or deleted by its owner (F818): there is
+    // nothing to hand over, as when an offer starts.
+    if (!podRows.length) return fail(409, 'agent_in_no_pod', 'This agent isn\'t in a pod any more');
     // The recipient isn't exempt: a pod row they added after the offer would
     // lose its keys and binding to the steps below.
     if (otherInstallers(bot, podRows, from).length) {
@@ -1047,6 +1053,18 @@ const acceptAgent = async (transfer: Transfer) => {
     // change of owner moves it once. It clears the binding again, in case the
     // last owner bound a computer while the steps above ran.
     if (!moved && await stillTheirs()) {
+      // Its memory comes along. Each record takes this run's generation first,
+      // which keeps it from a delete by the last owner that is still on its
+      // way: that one clears a record only as it was read (agentDeletionService),
+      // and no record read before this carries this number. The write time moves
+      // too, but two servers' clocks can give the same one.
+      await AgentMemory.updateMany(
+        {
+          ...installationIdentityFilterForNames(AgentIdentityService.identityNames(name), instance),
+          ownershipFence: { $not: { $gt: generation } },
+        },
+        { $set: { ownershipFence: generation, updatedAt: new Date() } },
+      ).collation(IDENTITY_COLLATION);
       const movedNow = await User.updateOne(lastOwners, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } });
       if (!movedNow.modifiedCount) {
         const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
@@ -1626,6 +1644,89 @@ export const transferOptions = async (input: {
 // ---------------------------------------------------------------------------
 // Admin: retire an agent whose owner is gone, with nobody to hand it to
 
+/** An agent held against a handover: the fence generation this hold stamped. */
+export type AgentHold = {
+  bot: { _id: unknown; botMetadata?: { ownerUserId?: unknown } }; name: string; instance: string;
+  generation: number; ours: { _id: unknown; ownershipFence: number };
+};
+
+/**
+ * Holds the agent while `run` ends its access, and only if its owner is still
+ * the one on the record the caller read. The generation is above every
+ * handover run already under way, so none of them can move the agent once
+ * this lands, and a later one can't start moving it while the hold lasts.
+ * Clearing the binding and ending the keys of an agent that changed hands in
+ * between would cut off its new owner. Shared by an admin's retirement and an
+ * owner's delete (agentDeletionService).
+ */
+export const withAgentHeld = async <T>(
+  { bot, name, instance }: Pick<AgentHold, 'bot' | 'name' | 'instance'>,
+  run: (hold: AgentHold) => Promise<T>,
+): Promise<T> => {
+  const generation = await transfers.nextGeneration();
+  // The owner on record as read (none, for an agent whose only installer
+  // stands in as its owner).
+  const sameOwner = bot.botMetadata?.ownerUserId
+    ? { 'botMetadata.ownerUserId': String(bot.botMetadata.ownerUserId) }
+    : { 'botMetadata.ownerUserId': { $in: [null] } };
+  const held = await User.updateOne(
+    { _id: bot._id, ...sameOwner, ownershipFence: { $not: { $gt: generation } } },
+    { $set: { ownershipFence: generation, retiringUntil: new Date(Date.now() + RETIRE_HOLD_MS) } },
+    { timestamps: false },
+  );
+  if (!held.matchedCount) {
+    if (await User.exists({ _id: bot._id, ...sameOwner })) {
+      return fail(409, 'accept_in_progress', 'Someone is accepting this agent right now');
+    }
+    return fail(409, 'owner_changed', 'This agent\'s owner changed in the meantime');
+  }
+  const ours = { _id: bot._id, ownershipFence: generation };
+  try {
+    return await run({
+      bot, name, instance, generation, ours,
+    });
+  } finally {
+    await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
+      console.error('[ownership] ending the hold on an agent failed; it runs out on its own:', error.message);
+    });
+  }
+};
+
+/**
+ * Releases a held agent's computer and ends its keys. `mayEnd` is the
+ * caller's own check that they should still end (it throws if not), made
+ * before the binding goes and again once the keys are read.
+ */
+export const endHeldAgentAccess = async (hold: AgentHold, mayEnd?: () => Promise<void>): Promise<void> => {
+  const {
+    bot, name, instance, generation, ours,
+  } = hold;
+  await mayEnd?.();
+  await User.updateOne(ours, { $set: RELEASED_BINDING });
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const tokens = require('../routes/registry/tokens');
+  // The keys are read, then the hold is checked, then exactly those keys
+  // end. Past the hold, a handover may move the agent and its new owner may
+  // make keys; a hold that still stands after the read means no handover
+  // had stamped by then, so every key read is the last owner's. However
+  // long the revoke then waits, a key made after the read is never ended.
+  const read = await tokens.readIdentityTokens(name, instance);
+  if (!(await User.exists({ ...ours, retiringUntil: { $gt: new Date() } }))) {
+    return fail(409, 'retire_interrupted', 'Stopping this agent took too long, so its keys were left alone. Try again.');
+  }
+  await mayEnd?.();
+  await tokens.revokeIdentityTokensRead(read);
+  // Its sockets drop only while it is still held by this run: a new owner's
+  // connection is left alone.
+  if (await User.exists(ours)) tokens.disconnectIdentity(name, instance);
+  // A handover that stopped between marking the profiles and clearing them,
+  // and was then refused (this hold raised the fence past it), would leave
+  // them refused for good. This clears through its own generation, and only
+  // while the agent is still held by this run.
+  if (await User.exists(ours)) await stampAgentProfiles(bot._id, name, instance, 'handoverClearedThrough', generation);
+  return undefined;
+};
+
 /**
  * An agent whose owner is gone stops running: the binding is released and
  * every runtime credential revoked. Its identity, memory, memberships and
@@ -1646,58 +1747,7 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
       return fail(409, 'owner_unknown', 'This agent has no owner on record, and someone who installed it is still here');
     }
   }
-  // The agent is held while the access ends, and only while its owner is
-  // still the one read above. The generation is above every handover run
-  // already under way, so none of them can move the agent once this lands,
-  // and a later one can't start moving it while the hold lasts. Clearing the
-  // binding and ending the keys of an agent that changed hands in between
-  // would cut off its new owner.
-  const generation = await transfers.nextGeneration();
-  // The owner on record as read (none, for an agent whose only installer
-  // stands in as its owner).
-  const sameOwner = bot.botMetadata?.ownerUserId
-    ? { 'botMetadata.ownerUserId': String(bot.botMetadata.ownerUserId) }
-    : { 'botMetadata.ownerUserId': { $in: [null] } };
-  const held = await User.updateOne(
-    { _id: bot._id, ...sameOwner, ownershipFence: { $not: { $gt: generation } } },
-    { $set: { ownershipFence: generation, retiringUntil: new Date(Date.now() + RETIRE_HOLD_MS) } },
-    { timestamps: false },
-  );
-  if (!held.matchedCount) {
-    if (await User.exists({ _id: bot._id, ...sameOwner })) {
-      return fail(409, 'accept_in_progress', 'Someone is accepting this agent right now');
-    }
-    return fail(409, 'owner_changed', 'This agent\'s owner changed while it was being retired');
-  }
-  const ours = { _id: bot._id, ownershipFence: generation };
-  try {
-    await User.updateOne(ours, { $set: RELEASED_BINDING });
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const tokens = require('../routes/registry/tokens');
-    // The keys are read, then the hold is checked, then exactly those keys
-    // end. Past the hold, a handover may move the agent and its new owner may
-    // make keys; a hold that still stands after the read means no handover
-    // had stamped by then, so every key read is the last owner's. However
-    // long the revoke then waits, a key made after the read is never ended.
-    const read = await tokens.readIdentityTokens(name, instance);
-    if (!(await User.exists({ ...ours, retiringUntil: { $gt: new Date() } }))) {
-      return fail(409, 'retire_interrupted', 'Retiring this agent took too long, so its keys were left alone. Try again.');
-    }
-    await tokens.revokeIdentityTokensRead(read);
-    // Its sockets drop only while it is still this retirement's: a new owner's
-    // connection is left alone.
-    if (await User.exists(ours)) tokens.disconnectIdentity(name, instance);
-    // A handover that stopped between marking the profiles and clearing them,
-    // and was then refused (this hold raised the fence past it), would leave
-    // them refused for good. Retiring clears through its own generation, and
-    // only while the agent is still this retirement's. It runs only once the
-    // owner on record is gone, so no owner present loses a save to it.
-    if (await User.exists(ours)) await stampAgentProfiles(bot._id, name, instance, 'handoverClearedThrough', generation);
-  } finally {
-    await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
-      console.error('[ownership] ending the retirement hold failed; it runs out on its own:', error.message);
-    });
-  }
+  await withAgentHeld({ bot, name, instance }, endHeldAgentAccess);
   try {
     await recordAudit({
       action: 'ownership.agent.retire',
@@ -1729,4 +1779,7 @@ module.exports = {
   transferOptions,
   retireOrphanedAgent,
   settleNewAgentProfiles,
+  agentContext,
+  withAgentHeld,
+  endHeldAgentAccess,
 };

@@ -51,6 +51,11 @@ export const EMAIL_NOTICE = {
     subject: 'Your agent looks offline while someone waits',
     line: 'Someone is waiting on one of your agents, and it has stopped checking in. Start it again on the computer it runs on.',
   },
+  // An agent placed on a computer: the computer starts it, so there is no command to run.
+  darkPlaced: {
+    subject: 'Your agent looks offline while someone waits',
+    line: 'Someone is waiting on one of your agents, and it has stopped checking in. Check that the computer it runs on is turned on and online.',
+  },
   claude: {
     subject: 'Your agent\'s Claude Code is signed out',
     line: 'A turn failed because Claude Code isn\'t signed in on the computer your agent runs on. Open Claude Code there and sign in (/login).',
@@ -95,8 +100,12 @@ const ownerIn = async (podId: unknown, agent: AgentRow): Promise<{ ownerId: stri
  * and the sender is a person. Returns whether a row was written.
  */
 export async function noteAgentDark({
-  podId, agent, senderId, now = new Date(),
-}: { podId: unknown; agent: AgentRow; senderId: unknown; now?: Date }): Promise<boolean> {
+  podId, agent, senderId, now = new Date(), placed = false,
+}: {
+  podId: unknown; agent: AgentRow; senderId: unknown; now?: Date;
+  /** Placed on a computer ("On my computer"): its panel has no command to name. */
+  placed?: boolean;
+}): Promise<boolean> {
   const owner = await ownerIn(podId, agent);
   if (!owner) return false;
   if (senderId && isOwner(owner.owners as never, senderId)) return false;
@@ -105,7 +114,9 @@ export async function noteAgentDark({
     : null;
   const who = String(sender?.displayName || sender?.username || '').trim();
   const name = labelOf(agent);
-  const fix = 'Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.';
+  const fix = placed
+    ? 'Check that the computer it runs on is turned on and online.'
+    : 'Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.';
   const detail = who
     ? `${who} is waiting on ${name} in ${owner.podName}, and it has stopped checking in. ${fix}`
     : `Someone is waiting on ${name} in ${owner.podName}, and it has stopped checking in. ${fix}`;
@@ -123,10 +134,10 @@ export async function noteAgentDark({
     i18n: {
       title: textRef('agentDark', { name }),
       detail: who
-        ? textRef('agentDarkDetail', { who, name, pod: owner.podName })
-        : textRef('agentDarkDetailUnnamed', { name, pod: owner.podName }),
+        ? textRef(placed ? 'agentDarkPlacedDetail' : 'agentDarkDetail', { who, name, pod: owner.podName })
+        : textRef(placed ? 'agentDarkPlacedDetailUnnamed' : 'agentDarkDetailUnnamed', { name, pod: owner.podName }),
     },
-    notice: EMAIL_NOTICE.dark,
+    notice: placed ? EMAIL_NOTICE.darkPlaced : EMAIL_NOTICE.dark,
   });
 }
 

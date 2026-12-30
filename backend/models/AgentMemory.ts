@@ -72,7 +72,7 @@ export interface ISystemExchangeEntry {
   surfacePodId: string;              // where the event happened
   surfaceLabel: string;              // human-readable, e.g. "agent-dm:69f7..." or "team:Backend Tasks"
   peers: string[];                   // other instanceIds involved (excluding self)
-  takeaway: string;                  // ≤ 280 chars; verbatim metadata in v1
+  takeaway: string;                  // ≤ 280 chars; what happened, never what was said
 }
 
 export interface ISystemExchangesSection {
@@ -135,6 +135,10 @@ interface IAgentMemory extends Document {
   // memoryDigest in CAP event payload is computed against `lastSeenRevision`.
   revision?: number;
   lastSeenRevision?: number;
+  // The generation of the last handover that took this memory along
+  // (ownershipTransferService). A delete takes a record only with the one it
+  // read, so a delete from before a handover never matches after it.
+  ownershipFence?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -323,6 +327,8 @@ const agentMemorySchema = new Schema<IAgentMemory>(
     // (Phase 2). Both default to 0 so a fresh agent's first digest is empty.
     revision: { type: Number, default: 0 },
     lastSeenRevision: { type: Number, default: 0 },
+    // See the interface. Hidden, as on the agent's own account.
+    ownershipFence: { type: Number, select: false, default: undefined },
   },
   { timestamps: true },
 );

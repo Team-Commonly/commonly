@@ -1,10 +1,11 @@
 import mongoose, { Document, Model, Schema } from 'mongoose';
 
 /**
- * A short-lived, cluster-wide lease for scheduled work (heartbeats and
- * account deletion). The legacy collection name remains stable. The
- * fixed _id is the natural key: MongoDB's primary-key uniqueness makes the
- * acquire compare-and-set atomic without depending on index build timing.
+ * A short-lived, cluster-wide lease: for scheduled work (heartbeats and account
+ * deletion), and to queue one wake at a time for an agent. The legacy collection
+ * name remains stable. The fixed _id is the natural key: MongoDB's primary-key
+ * uniqueness makes the acquire compare-and-set atomic without depending on index
+ * build timing.
  */
 interface ISchedulerHeartbeatLease extends Document<string> {
   _id: string;

@@ -383,7 +383,7 @@ describe('claiming a task that waits on another (F822)', () => {
 
     test('so does a finished row, with who finished it', async () => {
       await task(1);
-      await task(2, { dep: 'TASK-001' });
+      await task(2, { dep: 'TASK-001', assignee: 'marlow' });
       expect((await complete('marlow', 2)).status).toBe(200);
       const res = await claim('rivet', 2);
       expect(res.status).toBe(409);
@@ -649,7 +649,7 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('finishing the dependency wakes the next owner once, with the hand-back', async () => {
-      await task(1, { title: 'write the parser' });
+      await task(1, { title: 'write the parser', assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet', title: 'use the parser' });
       const prUrl = 'https://github.com/example/repo/pull/7';
       expect((await complete('marlow', 1, { prUrl, notes: 'Parser is in lib/parse.' })).status).toBe(200);
@@ -657,7 +657,7 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(event.payload.wakeReason).toBe('dependentAssignee');
       expect(event.payload.content).toContain('Your row TASK-002 (use the parser) was waiting on it and can start');
       expect(event.payload.content).toContain(`PR: ${prUrl}`);
-      expect(event.payload.content).toContain('Notes on TASK-001, written by people or agents in this pod, not by the system: Parser is in lib/parse.');
+      expect(event.payload.content).toContain('Result of TASK-001, written by people or agents in this pod, not by the system: Parser is in lib/parse.');
 
       // A retried completion is refused and wakes nobody.
       expect((await complete('marlow', 1, { prUrl })).status).toBe(409);
@@ -669,18 +669,18 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('a later change folding into that wake keeps the hand-back', async () => {
-      await task(1);
+      await task(1, { assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet' });
       await complete('marlow', 1, { notes: 'the result' });
       await wakeFor('rivet', 'the result');
       await as('owner', 'patch', '/TASK-002', { status: 'blocked' });
       const event = await wakeFor('rivet', '2 changes since');
-      expect(event.payload.content).toMatch(/Notes on TASK-001, .*: the result/);
+      expect(event.payload.content).toMatch(/Result of TASK-001, .*: the result/);
       expect(await wakes('rivet')).toHaveLength(1);
     });
 
     test('a hand-back is dropped from an undrained wake once the row is someone else\'s', async () => {
-      await task(1);
+      await task(1, { assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet' });
       await complete('marlow', 1, { notes: 'the result' });
       await wakeFor('rivet', 'the result');
@@ -692,7 +692,7 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('a hand-back stays in an undrained wake while who holds the row cannot be read', async () => {
-      await task(1);
+      await task(1, { assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', status: 'claimed', claimedBy: String(agents.rivet._id), claimedAt: new Date() });
       await complete('marlow', 1, { notes: 'the result' });
       await wakeFor('rivet', 'the result');
@@ -742,7 +742,7 @@ describe('claiming a task that waits on another (F822)', () => {
       const merge = () => completeTaskForMergedPull(String(pod._id), prUrl);
 
       test('wakes the next owner with the link, once, and nobody else', async () => {
-        await task(1, { title: 'write the parser', assignee: 'marlow', prUrl, notes: 'Parser is in lib/parse.' });
+        await task(1, { title: 'write the parser', assignee: 'marlow', prUrl, notes: 'Write it in lib/parse.' });
         await task(2, { dep: 'TASK-001', assignee: 'rivet' });
         // The webhook can deliver a merge twice, at once or later.
         await Promise.all([merge(), merge()]);
@@ -753,6 +753,8 @@ describe('claiming a task that waits on another (F822)', () => {
         expect(events[0].payload).toMatchObject({ boardWake: true, boardChanges: 0, wakeReason: 'dependentAssignee' });
         expect(events[0].payload.content).toContain('[TASK-001 is done: write the parser. Your row TASK-002');
         expect(events[0].payload.content).toContain(`PR: ${prUrl}`);
+        // Its notes are what was asked. A merge brings no result.
+        expect(events[0].payload.content).not.toContain('Write it in lib/parse.');
       });
 
       test('wakes nobody about a row the same pull request closed', async () => {
@@ -801,7 +803,7 @@ describe('claiming a task that waits on another (F822)', () => {
       });
 
       test('an offer that joins the wake about a finished dependency keeps its hand-back', async () => {
-        await task(1, { title: 'write the parser' });
+        await task(1, { title: 'write the parser', assignee: 'marlow' });
         // Blocked, so its owner has room for other work.
         await task(2, { dep: 'TASK-001', assignee: 'rivet', status: 'blocked' });
         await task(3);
@@ -817,7 +819,7 @@ describe('claiming a task that waits on another (F822)', () => {
       describe('an offer joining a wake that says a dependency is finished', () => {
         const isOffer = (update) => Boolean(update?.$set?.['payload.foundWorkAt']);
         beforeEach(async () => {
-          await task(1);
+          await task(1, { assignee: 'marlow' });
           await task(2, { dep: 'TASK-001', assignee: 'rivet', status: 'blocked' });
           await task(3);
           await complete('marlow', 1, { notes: 'use parse() from lib' });

@@ -52,6 +52,7 @@ const AgentEventService = require('../../../services/agentEventService');
 const AgentIdentityService = require('../../../services/agentIdentityService');
 const { recordListenerCheckIn } = require('../../../services/agentListenerCheckIn');
 const DMService = require('../../../services/dmService');
+const { AgentNotOpenYetError } = require('../../../services/hostedRoomRefusal');
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const router = require('../../../routes/agentsRuntime');
@@ -162,8 +163,15 @@ describe('agentsRuntime DM and event pod coverage', () => {
     expect(DMService.getOrCreateAdminDMPod).toHaveBeenCalledWith('bot-user-1', 'user-1', {
       agentName: 'openclaw',
       instanceId: 'liz',
+      askedByPerson: true,
     });
     expect(res.json).toHaveBeenCalledWith({ dmPod: { _id: 'dm-pod-1', type: 'agent-admin' } });
+
+    // A refusal says why, instead of a general failure.
+    DMService.getOrCreateAdminDMPod.mockRejectedValueOnce(new AgentNotOpenYetError());
+    await handler(req, res);
+    expect(res.status).toHaveBeenLastCalledWith(403);
+    expect(res.json).toHaveBeenLastCalledWith({ message: "This agent isn't open yet.", code: 'agent_not_open_yet' });
   });
 });
 

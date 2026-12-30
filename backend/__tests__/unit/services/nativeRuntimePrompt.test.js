@@ -90,6 +90,13 @@ describe('a hosted heartbeat with nothing to post returns NO_REPLY', () => {
     expect(out).not.toContain('Otherwise do nothing');
   });
 
+  it('a heartbeat given the messages is not sent to read the pod for them', () => {
+    const out = buildUserMessage({ type: 'heartbeat', payload: {} }, POD, { messagesGiven: true });
+    expect(out).toContain('What people wrote here since your last post is above');
+    expect(out).not.toContain('commonly_read_context');
+    expect(out).toContain('If nothing needs a post, reply with exactly NO_REPLY');
+  });
+
   it('the scheduler\'s heartbeat, as a native turn reads it, names NO_REPLY and no HEARTBEAT.md', () => {
     const podId = '6aeb8bc75a12e3e23872e765';
     const out = nativeCueFromKernel(

@@ -17,6 +17,8 @@ interface MentionAgentState {
   instanceId?: string;
   connectPodId?: string;
   noSavedKey?: boolean;
+  /** Placed on a computer, which starts it: nobody is told to connect it. */
+  placed?: boolean;
   /** A push webhook's last delivery failed: it is not a listener that went quiet. */
   deliveryError?: unknown;
   /** Used only over MCP: it reads when opened in its app and never hears a mention. */
@@ -194,6 +196,7 @@ export const useV2ThreadMentions = ({
         agentName,
         state: state.state,
         fixCommand: state.fixCommand,
+        ...(state.placed ? { placed: true } : {}),
         ...(connectLink ? { connectLink } : {}),
         ...(state.deliveryError ? { webhookFailed: true } : {}),
         ...(state.state === 'never-connected' && state.mcpOnly ? { mcpOnly: true } : {}),

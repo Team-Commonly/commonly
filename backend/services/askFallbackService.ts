@@ -40,9 +40,14 @@ const REASON_TEXT: Record<CannotRunReason, string> = {
 
 // Inline, not metadata: the host reads content. The room already carries the
 // "can't answer" line, so the host answers the ask instead of repeating it.
-const handoffFrame = (label: string, reason: CannotRunReason): string => `[${label} can't answer this `
+// An agent placed on a computer is started by it, so its next step is never a
+// command or the connect page, which is what the host tells people otherwise.
+const PLACED_NEXT_STEP = ' The computer it was placed on starts it, so there is no command to run and nothing to '
+  + 'connect. The next step is for its owner to check that the computer is turned on and online.';
+const handoffFrame = (label: string, reason: CannotRunReason, placed = false): string => `[${label} can't answer this `
   + `right now (${REASON_TEXT[reason]}), and the room already says so. You are this pod's host and the person is `
-  + 'waiting: answer them yourself if you can, or tell them plainly what to do next. This is addressed to you.]';
+  + `waiting: answer them yourself if you can, or tell them plainly what to do next.${placed ? PLACED_NEXT_STEP : ''} `
+  + 'This is addressed to you.]';
 
 /**
  * Why this agent's install in this pod can't take a turn now, with the label
@@ -53,12 +58,13 @@ const handoffFrame = (label: string, reason: CannotRunReason): string => `[${lab
  * The same verdicts the notices read, from the same helpers: stopped as
  * noteStoppedMention resolves it (the effective install, so a projection
  * inherits its parent's stop), never connected and offline from agentReach.
+ * `placed` comes with the last two when a computer starts the agent.
  */
 export async function cannotRunReason({
   podId, agentName, instanceId, now = new Date(),
 }: {
   podId: string; agentName: string; instanceId: string; now?: Date;
-}): Promise<{ reason: CannotRunReason; label: string } | null> {
+}): Promise<{ reason: CannotRunReason; label: string; placed?: true } | null> {
   const name = String(agentName).toLowerCase();
   const id = instanceId || 'default';
   const effective = await AgentEventService.resolveEffectiveInstallation(name, id, podId) as Record<string, unknown> | null;
@@ -76,8 +82,9 @@ export async function cannotRunReason({
   const reach = await agentReach({ podId, agentName: name, instanceId: id, now });
   if (!reach) return null;
   const label = AgentIdentityService.resolveAgentDisplayLabel(reach.agent, name);
-  if (reach.state === 'never-connected') return { reason: 'never-connected', label };
-  if (reach.state === 'gone-dark') return { reason: 'offline', label };
+  const placed = reach.placed ? { placed: true as const } : {};
+  if (reach.state === 'never-connected') return { reason: 'never-connected', label, ...placed };
+  if (reach.state === 'gone-dark') return { reason: 'offline', label, ...placed };
   return null;
 }
 
@@ -123,12 +130,14 @@ const firstHandoff = (key: string, nowMs: number): boolean => {
  * the person's words, ids and thread. `content` is the host's framed copy.
  */
 export async function handOffToHost({
-  podId, from, label, reason, payload: givenPayload, storedPayload, sender, excludeKeys, now = new Date(),
+  podId, from, label, reason, placed = false, payload: givenPayload, storedPayload, sender, excludeKeys, now = new Date(),
 }: {
   podId: string;
   from: { agentName: string; instanceId?: string };
   label: string;
   reason: CannotRunReason;
+  // A computer starts this agent, so the host has no command to pass on.
+  placed?: boolean;
   payload: Record<string, unknown>;
   // The stored row a delivered `payload` was rendered from. A delivered payload
   // already holds every joined message in its text (withCoalesced); the host's
@@ -196,7 +205,7 @@ export async function handOffToHost({
     type: 'chat.mention',
     payload: {
       ...ask,
-      content: `${handoffFrame(label, reason)}\n${first}`,
+      content: `${handoffFrame(label, reason, placed)}\n${first}`,
       rawContent: first,
       ...(carried.length ? { coalesced: carried } : {}),
       // The person named another agent; this ask is the host's now.

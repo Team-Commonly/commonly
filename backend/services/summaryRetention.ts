@@ -1,6 +1,8 @@
 // F819: which summaries the clean-ups must leave. A quiet pod gets no new
 // recap, so deleting its last one would leave its agents with none.
 
+import { dropRecapCopies } from './recapCopies';
+
 // eslint-disable-next-line global-require
 const Summary = require('../models/Summary');
 
@@ -47,34 +49,38 @@ export async function newestRecapIds(): Promise<unknown[]> {
  * A message was deleted or edited: the pod's chat recaps that may quote it go,
  * and the hourly run writes a new one from what's left. "May" is any recap that
  * read as far as the message (timeRange.end). Its start isn't trusted: a recap
- * stored before the bot sent one says an hour, whatever the bot had read.
+ * stored before the bot sent one says an hour, whatever the bot had read. Their
+ * copies in pod memory go too, by a rule of their own (recapCopies).
  *
- * Retention passes `newestExpired` too, since a nightly delete of old messages
- * would otherwise take every later recap with it: one that started after the
- * newest message lost never read any, so it stays. A start that is only the
- * default hour doesn't count.
+ * Retention passes a list, the time of every message it took from the pod. A
+ * nightly delete of old messages would otherwise take every later recap with it:
+ * one that started after the newest message lost never read any, so it stays. A
+ * start that is only the default hour doesn't count.
  *
  * Never throws: the message change has already happened.
  */
-export async function dropRecapsCovering(
-  podId: unknown, messageAt: unknown, newestExpired?: Date,
-): Promise<void> {
-  const at = new Date(messageAt as string | Date);
-  if (!podId || !messageAt || Number.isNaN(at.getTime())) return;
-  try {
-    // Don't hold a message delete on a buffered write while Mongo is away.
-    if (Summary.db.readyState !== 1) throw new Error('MongoDB is not connected');
-    const startedLater = {
-      'timeRange.start': { $gt: newestExpired },
-      $expr: { $ne: [{ $subtract: ['$timeRange.end', '$timeRange.start'] }, DEFAULT_WINDOW_MS] },
-    };
-    await Summary.deleteMany({
-      type: 'chats',
-      podId: String(podId),
-      'timeRange.end': { $gte: at },
-      ...(newestExpired ? { $nor: [startedLater] } : {}),
-    });
-  } catch (error) {
-    console.warn('[summary-retention] recap not dropped for pod=%s: %s', String(podId), (error as Error)?.message);
-  }
+export async function dropRecapsCovering(podId: unknown, messageAt: unknown): Promise<void> {
+  const times = [messageAt].flat().filter(Boolean).map((at) => new Date(at as string | Date))
+    .filter((at) => !Number.isNaN(at.getTime())).sort((a, b) => Number(a) - Number(b));
+  if (!podId || !times.length) return;
+  const startedLater = {
+    'timeRange.start': { $gt: times[times.length - 1] },
+    $expr: { $ne: [{ $subtract: ['$timeRange.end', '$timeRange.start'] }, DEFAULT_WINDOW_MS] },
+  };
+  const drop = async (what: string, run: () => Promise<unknown>): Promise<void> => {
+    try {
+      // Don't hold a message delete on a buffered write while Mongo is away.
+      if (Summary.db.readyState !== 1) throw new Error('MongoDB is not connected');
+      await run();
+    } catch (error) {
+      console.warn('[summary-retention] %s not dropped for pod=%s: %s', what, String(podId), (error as Error)?.message);
+    }
+  };
+  await drop('recap', () => Summary.deleteMany({
+    type: 'chats',
+    podId: String(podId),
+    'timeRange.end': { $gte: times[0] },
+    ...(Array.isArray(messageAt) ? { $nor: [startedLater] } : {}),
+  }));
+  await drop('recap copy', () => dropRecapCopies(podId, times));
 }

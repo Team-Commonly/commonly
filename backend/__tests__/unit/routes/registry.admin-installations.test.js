@@ -52,6 +52,7 @@ jest.mock('../../../routes/registry/tokens', () => ({
   revokeRuntimeTokensAfterLastUninstall: (...args) => mockRevokeAfterLastUninstall(...args),
 }));
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   resolveAgentType: jest.fn((agentName) => agentName),
   identityNames: jest.fn((agentName) => [String(agentName).toLowerCase()]),
   buildAgentUsername: jest.fn((agentName, instanceId = 'default') => (

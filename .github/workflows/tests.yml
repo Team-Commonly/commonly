@@ -367,6 +367,9 @@ jobs:
       # The provider proxy is its own package (F745), bundled into the CLI too.
       # Its node:test suite has no dependencies either.
       - run: cd packages/provider-proxy && npm test
+      # The shared-work rules (F835) against a small server in memory. No
+      # dependencies. shared-work-sim.yml runs them on the real code.
+      - run: cd packages/shared-work-sim && npm test
       # The CAP spec package (F763): the validator, the spec's coverage by the
       # probes, what it packs, and its command against a stub server. Its one
       # dependency is yaml. The backend's service tests run the same probes

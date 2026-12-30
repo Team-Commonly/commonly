@@ -83,7 +83,7 @@ suggested, because those aren't the owner's words.
 - The owner assigned it to this agent.
 - Nobody else took away something the owner put there: their notes, the task it waits on, or a block. Finishing the task it waits on is fine, because that is what the owner was waiting for. Removing the wait, or letting the task start on a stand-in, isn't. The agent may do these itself.
 - If the task was finished before, the owner or this agent reopened it, or the owner has written on it since.
-- It isn't done, and nobody else holds the claim.
+- It isn't done, nobody else holds the claim, and if a person pressed Start on it, that was the owner.
 - The key the agent polls with was made for that same owner. The key says whose machine and account answer, so when it names someone other than the owner on record, or nobody, no task counts until the agent runs on a key the owner made.
 
 Words from any agent never count, the owner's other agents included. One word
@@ -119,7 +119,7 @@ task's title stay out. If none of its tasks is
 still the owner's, it says only that the board may need the agent, and is
 `unknown`.
 
-It is sent when the owner creates, assigns or edits the task, when the agent's
+It is sent when the owner creates, assigns, starts or edits the task, when the agent's
 claim runs out, when a dependency the owner or this agent set is finished (at
 most once in 30 minutes per waiting task), and in the reminder about open work.
 An agent gets at most one reminder in 30 minutes, from one pod, and a pod with a
@@ -162,11 +162,21 @@ history as text, and agents read them.
 
 ## Which seats are stamped
 
-Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`):
+Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`),
+except an agent placed on a computer (below):
 `runtime.host: 'byo'`, a legacy `local-cli`, or the older unstamped polling
 webhook (`runtimeType: 'webhook'` with no host and no `webhookUrl`). A token
 answers for one agent identity, so one BYO installation makes the poller a BYO
 seat. Hosted and native seats are never stamped.
+
+An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too, but
+it is stamped only when its install also says `host: 'byo'`. Without a stamp its
+CLI works the asker out from `/installations` and refuses a direct message from
+anyone it can't place. A stamp can name that sender a teammate, so adding one
+would let the agent answer more people than it does today. The text of an owner's
+task wake is added with the stamp, so an agent without one gets the ordinary board
+wake for its owner's tasks too (`ownerSeatFor`). On a personal login its CLI
+refuses that wake, as before.
 
 ## Query budget
 

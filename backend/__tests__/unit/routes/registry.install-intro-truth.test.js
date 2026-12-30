@@ -208,6 +208,14 @@ describe('registry install — the intro tells the truth (F651)', () => {
     expect(deriveAgentState(installation, [], 'user-2').fixCommand).toBeUndefined();
   });
 
+  it('placed on a computer that has not started it: no "mention me" the agent can\'t hear (F844)', async () => {
+    const res = makeRes();
+    await installHandler(makeReq({ runtimeType: 'wrapper' }), res);
+
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(introPosts()).toHaveLength(0);
+  });
+
   it('gone dark at install: no hedged "may not reach me" note either', async () => {
     User.findOne.mockImplementation(botRowWith([{ lastListenedAt: new Date(Date.now() - 7 * 24 * 3600 * 1000) }]));
     const res = makeRes();

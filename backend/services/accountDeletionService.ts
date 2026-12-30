@@ -22,6 +22,7 @@ import { clearStopReportsOfOwner } from './agentStopReports';
 import { deleteUiEventsFor } from './usageEvents';
 import { deleteInvitationRequestsOf, deletePersonRecords } from './personRecordRetention';
 import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
+import { removeRecapCopies } from './recapCopies';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
@@ -367,9 +368,9 @@ const deleteRecapsOfTheirPods = async (userId: string, nameGone: boolean): Promi
     : await Message.distinct('podId', { userId });
   const podIds = wrote.map(String).filter((id) => Types.ObjectId.isValid(id));
   if (podIds.length) {
-    await Summary.deleteMany({
-      type: 'chats', podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}),
-    });
+    const theirs = { podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}) };
+    await Summary.deleteMany({ type: 'chats', ...theirs });
+    await removeRecapCopies(theirs);
   }
   // A pass counts only once the name is gone: until then a run can still read it.
   if (!nameGone) return;

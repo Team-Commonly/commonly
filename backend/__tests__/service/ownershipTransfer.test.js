@@ -4698,6 +4698,28 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
     });
 
+    test('an agent taken out of every pod after the offer can\'t change hands, though its DMs still stand', async () => {
+      const { ana, ben, seat, podA, podB } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await AgentInstallation.updateMany({ podId: { $in: [podA._id, podB._id] } }, { $set: { status: 'uninstalled' } });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect([res.status, res.body.error]).toEqual([409, 'agent_in_no_pod']);
+      expect((await transferRepo.findById(offered.id)).status).toBe('cancelled');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
+    });
+
+    test('an accept that had already moved the agent finishes, though it is in no pod by then', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const claimed = await transferRepo.claimAccepting(offered.id);
+      await transferRepo.releaseAccepting(offered.id, claimed.acceptLease);
+      await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': ben._id } });
+      await AgentInstallation.updateMany({ agentName: seat.name }, { $set: { status: 'uninstalled' } });
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect((await transferRepo.findById(offered.id)).status).toBe('accepted');
+    });
+
     test('an alias and its name are one agent: a second offer under the other name waits', async () => {
       // The one agent with an older name is the platform's, which nobody hands over; read as a person's here.
       const platform = jest.spyOn(require('../../services/agentNames'), 'isPlatformAgent').mockReturnValue(false);

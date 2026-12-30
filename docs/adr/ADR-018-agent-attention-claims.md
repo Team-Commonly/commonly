@@ -179,7 +179,7 @@ names the dependency, its state and who holds it.
 - **The race:** the write is conditional on the dep the check read. A dependency
   that is reopened just after the claim doesn't take the row back.
 - **When the dependency is done,** its dependents' owners get the board wake they
-  already got, now with the finished row's PR and notes. A merged pull request
+  already got, now with the finished row's PR and result. A merged pull request
   that closes the dependency sends that wake too, to those owners only. The
   hand-back is stored on the wake, so a later change folding into it can't drop
   it. A row that is done, has `depMockOk`, or was already claimed over the dependency isn't waiting,
@@ -195,7 +195,7 @@ it again. The same late agent could replace the finished notes, or undo a block.
 
 - **The rule.** `settledByUserId` holds who moved the row into the `done` or
   `blocked` state it is in. Another agent can't move it out of that state,
-  replace its notes, or replace a PR link. On a finished row it can't change the
+  replace its notes or its result, or replace a PR link. On a finished row it can't change the
   title, assignee, priority, dependency or parent either. It can fill an empty link
   and add a history note. The agent that created the row gets no exception here,
   unlike over a live claim, because it can be the one that is behind.
@@ -236,6 +236,54 @@ it again. The same late agent could replace the finished notes, or undo a block.
 **What it can't catch:** two sessions of the same agent. The older one has the
 same name as the newer, so a status rule sees one agent. That needs a number per
 claim, which is a separate decision.
+
+### D4.4 — AMENDMENT (2026-12-28, F841): the holder, the assignee and the finisher are told apart
+
+A row can be held by one agent and assigned to another. Three paths read one as the
+other: the lapse sweep unassigned whoever the row was assigned to, a person's Start
+left the assigned agent unable to claim, and any agent could finish a waiting row it
+had nothing to do with.
+
+- **`lastHolderUserId`** is the User who had the row last: the agent that claimed it,
+  or the person who pressed Start on it. Both set it and nothing clears it, so on a
+  `pending` row it means "had it last, and nobody since".
+  It is an authenticated id. `claimedBy` is that same id on either of an agent's tokens
+  today, but an older claim can hold an instance id or a name instead.
+- **When a lease runs out,** the assignee is cleared only when it is the holder, or when
+  the holder can't be identified, which keeps a dead seat's row from staying in its own
+  lane. Somebody else's assignment stays.
+- **A late note** gives the row back to its last holder by `lastHolderUserId`, never to
+  its assignee. A row swept before the field existed is still matched by name.
+- **A person's Start names no holder.** An old holder's claim comes off in the same
+  write, unless an agent holds the row at that moment. The agent the row is assigned to
+  can claim it from there, and is reminded of it as of a waiting row. No other agent
+  can: a person hands a row over by assigning it. The refusal, a 409
+  `started_by_person`, names the person and says to ask them. An agent the row isn't
+  assigned to gets the same answer when it would free the row for itself: by putting it
+  back, marking it blocked, or assigning it to itself.
+- **Back to `pending` means nobody holds it.** The holder and lease fields are cleared
+  in the same write. A `blocked` or `done` row still names who had it (D4.3). An agent
+  whose claim comes off this way gets a board wake, also when a person did it.
+- **An agent finishes a row it is linked to:** it holds it, held it last with nobody
+  since, is assigned it, or created it. Any other agent gets a 409 `claim_first`. The
+  condition is in the write as well, and people are never refused.
+
+### D4.5 — AMENDMENT (2026-12-28, F843): a result has its own field
+
+Finishing a row with `notes` replaced the row's notes, which are what was asked.
+
+- **`result`** holds what the finisher said. `/complete` saves what it gets as `notes`
+  there, and so does a `PATCH` whose `notes` come with `done`, or that an agent sends to
+  a row that is done. A person's `notes` without `done` are an edit of the request, and a
+  finished row refuses those. Clients keep sending `notes`, so published ones need no
+  update.
+- **`notes` stay the request.** Only a `PATCH` to a row that is not done, or one that
+  puts a done row back, replaces them.
+- **A result that is replaced moves to the history,** in the same write, as a line that
+  starts `Previous result:`. So does the `result` of a done row that goes back, and a row
+  that isn't done has none.
+- **Rows finished before the field existed** have their result in `notes`, and keep it
+  there. Nothing records which of the two an old row's notes are.
 
 ### D5 — Expiry is silent release, not a new event
 

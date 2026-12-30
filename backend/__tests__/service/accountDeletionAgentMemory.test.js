@@ -412,6 +412,26 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeInstanceOf(Date);
   });
 
+  test('a record handed over since the verdict stays, even with the write time it was judged at', async () => {
+    const { ada, workspace } = await alone();
+    const check = async (podId) => (String(podId) === String(workspace._id) ? 'solo' : 'gone');
+    const [judged] = await memoryOf('scout');
+    const realDeleteMany = AgentMemory.deleteMany.bind(AgentMemory);
+    jest.spyOn(AgentMemory, 'deleteMany').mockImplementationOnce(async (filter) => {
+      // A handover's number, and a clock that gives the same time.
+      await AgentMemory.collection.updateOne({ _id: judged._id }, { $set: { ownershipFence: 7 } });
+      return realDeleteMany(filter);
+    });
+    const identity = { agentName: 'scout', instanceId: 'default' };
+    expect(await deleteMemoryThatGoes(identity, String(ada._id), check)).toBe('changed');
+    const kept = await memoryOf('scout');
+    expect(kept).toHaveLength(1);
+    expect(kept[0].updatedAt).toEqual(judged.updatedAt);
+    // Judged again, it's read with its number, so an earlier handover doesn't keep it.
+    expect(await deleteMemoryThatGoes(identity, String(ada._id), check)).toBe('deleted');
+    expect(await memoryOf('scout')).toHaveLength(0);
+  });
+
   test('a new installer\'s write after the ledger read survives: the delete matches the record as first read',
     async () => {
       const { ada, workspace } = await alone();

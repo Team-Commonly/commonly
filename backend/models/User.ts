@@ -300,6 +300,8 @@ export interface IUser extends Document {
     byoFirstConnectionAttemptAt?: Date;
     /** First successful `commonly daemon register`, never overwritten (TASK-661). */
     byoDaemonRegisteredAt?: Date;
+    /** The one finish-connecting reminder they ever get, claimed before it is sent (connectReminderService). */
+    connectReminderAt?: Date;
     /** First "invite a teammate" card mounted, and first dismissed. */
     inviteCardShownAt?: Date;
     inviteCardDismissedAt?: Date;
@@ -659,6 +661,7 @@ const userSchema = new Schema<IUser>({
     byoListenerEligible: { type: Boolean },
     byoFirstConnectionAttemptAt: { type: Date },
     byoDaemonRegisteredAt: { type: Date },
+    connectReminderAt: { type: Date },
     inviteCardShownAt: { type: Date },
     inviteCardDismissedAt: { type: Date },
     discordCardShownAt: { type: Date },

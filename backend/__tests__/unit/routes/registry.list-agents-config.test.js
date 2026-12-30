@@ -76,6 +76,7 @@ jest.mock('../../../services/nativeOutsiderGrantPolicy', () => ({
 // with "Cannot read properties of undefined (reading 'getAgentTypeConfig')"
 // and the test sees a 500 instead of 200.
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   buildAgentUsername: jest.fn((agentName, instanceId) => `${agentName}-${instanceId}`),
   resolveAgentDisplayLabel: jest.fn((user, fallback) => user.botMetadata?.displayName || user.username || fallback),
   default: {

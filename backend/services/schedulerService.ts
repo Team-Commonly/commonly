@@ -133,8 +133,9 @@ interface DueHeartbeat {
   /** This install skips a scheduled run when its pod has nothing new. */
   onlyWhenNew: boolean;
   /**
-   * Its last run or check. Unset when there is none on record, or when the last
-   * run didn't work: that run saw nothing, so this one goes out either way.
+   * Its last run in this pod, or a minute before its last quiet check. Unset
+   * when there is neither on record, or when the last run didn't work:
+   * that run saw nothing, so this one goes out either way.
    */
   newsSince?: Date;
 }
@@ -350,7 +351,8 @@ export const FIVE_MINUTE_PASS_SCHEDULES = {
 export const SPREAD_JOB_SCHEDULES = {
   summarizer: '9 * * * *',
   externalFeed: '6,16,26,36,46,56 * * * *',
-  agentEventGc: '8,18,28,38,48,58 * * * *',
+  // AGENT_EVENT_GC_CRON: the kill test (scripts/shared-work-kill) shortens it.
+  agentEventGc: process.env.AGENT_EVENT_GC_CRON || '8,18,28,38,48,58 * * * *',
   spendAlarm: '10,25,40,55 * * * *',
   ownershipTransferExpiry: '29 * * * *',
 } as const;
@@ -655,6 +657,18 @@ class SchedulerService {
           }
         } catch (error) {
           logOutboundFailure('[waiting-email] pass failed:', error);
+        }
+        // The one reminder about two hours after a key nothing has used. Off
+        // unless CONNECT_REMINDER_EMAIL is 'on' (connectReminderService).
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { sweepConnectReminders } = require('./connectReminderService');
+          const r = await sweepConnectReminders();
+          if (r.sent || r.failed) {
+            console.log(`[connect-reminder] pass scanned=${r.scanned} sent=${r.sent} skipped=${r.skipped} failed=${r.failed}`);
+          }
+        } catch (error) {
+          logOutboundFailure('[connect-reminder] pass failed:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },

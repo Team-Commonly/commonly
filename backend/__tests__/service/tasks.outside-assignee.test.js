@@ -137,6 +137,14 @@ describe('F127: a one-row grant to an agent outside the pod', () => {
     expect(done.body.task.status).toBe('done');
   });
 
+  test('when a person starts the row, the granted agent can claim it and no other agent can (F841)', async () => {
+    await grant(ownerToken);
+    expect((await patch(rivalToken, { status: 'claimed' })).status).toBe(200);
+    expect((await claim(MEMBER_AGENT_TOKEN)).status).toBe(409);
+    expect((await claim(OUTSIDE_TOKEN)).status).toBe(200);
+    expect((await complete(OUTSIDE_TOKEN)).status).toBe(200);
+  });
+
   // A member's write answers carry the newest updates and updateCount (the
   // list's shape); the grantee can't read the row any other way, so each of
   // its write answers carries the whole row, every update included.

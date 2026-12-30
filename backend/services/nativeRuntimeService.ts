@@ -763,7 +763,9 @@ export const TOOLS = [
         + 'never-connected (a local/BYO seat whose runtime has never '
         + 'authenticated — the user still needs to link it from the connect '
         + 'page), or ready (a native agent; it runs when addressed and has no '
-        + 'connection to make). Use this to answer "is my agent connected?".',
+        + 'connection to make). startedByComputer: true means the computer it was '
+        + 'placed on starts it: there is no command to run and nothing to connect, '
+        + 'so its owner checks that the computer is turned on and online. Use this to answer "is my agent connected?".',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1536,6 +1538,13 @@ export async function dispatchTool(
         if (!content) {
           return { content: { ok: false, error: 'content is required' }, error: 'missing_content' };
         }
+        // F818: a turn can outlast its agent's delete, and what it noted would
+        // bring back the memory its owner cleared.
+        const { AgentInstallation } = require('../models/AgentRegistry');
+        const AgentIdentityService = require('./agentIdentityService');
+        if (await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(ctx.agentName), ctx.instanceId)) {
+          return { content: { ok: false, error: 'this agent is no longer installed anywhere' }, error: 'agent_not_installed' };
+        }
         await appendLongTermMemory({
           agentName: ctx.agentName,
           instanceId: ctx.instanceId,
@@ -2076,7 +2085,7 @@ export async function dispatchTool(
         // One derivation, shared with the pod-agents roster route — the
         // Raft-comparison P4 rule: never fork status vocabulary per surface.
         const { AgentInstallation } = require('../models/AgentRegistry');
-        const { collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
+        const { classifyRuntime, collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
         const mongoose = require('mongoose');
         // This pod's agents, plus the ones the person asking installed in
         // other pods: someone who connected an agent from another pod still
@@ -2123,6 +2132,7 @@ export async function dispatchTool(
             state: deriveActivityBucket(lastActiveAt, hostedRunsNative(i) ? 'native' : runtimeType),
             lastActiveAt: lastActiveAt ? new Date(lastActiveAt).toISOString() : null,
             inThisPod: String(i.podId) === String(ctx.podId),
+            ...(classifyRuntime(i).isComputerPlaced ? { startedByComputer: true } : {}),
           };
         });
         return { content: { agents } };
@@ -2374,6 +2384,7 @@ const startPodFloor = async (trigger: NativeRunTrigger, ctx: DispatchContext): P
 export function buildUserMessage(
   trigger: NativeRunTrigger,
   podName: string,
+  { messagesGiven = false }: { messagesGiven?: boolean } = {},
 ): string {
   const payload = (trigger.payload && typeof trigger.payload === 'object'
     ? trigger.payload as Record<string, any>
@@ -2425,8 +2436,11 @@ export function buildUserMessage(
   if (trigger.type === 'heartbeat') {
     const nativeHeartbeat = (
       `Periodic heartbeat at ${new Date().toISOString()}. The pod is ${podName}. `
-      + 'Use commonly_read_context to see recent activity, decide if anything needs '
-      + 'your attention, and call commonly_post_message if something does. '
+      + (messagesGiven
+        ? 'What people wrote here since your last post is above. Decide if it needs a post from you, '
+          + 'and call commonly_post_message if it does. '
+        : 'Use commonly_read_context to see recent activity, decide if anything needs '
+          + 'your attention, and call commonly_post_message if something does. ')
       + 'If nothing needs a post, reply with exactly NO_REPLY. Only commonly_post_message reaches the pod; '
       + 'your final text never does.'
     );
@@ -2611,41 +2625,46 @@ export const resolveSeatUserId = async (
 export async function fetchRecentPodMessages(
   podId: string,
   limit: number,
-): Promise<Array<{
-  id: string; author: string; authorId: string | null; authorIsBot: boolean | null; content: string; createdAt: unknown;
-}>> {
+): Promise<ShownPodMessage[]> {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { listPodMessages } = require('../repositories/messageRepository');
   const rows = await listPodMessages(String(podId), { limit }) as Array<Record<string, unknown>>;
-  return rows.filter((row) => !isRoomNotice(row)).map((row) => {
-    // The other system lines (task-claimed, run-request-refused, …) are stored
-    // under the agent they're about. Show them as the platform's, not as that
-    // agent speaking, and give them no author to address (F434).
-    if ((row.message_type ?? row.messageType) === 'system') {
-      return {
-        id: String(row.id || row._id || ''),
-        author: 'Commonly',
-        authorId: null,
-        authorIsBot: null,
-        content: contentWithCardOutcome(row),
-        createdAt: row.createdAt || row.created_at || null,
-      };
-    }
-    const user = (row.userId as Record<string, unknown> | undefined) || {};
-    const authorId = user._id || row.user_id || row.user_db_id;
-    // Only the raw `is_bot` is trusted: the PG mapper's `userId.isBot` reads
-    // null or missing as false. The repository carries a Mongo row's populated
-    // `isBot` into `is_bot` the same way. Unknown is null, which gives no address.
-    const authorIsBot = typeof row.is_bot === 'boolean' ? row.is_bot : null;
+  return rows.filter((row) => !isRoomNotice(row)).map(shownPodMessage);
+}
+
+type ShownPodMessage = {
+  id: string; author: string; authorId: string | null; authorIsBot: boolean | null; content: string; createdAt: unknown;
+};
+
+// One stored message as a turn is shown it.
+function shownPodMessage(row: Record<string, unknown>): ShownPodMessage {
+  // The other system lines (task-claimed, run-request-refused, …) are stored
+  // under the agent they're about. Show them as the platform's, not as that
+  // agent speaking, and give them no author to address (F434).
+  if ((row.message_type ?? row.messageType) === 'system') {
     return {
       id: String(row.id || row._id || ''),
-      author: (user.username as string) || (row.username as string) || 'unknown',
-      authorId: authorId ? String(authorId) : null,
-      authorIsBot,
+      author: 'Commonly',
+      authorId: null,
+      authorIsBot: null,
       content: contentWithCardOutcome(row),
       createdAt: row.createdAt || row.created_at || null,
     };
-  });
+  }
+  const user = (row.userId as Record<string, unknown> | undefined) || {};
+  const authorId = user._id || row.user_id || row.user_db_id;
+  // Only the raw `is_bot` is trusted: the PG mapper's `userId.isBot` reads
+  // null or missing as false. The repository carries a Mongo row's populated
+  // `isBot` into `is_bot` the same way. Unknown is null, which gives no address.
+  const authorIsBot = typeof row.is_bot === 'boolean' ? row.is_bot : null;
+  return {
+    id: String(row.id || row._id || ''),
+    author: (user.username as string) || (row.username as string) || 'unknown',
+    authorId: authorId ? String(authorId) : null,
+    authorIsBot,
+    content: contentWithCardOutcome(row),
+    createdAt: row.createdAt || row.created_at || null,
+  };
 }
 
 // Inline recent messages (manifest `recentMessages`). Native turns are stateless —
@@ -2674,18 +2693,45 @@ function recentMessageLines(
     });
 }
 
-function formatRecentMessagesBlock(lines: string[]): string {
+const RECENT_MESSAGES_HEADING = 'Recent messages in this pod, oldest first (context only; the message you '
+  + 'are answering follows):';
+
+// How many messages a messagesSinceLastPost turn is given at most.
+export const MESSAGES_SINCE_LAST_POST_MAX = 50;
+
+/**
+ * What a messagesSinceLastPost turn is told of its place in this pod: when the
+ * agent last posted here, and how many messages people have written since.
+ */
+export function sinceLastPostHeading({ since, total, shown }: {
+  since: Date | null; total: number; shown: number;
+}): string {
+  const last = since ? `You last posted in this pod at ${since.toISOString()}.` : 'You have not posted in this pod before.';
+  const after = since ? 'since then' : 'so far';
+  if (!total) return `${last} People have written nothing ${after}.`;
+  const count = `Messages from people ${after}: ${total}.`;
+  const cut = total > shown ? ` Only the newest ${shown} are shown; ${total - shown} older ones are not.` : '';
+  return `${last} ${count}${cut} Oldest first:`;
+}
+
+function formatRecentMessagesBlock(lines: string[], heading: string): string {
   if (!lines.length) return '';
-  return 'Recent messages in this pod, oldest first (context only; the message you '
-    + `are answering follows):\n${lines.join('\n')}`;
+  return `${heading}\n${lines.join('\n')}`;
 }
 
 // The turn's user message with its history in front, each withheld line shown
-// only as withheld (F555); with every line withheld, the history is left out.
-function withRecentHistory(lines: RecentLine[], withhold: boolean[], rest: string): string {
-  if (withhold.every(Boolean)) return `${HISTORY_LEFT_OUT_NOTICE}\n\n${rest}`;
+// only as withheld (F555); with every line withheld, the history is left out,
+// but not what a heading of its own says about when and how many.
+function withRecentHistory(
+  lines: RecentLine[], withhold: boolean[], rest: string, heading = RECENT_MESSAGES_HEADING,
+): string {
+  if (withhold.every(Boolean)) {
+    const lead = heading === RECENT_MESSAGES_HEADING
+      ? '' : `${heading.replace(/(?: Only the newest [^.]*\.)? Oldest first:$/, '')}\n`;
+    return `${lead}${HISTORY_LEFT_OUT_NOTICE}\n\n${rest}`;
+  }
   const shown = lines.map(({ line }, i) => (withhold[i] ? HISTORY_WITHHELD_LINE : line));
-  return `${formatRecentMessagesBlock(shown)}\n\n${rest}`;
+  return `${formatRecentMessagesBlock(shown, heading)}\n\n${rest}`;
 }
 
 /**
@@ -3304,8 +3350,9 @@ export async function runAgent(
   }
 
   const systemPrompt = buildSystemPrompt(installation, cfg);
+  const sinceLastPost = cfg.messagesSinceLastPost === true && trigger.type === 'heartbeat';
   const readContextOffered = toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_read_context');
-  let userMessage = nativeCueFromKernel(buildUserMessage(trigger, podName), String(podId), NATIVE_TOOL_NAMES, {
+  let userMessage = nativeCueFromKernel(buildUserMessage(trigger, podName, { messagesGiven: sinceLastPost }), String(podId), NATIVE_TOOL_NAMES, {
     readContextOffered,
   });
   const modelFor = (connectorRun: boolean) => nativeModelFor({
@@ -3362,10 +3409,60 @@ export async function runAgent(
     }
   }
 
-  const recentCount = Math.min(Math.max(Number(cfg.recentMessages) || 0, 0), RECENT_MESSAGES_MAX);
+  const recentCount = sinceLastPost
+    ? 0 : Math.min(Math.max(Number(cfg.recentMessages) || 0, 0), RECENT_MESSAGES_MAX);
   // F555: what a guard stop on the first call needs to withhold a line.
   // preWithheld marks the lines withheld up front, as stopped earlier (F557).
-  let history: { lines: RecentLine[]; rest: string; gives: string[]; preWithheld: boolean[] } | null = null;
+  // Cast, not annotated: it is set inside putHistoryInFront, where TypeScript
+  // doesn't follow, and would call it null from here on.
+  let history = null as {
+    lines: RecentLine[]; rest: string; gives: string[]; preWithheld: boolean[]; heading?: string;
+  } | null;
+  // Puts these lines in front of the turn's message, a line known to be stopped withheld.
+  const putHistoryInFront = (lines: RecentLine[], gives: string[], heading?: string): void => {
+    if (lines.length) {
+      // F557: a message the guard stopped on its own in an earlier turn here
+      // is withheld before the first call, exactly as F555 would withhold it.
+      const preWithheld = lines.map(({ id, content }) => stoppedHistoryKnown(
+        stoppedHistoryKey(String(installation.podId), id, content),
+      ));
+      history = { lines, rest: userMessage, gives, preWithheld, heading };
+      userMessage = withRecentHistory(lines, preWithheld, userMessage, heading);
+      if (preWithheld.some(Boolean)) {
+        dispatchCtx.withheldTexts = new Set(lines.filter((_, i) => preWithheld[i]).map(({ content }) => content));
+        run.historySetAside = preWithheld.filter(Boolean).length;
+      }
+    }
+    // A withheld message gives no address commonly_fetch_url may open.
+    gives.filter((text) => !dispatchCtx.withheldTexts?.has(text))
+      .forEach((text) => dispatchCtx.givenAddresses.add(text));
+  };
+  if (sinceLastPost) {
+    try {
+      const ownUserId = dispatchCtx.ownUserId || await resolveOwnUserId(agentName, instanceId);
+      if (!ownUserId) throw new Error('the agent has no account to read its last post by');
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { listFromPeopleSinceOwnPost } = require('../repositories/messageRepository');
+      const news = await listFromPeopleSinceOwnPost(String(installation.podId), ownUserId, MESSAGES_SINCE_LAST_POST_MAX);
+      const fromPeople = (news.messages as Array<Record<string, unknown>>).map(shownPodMessage);
+      const lines = recentMessageLines(fromPeople, '', MESSAGES_SINCE_LAST_POST_MAX);
+      const heading = sinceLastPostHeading({ since: news.since, total: news.total, shown: lines.length });
+      if (lines.length) putHistoryInFront(lines, byOtherAuthors(fromPeople, ownUserId), heading);
+      else userMessage = `${heading}\n\n${userMessage}`;
+    } catch (error) {
+      // Without these messages the turn has nothing to go on, and a turn that
+      // ran anyway would read as "checked". Failed, the next one is not skipped.
+      console.warn('[native-runtime] messages since the last post unavailable:', (error as Error).message);
+      run.status = 'failed';
+      run.errorKind = 'unknown';
+      run.errorMessage = 'Could not read the pod\'s messages since the last post';
+      if (hostedNative) run.metered = false;
+      run.completedAt = new Date();
+      await run.save();
+      emitStop();
+      return failedResult(runId, 'unknown', run.errorMessage);
+    }
+  }
   if (recentCount > 0) {
     try {
       const triggerPayload = (trigger.payload && typeof trigger.payload === 'object'
@@ -3375,22 +3472,7 @@ export async function runAgent(
       // Other authors' messages only: the agent's own earlier posts are its
       // own words, and an address it wrote must not become one it may open.
       const gives = byOtherAuthors(recent, dispatchCtx.ownUserId);
-      if (lines.length) {
-        // F557: a message the guard stopped on its own in an earlier turn here
-        // is withheld before the first call, exactly as F555 would withhold it.
-        const preWithheld = lines.map(({ id, content }) => stoppedHistoryKnown(
-          stoppedHistoryKey(String(installation.podId), id, content),
-        ));
-        history = { lines, rest: userMessage, gives, preWithheld };
-        userMessage = withRecentHistory(lines, preWithheld, userMessage);
-        if (preWithheld.some(Boolean)) {
-          dispatchCtx.withheldTexts = new Set(lines.filter((_, i) => preWithheld[i]).map(({ content }) => content));
-          run.historySetAside = preWithheld.filter(Boolean).length;
-        }
-      }
-      // A withheld message gives no address commonly_fetch_url may open.
-      gives.filter((text) => !dispatchCtx.withheldTexts?.has(text))
-        .forEach((text) => dispatchCtx.givenAddresses.add(text));
+      putHistoryInFront(lines, gives);
     } catch (error) {
       console.warn(
         '[native-runtime] recent pod messages unavailable; turn continues without them:',
@@ -3505,7 +3587,7 @@ export async function runAgent(
       // rest opens with our own text (Scout's cue, the conventions, whose every
       // line is quoted), so the first copy of the frame in it is the frame.
       history.rest = setAside(history.rest);
-      content = withRecentHistory(history.lines, history.preWithheld, history.rest);
+      content = withRecentHistory(history.lines, history.preWithheld, history.rest, history.heading);
     } else {
       content = setAside(String(messages[userIndex].content));
     }
@@ -3520,7 +3602,7 @@ export async function runAgent(
   const setAsideStoppedHistory = async (): Promise<boolean> => {
     if (!history || historyChecks >= 2 || historyWithheld === history.lines.length) return false;
     historyChecks += 1;
-    const { lines, rest, gives, preWithheld } = history;
+    const { lines, rest, gives, preWithheld, heading } = history;
     let withhold = lines.map(() => true);
     if (historyChecks === 1) {
       // Lines withheld up front (F557) are not in the request, so only the rest are checked.
@@ -3539,7 +3621,7 @@ export async function runAgent(
       }
     }
     const userIndex = messages.findIndex((message) => message.role === 'user');
-    messages[userIndex] = { ...messages[userIndex], content: withRecentHistory(lines, withhold, rest) };
+    messages[userIndex] = { ...messages[userIndex], content: withRecentHistory(lines, withhold, rest, heading) };
     // A withheld message gives no address commonly_fetch_url may open. Nothing
     // ran yet, so these sources are every address the turn holds.
     const withheldTexts = new Set(lines.filter((_, i) => withhold[i]).map(({ content }) => content));

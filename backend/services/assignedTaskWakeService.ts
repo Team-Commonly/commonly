@@ -18,7 +18,10 @@ import {
   stopRowWake, unstopRowWake, type RowWakeStamp,
 } from '../repositories/agentTaskRowWakeStateRepository';
 
-const DELAY_MS = 5 * 60 * 1000;
+// ASSIGNED_TASK_WAKE_DELAY_MS: the kill test (scripts/shared-work-kill) shortens it.
+// Anything but a positive number is ignored.
+const setDelayMs = Number(process.env.ASSIGNED_TASK_WAKE_DELAY_MS);
+export const DELAY_MS = Number.isFinite(setDelayMs) && setDelayMs > 0 ? setDelayMs : 5 * 60 * 1000;
 const INTERVAL_MS = 30 * 60 * 1000;
 // Consecutive failed wake runs on one row before the wake gives up on it.
 const STOP_AFTER_FAILURES = 3;
@@ -315,7 +318,8 @@ function owns(row: Row, install: Installation, principalId: string | null): bool
   const instance = normalized(install.instanceId || 'default');
   const alias = instance === 'default' ? name : instance;
   const holder = normalized(row.claimedBy);
-  if (row.status === 'claimed') {
+  // A person's Start names no holder, so the row is still its assignee's to claim (F841).
+  if (row.status === 'claimed' && holder) {
     // A stale assignment never wakes a different seat from the live claimant.
     return (principalId !== null && holder === principalId) || holder === alias;
   }

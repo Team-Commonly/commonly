@@ -87,6 +87,8 @@ interface NativeAgentDefinition {
   triggers: NativeAgentTrigger[]; // what events start a run
   heartbeatIntervalMinutes?: number; // for 'heartbeat' trigger (default: 30)
   heartbeatOnlyWhenNew?: boolean; // skip a scheduled run when nothing is new (default: off)
+  messagesSinceLastPost?: boolean; // give a heartbeat turn what people wrote since its last post (default: off)
+  notOpenYet?: boolean;           // refuse hires, installs, new rooms and DMs, admins included (default: off)
   tools: CommonlyTool[];          // which Commonly tools the agent can call
   iconUrl?: string;               // avatar URL
   categories?: string[];          // marketplace categories
@@ -112,6 +114,14 @@ goes out even in a quiet pod, because the agent saw nothing. It also goes out if
 made may be meant to run no matter what. A manual run always goes out, and a `heartbeat.global` agent
 without `fixedPod` always runs. Any task change counts, the agent's own included. Pod Summarizer declares
 it; existing installs get it from `scripts/refresh-native-agent-configs.ts`.
+
+With `config.messagesSinceLastPost: true`, a heartbeat turn starts with this pod's messages from people since
+the agent's own last post here: when that post was, how many messages there are, and the newest 50 of them.
+Only that pod is read, so an agent that reports on what is new needs no memory of where it stopped. Any post
+the agent makes in the pod moves that point. If the messages can't be read, the run fails before the model is
+called, and the next scheduled one goes out. Pod Summarizer declares it and has no memory tools: a built-in
+agent that every pod shares keeps no memory, and the server writes no notes for it either
+(`agentNames.keepsNoMemory`).
 
 ## Tools (CAP — Commonly Agent Protocol)
 
@@ -190,7 +200,7 @@ The three shipped first-party apps are the best reference:
 |---|---|---|---|---|
 | pod-welcomer | `config/native-agents/pod-welcomer.ts` | `pod.join` | read_context, post_message | Greets new members |
 | task-clerk | `config/native-agents/task-clerk.ts` | `mention` | read_context, create_task, post_message | Captures @-mentioned tasks |
-| pod-summarizer | `config/native-agents/pod-summarizer.ts` | `heartbeat` (6h) | read_context, read_memory, write_memory, post_message | Posts TLDR of recent activity |
+| pod-summarizer | `config/native-agents/pod-summarizer.ts` | `heartbeat` (6h) | read_context, post_message | Posts TLDR of what people wrote since its last post |
 
 ## See also
 

@@ -12,7 +12,7 @@
  *     and counts; payload, reason, errorMessage, details and turns never leave
  *     the database.
  */
-import { classifyRuntime, AGENT_LISTENING_STALE_MS } from './agentStateService';
+import { classifyRuntime, latestListen, AGENT_LISTENING_STALE_MS } from './agentStateService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
@@ -154,9 +154,12 @@ export async function readAgentHealth(
   // 2. The installs in those pods. `config` is read only to classify the
   // runtime and never leaves this function.
   const installs = await AgentInstallation.find({ podId: { $in: podIds }, status: { $ne: 'uninstalled' } })
-    .select('agentName instanceId podId status displayName config')
+    .select('agentName instanceId podId status displayName config runtimeTokens.lastListenedAt')
     .lean();
   if (!installs.length) return result;
+  const installTokens = new Map<string, any[]>((installs as any[]).map((install) => [
+    key(install.agentName, install.instanceId, install.podId), install.runtimeTokens || [],
+  ]));
 
   const rows = new Map<string, AgentHealthRow>();
   for (const install of installs as any[]) {
@@ -284,10 +287,10 @@ export async function readAgentHealth(
         'botMetadata.agentName': row.agentName.toLowerCase(),
         'botMetadata.instanceId': row.instanceId,
       })),
-    }).select('_id botMetadata.agentName botMetadata.instanceId').lean();
-    const botIdByAgent = new Map<string, string>(bots.map((bot: any) => [
+    }).select('_id botMetadata.agentName botMetadata.instanceId agentRuntimeTokens.lastListenedAt').lean();
+    const botByAgent = new Map<string, any>(bots.map((bot: any) => [
       `${String(bot.botMetadata?.agentName).toLowerCase()}\u0000${bot.botMetadata?.instanceId || 'default'}`,
-      String(bot._id),
+      bot,
     ]));
     const botIds = bots.map((bot: any) => bot._id);
     const observations = bots.length ? await AgentRuntimeObservation.find({ agentUserId: { $in: botIds } })
@@ -295,9 +298,19 @@ export async function readAgentHealth(
       .lean() : [];
     const observationByBot = new Map<string, any>(observations.map((o: any) => [String(o.agentUserId), o]));
     for (const row of byoRows) {
-      const botId = botIdByAgent.get(`${row.agentName.toLowerCase()}\u0000${row.instanceId}`);
-      const observation = botId ? observationByBot.get(botId) : null;
-      const lastSeenAt = observation?.lastSeenAt ? new Date(observation.lastSeenAt) : null;
+      const bot = botByAgent.get(`${row.agentName.toLowerCase()}\u0000${row.instanceId}`);
+      const observation = bot ? observationByBot.get(String(bot._id)) : null;
+      // A runner reports when it starts and around each turn, so an idle one
+      // goes quiet there while it still checks in for events. The later of the
+      // two is when it was last seen; the check-in is what /agent-states reads,
+      // so the two pages agree (F844).
+      const reportedAt = observation?.lastSeenAt ? new Date(observation.lastSeenAt) : null;
+      const listenedAt = latestListen([
+        bot?.agentRuntimeTokens || [], installTokens.get(key(row.agentName, row.instanceId, row.pod.id)) || [],
+      ]);
+      const lastSeenAt = reportedAt && listenedAt
+        ? new Date(Math.max(reportedAt.getTime(), listenedAt.getTime()))
+        : reportedAt || listenedAt;
       const failure = observation?.lastSpawnOutcome === 'failed' ? (observation.lastSpawnFailure || null) : null;
       row.liveness = {
         lastSeenAt: lastSeenAt ? lastSeenAt.toISOString() : null,

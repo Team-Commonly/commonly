@@ -15,6 +15,7 @@ import { appDateLocale } from '../utils/appLocale';
 import { agentSettingsErrorText as errorLabel, NOTHING_MANAGEABLE, PODS_REFUSED, useAgentSettings } from './useAgentSettings';
 import { useTalkToAgent } from './useTalkToAgent';
 import V2AgentNameRow from './V2AgentNameRow';
+import V2AgentDeleteRow from './V2AgentDeleteRow';
 import V2AgentListingRow from './V2AgentListingRow';
 import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 import V2AgentHostedRun from './V2AgentHostedRun';
@@ -51,6 +52,8 @@ const V2AgentSettingsPage: React.FC = () => {
   const { access, installation, podId, ownKeyCapability, runtimeControls, runtimeObservation, runtimeInventory, processConnected, runtimeEditable, runtimeManaged, harnessCatalog, loading,
     error: loadError, refresh, update, updatePod, updateRuntime } = useAgentSettings(agentName, instanceId);
   const [removedLast, setRemovedLast] = useState(false);
+  // F818: kept with the agent it was about, so the next agent's page doesn't open on it.
+  const [deleted, setDeleted] = useState<{ identity: string; name: string; memoryCleared: boolean } | null>(null);
   const [keys, setKeys] = useState<RuntimeKey[]>([]);
   const [keysReadyFor, setKeysReadyFor] = useState<string | null>(null);
   const quietRefresh = useRef(false);
@@ -306,6 +309,15 @@ const V2AgentSettingsPage: React.FC = () => {
     else void refresh().catch((requestError) => setError(errorLabel(requestError, t('agentSettings.unavailable'))));
   };
 
+  if (deleted?.identity === `${agentName}:${instanceId}`) {
+    return (
+      <div className="v2-agent-settings__state v2-agent-settings__state--no-access" role="status" data-testid="agent-deleted">
+        <h1>{t('deleteAgent.doneTitle', { name: deleted.name })}</h1>
+        <p>{t(deleted.memoryCleared ? 'deleteAgent.doneCleared' : 'deleteAgent.doneKept')}</p>
+        <Link className="v2p-b v2p-b-s" to="/v2/agents">{t('agentSettings.yourTeam')}</Link>
+      </div>
+    );
+  }
   if (loading) return <div className="v2-agent-settings__state" role="status">{t('agentSettings.loading')}</div>;
   if (removedLast) return <div className="v2-agent-settings__state" role="status">{t('agentSettings.noPod')}</div>;
   if (!access || !podId) {
@@ -612,6 +624,9 @@ const V2AgentSettingsPage: React.FC = () => {
               {/* F659: the owner hands it to someone in every pod it's in; anyone else sees nothing. */}
               <V2AgentHandOverRow key={`handover:${agentName}:${instanceId}`} agentName={agentName} instanceId={instanceId}
                 refreshKey={podsVersion} label={displayName} icon={<V2AgentSettingsIcon name="user" />} chev={<V2AgentSettingsIcon name="chev" className="chev" />} />
+              {/* F818: the owner deletes it from every pod at once; anyone else sees nothing. */}
+              <V2AgentDeleteRow key={`delete:${agentName}:${instanceId}`} agentName={agentName} instanceId={instanceId} label={displayName}
+                refreshKey={podsVersion} onDeleted={(memoryCleared) => setDeleted({ identity: `${agentName}:${instanceId}`, name: displayName, memoryCleared })} />
             </div>
           </section>
         </div>

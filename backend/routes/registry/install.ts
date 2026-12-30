@@ -48,6 +48,7 @@ const {
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName, isPersonRunBuiltIn } = require('../../services/agentNames');
 const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
+const { isNotOpenYet } = require('../../config/native-agents/apps');
 const { IDENTITY_COLLATION, PLACEHOLDER_AGENT_DESCRIPTION, installationIdentityFilter } = require('../../services/agentInstallationIdentity');
 const { normalizeAvatarUrl } = require('../../services/avatarService');
 const { referencesOthersPodUpload } = require('../../services/attachmentAccess');
@@ -263,6 +264,14 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (!safeAgentName || safeAgentName !== agentName.toLowerCase()
         || !/^(@[a-z0-9-]+\/)?[a-z0-9-]+$/.test(safeAgentName)) {
       return res.status(400).json({ error: 'Invalid agentName: must match /^(@[a-z0-9-]+\\/)?[a-z0-9-]+$/' });
+    }
+
+    // A built-in agent that isn't open yet has no exceptions, admins included.
+    if (isNotOpenYet(safeAgentName)) {
+      return res.status(403).json({
+        code: 'agent_not_open_yet',
+        error: 'This agent isn\'t open for installs yet.',
+      });
     }
 
     // Mongoose does not reject an operator object in a filter position — a
