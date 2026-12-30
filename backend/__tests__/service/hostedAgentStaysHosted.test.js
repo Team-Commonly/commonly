@@ -160,7 +160,8 @@ describe('an agent Commonly runs', () => {
 
   it('leaves them before an admin who owns it gives it an address, though someone else has it too', async () => {
     await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
-    await row(await pod([friend, bot]), friend, { config: OWN });
+    // The row a mention writes: the name check passes over it, the rule for keys counts it.
+    await row(await pod([friend, bot]), friend, { config: { autoJoinSource: 'mention-resolution' } });
     await endHosting();
     const res = await install(await pod([owner]), { runtime: { runtimeType: 'webhook', webhookUrl: HOOK } });
     expect(res.status).toBe(200);
