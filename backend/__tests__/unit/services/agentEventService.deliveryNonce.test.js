@@ -350,20 +350,17 @@ describe('delivery nonce', () => {
     expect(stored.deliveryNonce).toBe(delivered.payload.deliveryId);
   });
 
-  test('the requeue clears it, and the next claim mints a different one', async () => {
+  test('the claim after a requeue mints a different one', async () => {
     const event = await seedEvent();
     const first = await claim();
 
     await requeue(event._id);
+    expect((await AgentEvent.findById(event._id).lean()).status).toBe('pending');
 
-    const requeued = await AgentEvent.findById(event._id).lean();
-    expect(requeued.status).toBe('pending');
-    // The invalidation itself. Without this line in garbageCollect, the stale
-    // child's nonce still matches and the whole gate is decorative.
-    expect(requeued.deliveryNonce).toBeNull();
-
+    // The invalidation itself: the first child's nonce no longer matches.
     const second = await claim();
     expect(second.payload.deliveryId).not.toBe(first.payload.deliveryId);
+    expect((await AgentEvent.findById(event._id).lean()).deliveryNonce).toBe(second.payload.deliveryId);
   });
 
   test('refuses the superseded child\'s late ack, and keeps the new delivery live', async () => {

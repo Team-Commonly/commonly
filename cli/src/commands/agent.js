@@ -1124,8 +1124,13 @@ const PRIVATE_RESPONSE_EVENT_TYPES = new Set(['agent.ask', 'agent.ask.response']
 
 // How often a live delivery lease is renewed: during a turn, and while a failed
 // turn's events wait for their retry. The server requeues a delivery whose
-// lease is 10+ minutes old (AGENT_EVENT_REQUEUE_DELIVERED_MINUTES).
+// lease is 10+ minutes old (AGENT_EVENT_REQUEUE_DELIVERED_MINUTES). A renewal
+// that says `silenceMeansStopped` makes that 3 minutes (F846), so it's true only
+// while this process goes on renewing until it is done with the event. Before it
+// stops for another reason, it renews once more and says false.
 const DELIVERY_RENEW_INTERVAL_MS = 60_000;
+// Bounded, because a turn that ignores its stop can stay open for good.
+const LAST_WORD_TRIES = 3;
 
 // A failed turn's events are carried in memory and re-run when the retry timer
 // fires (see `holdForRetry` in performRun). Each local re-run is a delivery
@@ -4953,7 +4958,7 @@ export const performRun = ({
   // confirmed are still this runner's delivery, or null when it cannot say:
   // nothing carried a nonce, the request failed, or an older server answered
   // without a `renewed` list.
-  const renewHeldDeliveries = async (events) => {
+  const renewHeldDeliveries = async (events, { silenceMeansStopped = true } = {}) => {
     const deliveries = events.filter(deliveryIdOf)
       .map((event) => ({ eventId: String(event._id), deliveryId: deliveryIdOf(event) }));
     if (deliveries.length === 0) return null;
@@ -4962,7 +4967,7 @@ export const performRun = ({
       for (let offset = 0; offset < deliveries.length; offset += 50) {
         // eslint-disable-next-line no-await-in-loop
         const response = await client.post('/api/agents/runtime/events/renew', {
-          events: deliveries.slice(offset, offset + 50),
+          events: deliveries.slice(offset, offset + 50), silenceMeansStopped,
         });
         if (!Array.isArray(response?.renewed)) return null;
         for (const id of response.renewed) confirmed.add(String(id));
@@ -5060,7 +5065,7 @@ export const performRun = ({
     if (passedOver.length) {
       log(
         `[inbox.batch] releasing ${countEvents(passedOver.length)} after ${PAST_CAP_MAX_CARRIES} turns past the prompt cap `
-        + 'to the server\'s requeue (redelivered in ~10–20 min)',
+        + 'to the server\'s requeue (redelivered within ~20 min)',
       );
     }
     // A stopping run carries nothing, because its carry is handed back to the
@@ -5137,7 +5142,7 @@ export const performRun = ({
     } catch (error) {
       log(
         `[inbox.batch] could not hand back ${countEvents(deliveries.length - released.length)} on ${why} `
-        + `(${error.message}) — the server's requeue redelivers them in ~10–20 min`,
+        + `(${error.message}) — the server's requeue redelivers them within ~20 min`,
       );
       return released;
     }
@@ -5160,25 +5165,40 @@ export const performRun = ({
     return carry.length ? handBackDeliveries(carry, 'stop') : Promise.resolve([]);
   };
 
+  // Renew what is carried to a later tick, after `claimed`, and drop what the server
+  // no longer holds for this run. `confirmed` is null when it couldn't say.
+  const renewCarried = async (claimed = [], options = {}) => {
+    const retry = heldRetry;
+    const greeting = heldGreeting;
+    const confirmed = await renewHeldDeliveries([...claimed, ...retry, ...greeting], options);
+    let lost = 0;
+    const keep = (events) => {
+      const kept = events.filter((event) => stillHeld(event, confirmed));
+      lost += events.length - kept.length;
+      return kept;
+    };
+    // A tick may already have taken a carry; never resurrect it.
+    if (confirmed && heldRetry === retry) heldRetry = keep(retry);
+    if (confirmed && heldGreeting === greeting) heldGreeting = keep(greeting);
+    return { confirmed, lost };
+  };
+
   // Keep a long wait's leases alive. A wait shorter than one renewal interval
   // needs none: holdForRetry renewed at the start, and the re-run turn renews
   // its own batch from there.
   const keepHeldLeases = (delayMs) => {
     clearHeldRenewal();
-    if (!running || delayMs <= DELIVERY_RENEW_INTERVAL_MS || !heldRetry.some(deliveryIdOf)) return;
+    const renewable = [...heldRetry, ...heldGreeting].some(deliveryIdOf);
+    if (!running || delayMs <= DELIVERY_RENEW_INTERVAL_MS || !renewable) return;
     heldRenewTimer = setIntervalImpl(async () => {
       if (!running) {
         clearHeldRenewal();
         return;
       }
-      const carry = heldRetry;
-      const confirmed = await renewHeldDeliveries(carry);
-      // The tick may already have taken this carry; never resurrect it.
-      if (heldRetry !== carry || confirmed === null) return;
-      heldRetry = carry.filter((event) => stillHeld(event, confirmed));
-      if (heldRetry.length < carry.length) {
+      const { lost } = await renewCarried();
+      if (lost) {
         log(
-          `[inbox.batch] ${countEvents(carry.length - heldRetry.length)} no longer held by this runner `
+          `[inbox.batch] ${countEvents(lost)} no longer held by this runner `
           + 'on the server during the retry wait — not retried',
         );
       }
@@ -5197,7 +5217,7 @@ export const performRun = ({
     if (released.length) {
       parts.push(
         `releasing ${countEvents(released.length)} after ${HELD_RETRY_MAX_FAILURES} failed attempts `
-        + 'to the server\'s requeue (redelivered in ~10–20 min)',
+        + 'to the server\'s requeue (redelivered within ~20 min)',
       );
     }
     parts.push(held.length
@@ -5655,33 +5675,54 @@ export const performRun = ({
   const processEventBatch = async (events, inboxCount = events.length) => {
     const deliveries = events.filter((event) => typeof event.payload?.deliveryId === 'string' && event.payload.deliveryId)
       .map((event) => ({ eventId: String(event._id), deliveryId: event.payload.deliveryId }));
-    let renewing = false;
+    let renewing = null;
     let renewalStopped = false;
-    const renew = async () => {
-      if (renewalStopped || renewing || deliveries.length === 0) return;
-      renewing = true;
+    let pastDeadline = false;
+    let lastWordTries = 0;
+    // True once the server has all of it.
+    const sendRenewal = async (silenceMeansStopped) => {
       try {
-        for (let offset = 0; offset < deliveries.length && !renewalStopped; offset += 50) {
+        for (let offset = 0; offset < deliveries.length; offset += 50) {
+          if (silenceMeansStopped && (renewalStopped || pastDeadline)) return false;
           await client.post('/api/agents/runtime/events/renew', {
-            events: deliveries.slice(offset, offset + 50),
+            events: deliveries.slice(offset, offset + 50), silenceMeansStopped,
           });
         }
+        return true;
       } catch (error) {
         // An older server may lack this route. Never reinterpret a failed
         // renewal as an ack: stale checkpoint nonces still fail closed.
         log(`[inbox.batch] delivery renewal failed: ${error.message}`);
-      } finally { renewing = false; }
+        return false;
+      }
     };
-    const timer = deliveries.length ? setIntervalImpl(renew, DELIVERY_RENEW_INTERVAL_MS) : null;
+    let timer = null;
     const stopRenewal = () => {
       renewalStopped = true;
       if (timer !== null) clearIntervalImpl(timer);
     };
+    const renew = () => {
+      if (renewalStopped || renewing || deliveries.length === 0) return;
+      const lastWord = pastDeadline;
+      renewing = sendRenewal(!lastWord).then((sent) => {
+        lastWordTries += lastWord ? 1 : 0;
+        if (lastWord && (sent || lastWordTries >= LAST_WORD_TRIES)) stopRenewal();
+      }).finally(() => { renewing = null; });
+    };
+    // As the turn starts, so one killed in its first minute is redelivered as
+    // fast as any other.
+    renew();
+    timer = deliveries.length ? setIntervalImpl(renew, DELIVERY_RENEW_INTERVAL_MS) : null;
     // Independent of adapter settlement: SIGTERM can be ignored, so awaiting
     // spawn in finally is not a bound on the event's delivery lease.
-    const deadlineTimer = deliveries.length ? setDeadlineTimeoutImpl(() => {
-      stopRenewal();
+    const deadlineTimer = deliveries.length ? setDeadlineTimeoutImpl(async () => {
+      pastDeadline = true;
       log('[inbox.batch] turn deadline reached; delivery renewal stopped for GC recovery');
+      // The turn may still be at work, so one last renewal says that silence no
+      // longer means it has stopped. After the one on its way, or that one would
+      // have the last word. The timer repeats one that fails.
+      await renewing;
+      renew();
     }, effectiveTurnTimeoutMs) : null;
     try { return await handleEventBatch(events, inboxCount); }
     finally {
@@ -5813,7 +5854,7 @@ export const performRun = ({
       // requeue during the carry can hand the same id back in this very page:
       // drop the carried copy rather than processing it twice. The fetched
       // copy wins because it carries the live deliveryId; the carried one's
-      // nonce was cleared by that requeue.
+      // stopped counting when this poll claimed the row again.
       const carried = [...heldRetry, ...heldGreeting];
       heldGreeting = [];
       heldRetry = [];
@@ -5899,13 +5940,14 @@ export const performRun = ({
       let firstWaitingGroup = 1;
       let runningGroupSince = Date.now();
       let deadlineLogged = false;
+      let lastWordTries = 0;
       // One renewal at a time. A group's turn waits for one still out, so the
       // groups it names have not started when its answer is applied
       // (CodeRabbit on #4067).
       let renewingLater = null;
       clearLaterGroupsRenewal();
-      if (groups.length > 1) {
-        laterGroupsRenewTimer = setIntervalImpl(async () => {
+      if (groups.length > 1 || heldGreeting.length) {
+        const renewWaiting = async () => {
           if (!running) {
             clearLaterGroupsRenewal();
             return;
@@ -5913,18 +5955,22 @@ export const performRun = ({
           if (renewingLater) return;
           // Skipped, not stopped: the next group restarts the clock, and its
           // turn needs the rows behind it renewed again.
-          if (Date.now() - runningGroupSince >= effectiveTurnTimeoutMs) {
-            if (!deadlineLogged) {
-              deadlineLogged = true;
-              log('[inbox.batch] turn deadline reached; renewal of the later pods\' rows paused while this turn overruns');
-            }
-            return;
+          const overran = Date.now() - runningGroupSince >= effectiveTurnTimeoutMs;
+          if (overran && lastWordTries >= LAST_WORD_TRIES) return;
+          if (overran && !deadlineLogged) {
+            deadlineLogged = true;
+            log('[inbox.batch] turn deadline reached; renewal of the later pods\' rows paused while this turn overruns');
           }
           const from = firstWaitingGroup;
           renewingLater = (async () => {
-            const confirmed = await renewHeldDeliveries(claimedAfter(from - 1));
-            if (confirmed === null) return;
-            let lost = 0;
+            // An earlier group's rows, or a greeting, can be carried to the next
+            // tick, which waits for this turn too.
+            const { confirmed, lost: carriedLost } = await renewCarried(
+              claimedAfter(from - 1), { silenceMeansStopped: !overran },
+            );
+            if (overran) lastWordTries = confirmed ? LAST_WORD_TRIES : lastWordTries + 1;
+            if (!confirmed) return;
+            let lost = carriedLost;
             for (let later = from; later < groups.length; later += 1) {
               const kept = groups[later].filter((event) => stillHeld(event, confirmed));
               lost += groups[later].length - kept.length;
@@ -5938,16 +5984,19 @@ export const performRun = ({
             }
           })().finally(() => { renewingLater = null; });
           await renewingLater;
-        }, DELIVERY_RENEW_INTERVAL_MS);
+        };
+        laterGroupsRenewTimer = setIntervalImpl(renewWaiting, DELIVERY_RENEW_INTERVAL_MS);
         laterGroupsRenewTimer?.unref?.();
+        renewWaiting();
       }
       for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
         // renewHeldDeliveries never throws: a failed renewal resolves null.
         // eslint-disable-next-line no-await-in-loop
-        if (renewingLater) await renewingLater;
+        if (renewingLater && groupIndex > 0) await renewingLater;
         firstWaitingGroup = groupIndex + 1;
         runningGroupSince = Date.now();
         deadlineLogged = false;
+        lastWordTries = 0;
         const group = groups[groupIndex];
         if (group.length === 0) continue;
         if (!running) {

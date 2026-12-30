@@ -99,6 +99,7 @@ describe('commonly_claim_task (TASK-340)', () => {
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
       String(pod._id), expect.anything(), 'updated',
       expect.objectContaining({ isAgent: true, agentName: AGENT_NAME, instanceId: INSTANCE }), expect.anything(),
+      expect.objectContaining({ owedKey: expect.any(String) }),
     );
   });
 

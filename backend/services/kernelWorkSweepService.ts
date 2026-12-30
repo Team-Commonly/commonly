@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { claimHolder, type TaskAuthorship } from './taskAuthorship';
 import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
+import { returnLostOffers } from './taskOfferService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -39,6 +40,8 @@ import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDepende
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const Task = require('../models/Task');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { saveTask } = require('./taskWriteService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { AgentInstallation } = require('../models/AgentRegistry');
 
@@ -245,7 +248,7 @@ class KernelWorkSweepService {
         // time, so a peer who genuinely needs it can still take it. Deferral
         // suppresses the KERNEL's rescue, not the board.
         // eslint-disable-next-line no-await-in-loop
-        const held = await Task.findOneAndUpdate(
+        const held = await saveTask(
           { _id: t._id, $or: KernelWorkSweepService.lapsedConditions(now) },
           {
             $set: { rescueDeferrals: used + 1 },
@@ -290,7 +293,7 @@ class KernelWorkSweepService {
         continue;
       }
       // eslint-disable-next-line no-await-in-loop
-      const won = await Task.findOneAndUpdate(
+      const won = await saveTask(
         // The lapsed predicate travels INTO the filter: if the holder renewed
         // after our find, no branch matches and this is a no-op. The server
         // arbitrates, not our snapshot.
@@ -392,6 +395,10 @@ class KernelWorkSweepService {
       logOutboundFailure('[kernel-sweep] eligible-seat read failed; each pod reads its own installs:', error);
       eligible = null;
     }
+    // Also when nobody can be offered work now: a failed wake is deleted after a week.
+    await returnLostOffers(now).catch((error: Error) => {
+      console.warn('[kernel-sweep] tasks whose offer nobody got stay marked until the next pass:', error.message);
+    });
     if (eligible && !eligible.length) return { woken: 0, skippedNoWork: 0, scannedPods: 0 };
 
     // null when the eligible-seat read failed: notifyFoundWork then gets

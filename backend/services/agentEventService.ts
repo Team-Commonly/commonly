@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Types } from 'mongoose';
+import type { IAgentEvent } from '../models/AgentEvent';
 import Task from '../models/Task';
 import { foldExpiredDigests, readFoldedDigest, settleFoldedDigest } from './agentDigestFoldService';
 import { postToPublicAddress, RESPONSE_TOO_LARGE } from './outboundUrlGuard';
@@ -197,6 +198,22 @@ const requireDeliveryNonce = (consumer?: string): boolean => {
   return consumer ? enforced.has(consumer.toLowerCase()) : false;
 };
 
+// F846: a client that says its silence means it has stopped renews every minute, so
+// this much silence is a dead one. Any other client keeps the 10-minute requeue.
+const RENEWED_SILENCE_MS = 3 * 60 * 1000;
+// Our CLI renews a private question while it waits behind another turn, but not while
+// it answers it. So its silence means nothing.
+const NOT_RENEWED_DURING_TURN = ['agent.ask', 'agent.ask.response'];
+
+// ADR-026 D6: the next claim mints another nonce, and that is what stops the child
+// whose delivery this was from ending the new child's turn. Until then its nonce
+// stays: a laptop that slept through its renewals is still the only one that was
+// handed the event, so it can take it back (renewDelivery) or close it (F846).
+// F452: a requeued row was not handed back, so it loses any release stamp; only
+// a release reaches the unclaimed-release retire. The notice pass reads a
+// requeued row too, but only once its agent has stopped listening (F690).
+const REQUEUED = { status: 'pending', deliveredAt: null, releasedAt: null } as const;
+
 interface EventDoc {
   _id?: unknown;
   type?: string;
@@ -333,6 +350,10 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
+  /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
+  owedKey?: string;
+  /** What a board wake is put together from, kept beside its text (F846). */
+  parts?: Pick<IAgentEvent, 'boardText' | 'offer' | 'offers'>;
 }
 
 interface ListOptions {
@@ -987,6 +1008,27 @@ class AgentEventService {
     console.log(parts.join(' '));
   }
 
+  /**
+   * F846: old events that are still looked up. A wake that is sent again finds in them
+   * who was told, and an offer that one agent lost, whether another got it.
+   */
+  static async stillLookedUp(before: Date): Promise<unknown[]> {
+    const [owed, offers] = await Promise.all([
+      Task.distinct('owedWakes.id', { 'owedWakes.tryAfter': { $type: 'date' } }),
+      // Not finished with yet, or lost and not returned yet.
+      AgentEvent.distinct('offers', {
+        offers: { $type: 'string' }, offersReturnedAt: null, status: { $in: ['pending', 'delivered', 'failed', 'expired'] },
+      } as Record<string, unknown>),
+    ]);
+    if (!owed.length && !offers.length) return [];
+    // An owner's own event has a key that starts with the wake's (ownerTaskWakeService).
+    const owedKeys = owed.flatMap((id) => [String(id), new RegExp(`^${String(id)}:`)]);
+    return AgentEvent.distinct('_id', {
+      createdAt: { $lt: before },
+      $or: [{ owedKeys: { $type: 'string', $in: owedKeys } }, { offers: { $type: 'string', $in: offers } }],
+    } as Record<string, unknown>);
+  }
+
   static async garbageCollect({
     deliveredRetentionHours = Number(process.env.AGENT_EVENT_DELIVERED_RETENTION_HOURS || 168),
     failedRetentionHours = Number(process.env.AGENT_EVENT_FAILED_RETENTION_HOURS || 168),
@@ -1070,20 +1112,7 @@ class AgentEventService {
           deliveredAt: { $lt: requeueThreshold },
           $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
         },
-        {
-          // ADR-026 D6: clearing the nonce IS the invalidation. The child
-          // whose delivery this was can no longer ack it, whether or not a
-          // replacement has claimed yet — so a supervisor restart can no
-          // longer let a stale child terminate the new child's delivery
-          // mid-turn.
-          // F452: a requeued row was not handed back, so it loses any
-          // release stamp; only a release reaches the unclaimed-release
-          // retire. The notice pass reads a requeued row too, but only once
-          // its agent has stopped listening (F690).
-          $set: {
-            status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null,
-          },
-        },
+        { $set: { ...REQUEUED } },
       ) as { modifiedCount?: number };
       requeuedDelivered = requeueResult?.modifiedCount || 0;
       if (requeuedDelivered > 0) {
@@ -1188,6 +1217,14 @@ class AgentEventService {
     } catch (err) {
       console.warn('[agent-event] MCP-only first_contact expiry failed:', (err as Error).message);
     }
+    let lookedUp: unknown[] = [];
+    try {
+      lookedUp = await this.stillLookedUp(new Date(Math.max(Number(deliveredThreshold), Number(failedThreshold))));
+    } catch (err) {
+      // The clean-up goes on. At worst an agent is told of something twice.
+      console.warn('[agent-event] events still looked up are unreadable:', (err as Error).message);
+    }
+    const unused = lookedUp.length ? { _id: { $nin: lookedUp } } : {};
     const [pendingResult, ackedResult, deliveredResult, failedResult] = await Promise.all([
       // #993: this used to run on a 30-minute `stalePendingThreshold`, which put
       // it AHEAD of the retry lifecycle rather than after it. The requeue pass
@@ -1227,13 +1264,13 @@ class AgentEventService {
         $nor: [{ ...PERSON_WAITING_FILTER, unansweredNoticeAt: null }],
       }, { $set: { status: 'expired', expiredAt: new Date() } }),
       AgentEvent.deleteMany({
-        status: 'acked', createdAt: { $lt: deliveredThreshold },
+        status: 'acked', createdAt: { $lt: deliveredThreshold }, ...unused,
       }),
       AgentEvent.deleteMany({
-        status: 'delivered', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: deliveredThreshold },
+        status: 'delivered', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: deliveredThreshold }, ...unused,
       }),
       AgentEvent.deleteMany({
-        status: 'failed', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: failedThreshold },
+        status: 'failed', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: failedThreshold }, ...unused,
       }),
     ]) as Array<{ deletedCount?: number; modifiedCount?: number }>;
 
@@ -1260,6 +1297,32 @@ class AgentEventService {
       rescuedPendingInProcess,
       closedPendingInProcess,
     };
+  }
+
+  /**
+   * F846: puts back a delivery whose client went silent after saying that this
+   * would mean it had stopped, so a killed client's wake is claimable within 4
+   * minutes. What it said counts for that one delivery: the next one has another
+   * nonce, and so has an in-process turn. A row at the attempt cap is left to
+   * garbageCollect, which retires it. The filter is checked again as each row is
+   * written, so a renewal or a second replica's pass is safe.
+   */
+  static async requeueSilentRenewed(): Promise<number> {
+    const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
+    const result = await AgentEvent.updateMany(
+      {
+        status: 'delivered',
+        type: { $nin: NOT_RENEWED_DURING_TURN },
+        silenceEndsNonce: { $type: 'string' },
+        $expr: { $eq: ['$silenceEndsNonce', '$deliveryNonce'] },
+        deliveredAt: { $lt: new Date(Date.now() - RENEWED_SILENCE_MS) },
+        $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
+      },
+      { $set: { ...REQUEUED } },
+    ) as { modifiedCount?: number };
+    const requeued = result?.modifiedCount || 0;
+    if (requeued > 0) console.log(`[agent-event] requeued ${requeued} deliveries whose client went silent`);
+    return requeued;
   }
 
   /**
@@ -2918,7 +2981,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake',
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey, parts,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -2991,6 +3054,8 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
+      ...(owedKey ? { owedKeys: [owedKey] } : {}),
+      ...parts,
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
@@ -3412,18 +3477,27 @@ class AgentEventService {
 
   // Keep a live wrapper's delivery from aging into the GC requeue while its
   // child is handling a batch. A nonce is mandatory; never renew a replacement
-  // runner's delivery, a pending row or a terminal checkpoint.
+  // runner's delivery or a terminal checkpoint. A requeued row that nobody has
+  // claimed since is taken back.
+  // `silenceMeansStopped` (F846): the client renews until it is done with this
+  // delivery, and says so when it stops renewing for another reason. Each renewal
+  // answers it anew, so the last one counts.
   static async renewDelivery(
     eventId: string, agentName: string, instanceId: string, deliveryId: string,
+    { silenceMeansStopped = false }: { silenceMeansStopped?: boolean } = {},
   ): Promise<boolean> {
     if (!eventId || !deliveryId) return false;
     const result = await AgentEvent.updateOne({
       _id: eventId,
       agentName: String(agentName).toLowerCase(),
       instanceId: String(instanceId || 'default'),
-      status: 'delivered',
+      status: { $in: ['pending', 'delivered'] },
       deliveryNonce: deliveryId,
-    }, { $set: { deliveredAt: new Date() } });
+    }, {
+      $set: {
+        status: 'delivered', deliveredAt: new Date(), silenceEndsNonce: silenceMeansStopped ? deliveryId : null,
+      },
+    });
     return result.modifiedCount === 1;
   }
 

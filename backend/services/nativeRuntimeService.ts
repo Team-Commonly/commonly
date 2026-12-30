@@ -1674,7 +1674,8 @@ export async function dispatchTool(
             const titles = Object.values(SCOUT_OFFER_COPY).map((entry) => entry.firstTask);
             if (!await Task.exists({ podId: ctx.podId, title: { $in: titles }, status: { $ne: 'done' } })) {
               const taskNum = (await Task.countDocuments({ podId: ctx.podId })) + 1;
-              const created = await Task.create({
+              const { createTask } = require('./taskWriteService');
+              const created = await createTask({
                 podId: ctx.podId,
                 taskNum,
                 taskId: `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`,
@@ -1830,7 +1831,14 @@ export async function dispatchTool(
         const existing = await Task.countDocuments({ podId: ctx.podId });
         const taskNum = existing + 1;
         const taskId = `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`;
-        const created = await Task.create({
+        const { createTask, oweWake } = require('./taskWriteService');
+        const { sendOwedWake } = require('./taskOwedWakes');
+        const seatUserId = (await resolveSeatUserId(ctx.podId, ctx.agentName, ctx.instanceId)) || null;
+        // An assignee hears about it as it would from any other create on the board.
+        const owed = oweWake('created', {
+          userId: seatUserId, isAgent: true, agentName: ctx.agentName, instanceId: ctx.instanceId,
+        });
+        const created = await createTask({
           podId: ctx.podId,
           taskNum,
           taskId,
@@ -1841,8 +1849,10 @@ export async function dispatchTool(
           status: 'pending',
           source: 'agent',
           // The creator stamp (TASK-669): the seat that wrote the row, as an API create would stamp it.
-          createdByUserId: (await resolveSeatUserId(ctx.podId, ctx.agentName, ctx.instanceId)) || null,
-        });
+          createdByUserId: seatUserId,
+        }, owed);
+        emitTaskUpdated(ctx.podId, created, 'created');
+        sendOwedWake(ctx.podId, created, owed);
         return {
           content: {
             ok: true,

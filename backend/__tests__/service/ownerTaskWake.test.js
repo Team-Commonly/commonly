@@ -48,12 +48,15 @@ const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const SchedulerHeartbeatLease = require('../../models/SchedulerHeartbeatLease');
-const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
+const taskEvents = require('../../services/taskEventService');
+const AgentEventService = require('../../services/agentEventService');
+const { sendDueWakes, sendOwedWake } = require('../../services/taskOwedWakes');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
 const { queueOwnerTaskWake } = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
+const { notifyLeaseWarning } = taskEvents;
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
 // What an agent on a login does with each event: it runs 'run' and nothing else.
 const JUDGE = `
@@ -140,14 +143,14 @@ const refuse = (event, reason = 'account-not-owner') => request(app)
 
 beforeAll(async () => {
   await setupMongoDb();
-  await Task.init();
+  await Promise.all([Task.init(), AgentEvent.init()]);
   app = express();
   app.use(express.json());
   app.use('/api/registry', require('../../routes/registry'));
   app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
   app.use('/api/v1/tasks', require('../../routes/tasksApi'));
   app.use('/api/pods', require('../../routes/pods'));
-  bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
+  taskEvents.bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
 });
 afterAll(closeMongoDb);
 beforeEach(async () => {
@@ -402,6 +405,179 @@ describe('changes saved before the agent picks up the last one', () => {
     await queueOwnerTaskWake(seat(), [second]);
     expect(ids(await queued())).toEqual([String(second)]);
     expect(warn.mock.calls.filter(([line]) => String(line).startsWith('[owner-task]'))).toHaveLength(2);
+  });
+});
+
+// F846: a saved change owes its wakes until every agent has them (services/taskOwedWakes.ts).
+describe('a server that stops or fails partway through the wake', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockFanOut.length = 0;
+  });
+  const never = () => new Promise(() => {});
+  const later = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
+  const stopAfterTheWake = () => {
+    const write = Task.updateOne.bind(Task);
+    jest.spyOn(Task, 'updateOne').mockImplementation((...args) => (args[1].$pull?.owedWakes ? never() : write(...args)));
+  };
+  // The owner's own wake meets this instead of being saved. Resolves once it has.
+  const onOwnersWake = (instead) => {
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    return new Promise((resolve) => {
+      jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => {
+        if (!event.payload.ownerTaskIds) return enqueue(event);
+        resolve();
+        return instead();
+      });
+    });
+  };
+  const failing = () => Promise.reject(new Error('the database is away'));
+  // Nova takes what is there and finishes the turn, so nothing later can join it.
+  const run = async () => {
+    const events = await poll();
+    await Promise.all(events.map((event) => request(app).post(`/api/agents/runtime/events/${event._id}/ack`)
+      .set(asSeat(novaToken)).send({ result: { outcome: 'posted' }, deliveryId: event.payload.deliveryId }).expect(200)));
+    return events.map((event) => event.verdict);
+  };
+  const unblock = async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    await create(as(ana), { dep: first.taskId });
+    await clear();
+    return () => request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+  };
+
+  it('starts the task after a restart when it stopped before the wake', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    await create(as(ana));
+    expect(await run()).toEqual([]);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it once when it stopped after the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    stopAfterTheWake();
+    await change();
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
+  });
+
+  // Nothing joins a wake that old, so a change sent again would get a second one.
+  it('starts it once when the wake it stopped after has waited for more than a day', async () => {
+    stopAfterTheWake();
+    await create(as(ana));
+    await settled();
+    await AgentEvent.collection.updateMany({}, { $set: { createdAt: new Date(Date.now() - 25 * 3600000) } });
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it after a restart when it stopped while it saved the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    const stopped = onOwnersWake(never);
+    await change();
+    await stopped;
+    mockFanOut.length = 0;
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('starts it on a later try when the wake could not be saved', async () => {
+    const failed = onOwnersWake(failing);
+    await create(as(ana));
+    await failed;
+    // An ordinary wake now would be refused, and would count as told.
+    expect(await run()).toEqual([]);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('sends the ordinary wake after a few tries when it can never be saved', async () => {
+    onOwnersWake(failing);
+    const task = await create(as(ana));
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain(`${task.taskId} was created`);
+  });
+
+  it.each([
+    ['the agent is hosted by then', () => AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': {} } })],
+    ["its owner can't be looked up", async () => {
+      const findOne = User.findOne.bind(User);
+      jest.spyOn(User, 'findOne').mockImplementation((query, ...rest) => {
+        if (query?.['botMetadata.instanceId']) throw new Error('the database is away');
+        return findOne(query, ...rest);
+      });
+    }],
+  ])('sends no ordinary wake on top of its own when %s', async (_what, change) => {
+    stopAfterTheWake();
+    await create(as(ana));
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await change();
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    expect(await AgentEvent.countDocuments({ agentName: 'nova', deliveryMode: { $ne: 'digest' } })).toBe(1);
+  });
+
+  it("starts the owner's second task when only the first was known as theirs", async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    const known = await create(as(ana), { dep: first.taskId });
+    const found = await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await clear();
+    const { authorship } = await Task.findOne({ taskId: found.taskId }).select('+authorship').lean();
+    await Task.updateOne({ taskId: found.taskId }, { $unset: { authorship: 1 } }, { timestamps: false });
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const [wake, ...others] = await poll();
+    expect([wake.verdict, others.length]).toEqual(['run', 0]);
+    expect(wake.text).toContain(known.taskId);
+    expect(wake.text).not.toContain(found.taskId);
+    await request(app).post(`/api/agents/runtime/events/${wake._id}/ack`).set(asSeat(novaToken))
+      .send({ result: { outcome: 'posted' }, deliveryId: wake.payload.deliveryId }).expect(200);
+    jest.restoreAllMocks();
+    await Task.updateOne({ taskId: found.taskId }, { $set: { authorship } }, { timestamps: false });
+    await sendDueWakes(later(2));
+    const [next, ...more] = await poll();
+    expect([next?.verdict, more.length]).toEqual(['run', 0]);
+    expect(next.text).toContain(found.taskId);
+    expect(next.text).not.toContain(known.taskId);
+  });
+
+  it('says that somebody else finished its task, though a wake it had not read already named that task', async () => {
+    const first = await create(as(ana));
+    await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await settled();
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    await settled();
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    const texts = (await poll()).map((event) => event.text);
+    expect(texts.filter((text) => text.includes(`${first.taskId} was updated`))).toHaveLength(1);
+  });
+
+  it('starts it once when two servers send at the same moment', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    const task = await create(as(ana));
+    const { owedWakes: [owed], ...row } = await Task.findOne({ taskId: task.taskId }).select('+owedWakes').lean();
+    await Promise.all([sendOwedWake(pod._id, row, owed), sendOwedWake(pod._id, row, owed)]);
+    expect(await run()).toEqual(['run']);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
   });
 });
 

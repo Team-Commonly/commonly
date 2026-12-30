@@ -18,6 +18,7 @@
 import { requirePodMember } from './podMembershipService';
 import AgentEvent from '../models/AgentEvent';
 import Task from '../models/Task';
+import { stampTask } from './taskWriteService';
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 
 export const TASK_CLAIM_LEASE_MS = 30 * 60 * 1000;
@@ -141,12 +142,11 @@ export async function renewTaskClaims(
     const claimExpiresAt = new Date(Math.min(
       now.getTime() + TASK_CLAIM_LEASE_MS, row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,
     ));
-    const result = await Task.updateOne(
+    const result = await stampTask(
       // claimedAt names the exact claim the cap was computed from. $$NOW is the
       // database's time at this write: the lease may have run out since `now`.
       { _id: row._id, ...live, claimedAt: row.claimedAt, $expr: { $gte: ['$claimExpiresAt', '$$NOW'] } },
       { $max: { claimExpiresAt } },
-      { timestamps: false },
     );
     return result.modifiedCount;
   }));

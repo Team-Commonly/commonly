@@ -22,6 +22,7 @@ const Task = require('../../models/Task');
 const User = require('../../models/User');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
+const { LIST_RECENT_UPDATES } = require('../../utils/taskRowHistory');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
 } = require('../utils/testUtils');
@@ -131,6 +132,10 @@ describe('the result of a task', () => {
       expect(res.status).toBe(200);
       expect(text(await row())).toEqual({ status, notes, result: null });
       expect((await history()).filter((line) => line.includes(ANSWER))).toEqual([inHistory]);
+      // An answer carries the latest lines only, each with the id it is saved with.
+      const lineIds = (task) => task.updates.slice(-LIST_RECENT_UPDATES).map((update) => String(update._id));
+      expect(lineIds(res.body.task)).toEqual(lineIds(await row()));
+      expect(res.body.task.updates).toHaveLength(LIST_RECENT_UPDATES);
     });
 
     test.each([
