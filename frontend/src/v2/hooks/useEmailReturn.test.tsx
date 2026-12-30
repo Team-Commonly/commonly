@@ -40,6 +40,12 @@ describe('useEmailReturn', () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a finish-connecting reminder too', async () => {
+    const tag = TAG.replace('mention', 'connect');
+    mount(`/v2/agents/byo?pod=abc&em=${tag}`);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/users/me/email-return', { tag }));
+  });
+
   it('waits for sign-in, then reports once signed in', async () => {
     mockAuth = { isAuthenticated: false, currentUser: null };
     const { rerender } = mount(`/v2/activity?em=${TAG}`);
