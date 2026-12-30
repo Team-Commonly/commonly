@@ -292,7 +292,8 @@ function check(history, limits) {
       && one.start < call.end && !looked(to, one, call));
   };
   const workedOn = (turn) => (acks.get(turn.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === turn.id && !failedBefore(turn, ack));
-  const failedThen = (turn, next) => turn.call.end < next.call.start && failedBefore(turn, next.call) && !workedOn(turn).length;
+  /** Two looks by one agent may overlap, so a turn may also have failed while the next look was still open. */
+  const failedThen = (turn, next) => failedBefore(turn, next.call) && !workedOn(turn).length;
   /**
    * Whether a person wrote to any agent or made a task while a turn ran, and before `call`
    * was over. A silent turn may run until its event comes again.
@@ -314,7 +315,7 @@ function check(history, limits) {
     const { to } = events.get(turn.event);
     const others = [...events.values()].filter((event) => event.to === to).flatMap((event) => carrying(event, has)).filter((one) => one !== turn);
     return others.some((one) => workedOn(one).some((ack) => ack.end < turn.call.start))
-      && !others.some((one) => failedBefore(one, turn.call) && !workedOn(one).length)
+      && !others.some((one) => failedThen(one, turn))
       && !cutPolls.some((one) => one.who === to && one.end > since && one.start < turn.call.end);
   };
   /**
@@ -323,9 +324,10 @@ function check(history, limits) {
    * held back, and its scheduled turn still ran when a person wrote and the news went
    * out in the other. Otherwise null. `wasHeld` is { since } for what can happen only once:
    * after a turn that told it, it isn't held any more, so nobody who writes sends it out.
+   * `by` is what the looks are sorted by, 'start' or 'end'.
    */
-  const takeTurns = (one, other, has, wasHeld) => {
-    const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
+  const inOrder = (by, one, other, has, wasHeld) => {
+    const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call[by] - b.call[by]);
     for (const [n, next] of all.entries()) {
       const last = all[n - 1];
       if (!last || last.event === next.event) continue;
@@ -335,6 +337,8 @@ function check(history, limits) {
     }
     return 'turns';
   };
+  /** The same in either order: of two looks that overlap, the server may have answered either first. */
+  const takeTurns = (...args) => inOrder('start', ...args) || inOrder('end', ...args);
   /** The events that say something, without those that another one took over from. */
   const saying = (to, has, wasHeld = false) => {
     const all = [...events.values()].filter((event) => event.to === to && carrying(event, has).length);

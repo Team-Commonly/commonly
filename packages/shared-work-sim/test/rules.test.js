@@ -1236,6 +1236,37 @@ const toldAgain = (kind, ended, copy = null, resent = null) => rules(write((w) =
   if (fails) ends([5, 5], 'e4', 'd5');
   w.end([6, 6]);
 }));
+/**
+ * a1 has two looks open at once. Both bring m1: the one for e1, and the one for e2, whose
+ * answer comes last. `first` is the one that began first. e1 is handed back before or after
+ * the look for e2 was over, or its turn worked.
+ */
+const twoLooks = (first, e1) => rules(write((w) => {
+  const news = { handoffs: [{ message: 'm1', from: 'person' }] };
+  const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+  const ends = (at, id, delivery) => w.add(at, 'ack', 'a1', { event: id, delivery }, OK);
+  const handBack = () => w.add([1, 1], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+  w.add([0, 0], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: ['a1'], held: [], refused: [] });
+  const look = poll([1, 1], event('e1', 'd1', news));
+  if (e1 === 'back before') handBack();
+  poll([1, 1], event('e2', 'd2', news)).start = look.start + (first === 'e1' ? 0.5 : -0.5);
+  if (e1 === 'back after') handBack();
+  if (e1 === 'worked') ends([2, 2], 'e1', 'd1');
+  else {
+    poll([2, 2], event('e1', 'd3', {}));
+    ends([2, 2], 'e1', 'd3');
+  }
+  ends([3, 3], 'e2', 'd2');
+  w.board([4, 4], []);
+  w.end([4, 4]);
+}));
+test('H2: news may come in a look that was open when the turn that had it was handed back', () => {
+  for (const first of ['e1', 'e2']) {
+    assert.deepEqual(twoLooks(first, 'back before'), [], first);
+    // Here both looks were answered before that, or nothing failed: it was sent twice.
+    for (const e1 of ['back after', 'worked']) assert.deepEqual(twoLooks(first, e1), ['H2'], `${first} ${e1}`);
+  }
+});
 test('H2: news that a turn has told is held no longer, so a second scheduled turn may not send it out again', () => {
   for (const kind of ['message', 'task']) {
     assert.deepEqual(toldAgain(kind, 'before'), ['H2'], kind);
