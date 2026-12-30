@@ -507,11 +507,9 @@ router.get('/:fileName/url', mintRateLimit, auth, async (req: AuthReq, res: Res)
 // Un-scoped files (avatars, profile pictures — File.podId null) are always
 // allowed, matching how they render in public post feeds. Returns true when
 // the read is permitted.
-const authorizePodFile = async (req: AuthReq, fileName: string): Promise<boolean> => {
-  // findByFileName returns a Mongoose query (.lean() → plain object); some
-  // callers/tests resolve it directly, so handle both shapes.
-  const q = File.findByFileName(fileName);
-  const meta = q && typeof q.lean === 'function' ? await q.lean() : await q;
+const authorizePodFile = async (
+  req: AuthReq, fileName: string, meta: { podId?: unknown } | null,
+): Promise<boolean> => {
   if (!meta?.podId) return true; // un-scoped: public (avatars etc.)
 
   const token = typeof req.query?.t === 'string' ? req.query.t : '';
@@ -546,14 +544,21 @@ router.get('/:fileName', artifactReadRateLimit, maybeAgentRuntimeAuth, async (re
 
     // ADR-002 Phase 1b "flip" — authorize POD-SCOPED files (see
     // authorizePodFile). Un-scoped files (avatars) stay publicly readable.
-    if (!(await authorizePodFile(req, fileName))) {
+    // findByFileName returns a Mongoose query (.lean() → plain object); some
+    // callers/tests resolve it directly, so handle both shapes.
+    const q = File.findByFileName(fileName);
+    const meta = q && typeof q.lean === 'function' ? await q.lean() : await q;
+    // A file deleted with its message is gone for everyone, a link handed out
+    // earlier included, though its bytes may still be waiting for a retry. Its
+    // hidden row reads as no row, which would pass for public. So ask for a row in
+    // any state (`$nin: []`): it may have been brought back since the read above.
+    if (!meta && await File.exists({ fileName, removedAt: { $nin: [] } })) {
+      return res.status(404).json({ msg: 'File not found' });
+    }
+    if (!(await authorizePodFile(req, fileName, meta))) {
       return res.status(403).json({ msg: 'Not authorized to read this file' });
     }
-
-    // A file deleted with its message is gone for everyone, a link handed out
-    // earlier included. Its bytes may still be waiting for a retry, and the check
-    // above took its hidden row for no row, so for public. Only after that check:
-    // a file deleted between the two would otherwise pass both.
+    // Asked again last: it may have been deleted during the checks above.
     if (await File.exists({ fileName, removedAt: { $ne: null } })) {
       return res.status(404).json({ msg: 'File not found' });
     }
