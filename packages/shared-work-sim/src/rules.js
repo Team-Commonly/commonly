@@ -305,22 +305,22 @@ function check(history, limits) {
   /**
    * Whether this news was surely told before the turn began, so that it was held no longer:
    * another turn that had it had worked by then. If one that had it failed, or a look that
-   * may have had it was cut off, the server may have put it back.
+   * may have had it was cut off, the server may have put it back. No look that was over
+   * before `since` had it: then there was no such news yet.
    */
-  const toldBefore = (turn, has) => {
+  const toldBefore = (turn, has, since) => {
     const { to } = events.get(turn.event);
     const others = [...events.values()].filter((event) => event.to === to).flatMap((event) => carrying(event, has)).filter((one) => one !== turn);
-    const told = others.filter((one) => workedOn(one).some((ack) => ack.end < turn.call.start));
-    if (!told.length || others.some((one) => failedThen(one, turn))) return false;
-    const first = Math.min(...told.map((one) => one.call.start));
-    return !cutPolls.some((one) => one.who === to && one.end > first && one.start < turn.call.start);
+    return others.some((one) => workedOn(one).some((ack) => ack.end < turn.call.start))
+      && !others.some((one) => failedThen(one, turn))
+      && !cutPolls.some((one) => one.who === to && one.end > since && one.start < turn.call.start);
   };
   /**
    * How two events may both say it. 'turns': whenever it went from one of them to the
    * other, the turn that had it had failed. Or the id of one of them: it had news that was
    * held back, and its scheduled turn still ran when a person wrote and the news went
-   * out in the other. Otherwise null. What can happen only once ('once') isn't held any
-   * more after a turn that told it, so a person who writes sends it out one time.
+   * out in the other. Otherwise null. `wasHeld` is { since } for what can happen only once:
+   * after a turn that told it, it isn't held any more, so nobody who writes sends it out.
    */
   const takeTurns = (one, other, has, wasHeld) => {
     const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
@@ -328,7 +328,7 @@ function check(history, limits) {
       const last = all[n - 1];
       if (!last || last.event === next.event) continue;
       if (wasHeld && all.slice(0, n).some((turn) => turn.event === last.event && timed(turn) && wroteDuring(turn, next.call)
-        && !(wasHeld === 'once' && toldBefore(turn, has)))) return last.event;
+        && !(wasHeld !== true && toldBefore(turn, has, wasHeld.since)))) return last.event;
       if (!failedThen(last, next)) return null;
     }
     return 'turns';
@@ -370,7 +370,7 @@ function check(history, limits) {
     const isNew = (item) => item.newTasks?.includes(id);
     const agentsTold = new Set([...events.values()].filter((event) => event.made?.includes(id)).map((event) => event.to));
     // Whether news of a task was held back, a server needn't say.
-    const telling = [...agentsTold].flatMap((to) => saying(to, isNew, 'once'));
+    const telling = [...agentsTold].flatMap((to) => saying(to, isNew, { since: tasks.get(id).made.start }));
     const again = telling.find((event, n) => telling.slice(0, n).some((one) => one.to === event.to));
     if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${telling.filter((one) => one.to === again.to).length} events`);
   }
@@ -732,7 +732,7 @@ function check(history, limits) {
       const early = news.find((one) => !ranOut(one).length && !made.some((call) => call.start < one.call.end));
       // A task can be put back twice, and then a turn that told of it may have told only the first.
       const most = made.length + (news.length ? ranOut(news.at(-1)).length : 0);
-      const times = saying(task.maker, says(task.id, state), most > 1 || 'once').length;
+      const times = saying(task.maker, says(task.id, state), most > 1 || { since: made[0]?.start || 0 }).length;
       if (early || times > most) {
         fail('D3', (early || news.at(-1)).call, early ? `${task.maker} was told that its task ${task.id} is ${state} before it was`
           : `${task.maker} was told ${times} times that its task ${task.id} is ${state}`);
@@ -771,7 +771,7 @@ function check(history, limits) {
     if (refused.includes(to) && limits.handoffsKept) fail('H1', call, `the hand-off ${message} to ${to} was refused, not kept`);
     const holds = (item) => item.handoffs.some((one) => one.message === message);
     const reachedBy = [...events.values()].filter((event) => event.handoffs.includes(message));
-    const inEvents = [...new Set(reachedBy.map((event) => event.to))].flatMap((one) => saying(one, holds, call.answer.held?.includes(one) && 'once'));
+    const inEvents = [...new Set(reachedBy.map((event) => event.to))].flatMap((one) => saying(one, holds, call.answer.held?.includes(one) && { since: call.start }));
     if (inEvents.length > 1) fail('H2', call, `${message} reached ${inEvents.map((event) => event.to)} in ${inEvents.length} events`);
     if (reachedBy.some((event) => event.to !== to)) fail('H1', call, `${message} for ${to} went to ${reachedBy.map((event) => event.to)}`);
     if (lostByFailure(to, holds)) fail('H1', lostByFailure(to, holds), `the hand-off ${message} from ${call.who} to ${to} was lost with a turn that failed`);

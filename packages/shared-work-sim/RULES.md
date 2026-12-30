@@ -59,7 +59,9 @@ clean.
   scheduled turn, or one that a reminder started, still runs after reading it. If that turn
   then fails, the news may come once more, in its own event or in another: the contract
   doesn't say. If it works, the news is told and no longer held: another scheduled turn that
-  begins later and gets it once more can't send it on again.
+  begins later and gets it once more can't send it on again. That is reported only where it is
+  certain: not once any turn that had the news failed, or a look that may have had it was cut
+  off, and not for a task that was put back twice.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -86,6 +88,8 @@ each, except that after two outages it always counts from the first:
 - One notice names one agent, or all of an owner's agents that keep failing.
   A notice about one more agent may name the ones that the owner knows of.
 - A wait counts from the last scheduled run or from the last failure.
+- A scheduled run that takes a message along makes the wait longer, as any scheduled run
+  does, or it counts as a message and doesn't.
 - In an outage one agent's scheduled run tries the service for all of them, or the
   server tries it without an agent. It may stop the other schedules until then. When no
   schedule waits for the service, it needn't try. One that it has stopped does wait. An

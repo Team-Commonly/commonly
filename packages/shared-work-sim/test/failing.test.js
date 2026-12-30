@@ -292,6 +292,30 @@ const failed = (agent, cause = 'down') => ({ op: 'run', agent, scheduled: true, 
 const checked = (ok) => ({ op: 'check', service: 'm1', result: ok ? { ok } : { ok, cause: 'down' } });
 const inOutage = [...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, { op: 'told', to: 'admins', cause: 'down', service: 'm1', says: 'failing' }],
   ...[6, 10, 14, 18].map((turn) => [turn, checked(false)])];
+test('F1: a scheduled run with a message, or a check that works, need not make the wait longer', () => {
+  const message = (turn, id, scheduled = false) => [
+    [turn, { op: 'write', from: 'person', to: 'a0', kind: 'message', id }],
+    [turn, { ...failed('a0', 'odd'), scheduled, wrote: [id] }],
+    [turn, { op: 'told', to: 'person', id }],
+  ];
+  // Five messages fail, then a scheduled run at turn 5, and the next one an hour later.
+  const waits = (...then) => written(1, 9, [
+    ...['w1', 'w2', 'w3', 'w4', 'w5'].flatMap((id) => message(1, id)),
+    [1, { op: 'told', to: 'owner', agents: ['a0'], says: 'failing' }], ...then, [9, failed('a0', 'odd')],
+  ]).map((one) => one.rule);
+  assert.deepEqual(waits([5, failed('a0', 'odd')]), ['F1']);
+  assert.deepEqual(waits(...message(5, 'w6', true)), []);
+  assert.deepEqual(waits([5, failed('a0', 'odd')], [6, checked(true)]), []);
+});
+test('F4: a message that only another agent got is reported, also when nobody knows what became of it', () => {
+  for (const result of [{ ok: true }, { silent: true }]) {
+    const got = (...agents) => written(2, 2, [[1, { op: 'write', from: 'person', to: 'a0', kind: 'message', id: 'w1' }],
+      ...agents.map((agent) => [1, { op: 'run', agent, scheduled: false, wrote: ['w1'], failed: [], result }])]).map((one) => one.rule);
+    assert.deepEqual(got('a1'), ['F4']);
+    assert.deepEqual(got('a0'), []);
+    assert.deepEqual(got('a0', 'a1'), []);
+  }
+});
 test('a check that works between three failures clears those before it, or it does not', () => {
   const toAdmins = { op: 'told', to: 'admins', cause: 'down', service: 'm1', says: 'failing' };
   const three = (between) => [[2, failed('a0')], [3, failed('a1')], [4, between], [5, failed('a2')]];
