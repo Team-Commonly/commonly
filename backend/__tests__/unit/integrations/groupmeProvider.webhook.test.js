@@ -48,7 +48,7 @@ describe('groupmeProvider', () => {
     await events({ body: { group_id: '123', text: '!important marker sentence 7f3a' } }, res);
     log.mockRestore();
     expect(JSON.stringify(lines)).toContain('GroupMe command received');
-    expect(JSON.stringify(lines)).not.toMatch(/important|marker sentence/);
+    expect(JSON.stringify(lines)).not.toMatch(/important|marker sentence|7f3a/);
   });
 
   test('ingestEvent normalizes user message', async () => {
