@@ -28,8 +28,9 @@ export async function unchangedSince(ids: string[], at: Date): Promise<string[]>
     return rows.map((row) => String(row._id));
   }
   // A message kept its MongoDB id when it moved to Postgres, and is served under it.
-  const numbered = ids.filter((id) => /^\d+$/.test(id));
-  const moved = ids.filter((id) => !/^\d+$/.test(id));
+  // Such an id can be digits only, so its length tells, as in pgMessageId.ts.
+  const moved = ids.filter((id) => /^[0-9a-f]{24}$/i.test(id));
+  const numbered = ids.filter((id) => /^\d+$/.test(id) && !moved.includes(id));
   // Only then: not every server has an index on that column.
   const orMoved = moved.length ? 'OR legacy_mongo_id = ANY($3::text[])' : '';
   const { rows } = await pool.query(

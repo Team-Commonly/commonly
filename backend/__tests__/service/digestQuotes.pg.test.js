@@ -118,7 +118,35 @@ d('digest lines that quote a chat message', () => {
     it('takes every line when two messages of one digest go at the same moment, and keeps the digest', async () => {
       const ids = [await say(ben, WORDS), await say(rivet, 'Shipped it')];
       const digest = await saved([quote(ids[0]), quote(ids[1], 'Rivet in Launch: Shipped it')], []);
-      await Promise.all(ids.map((id) => PGMessage.delete(id)));
+      // Both have read the digest with its two lines before either writes, and the
+      // second writes only once the first is through and won't look again.
+      const write = Summary.updateOne.bind(Summary);
+      let bothRead;
+      const barrier = new Promise((resolve) => { bothRead = resolve; });
+      let firstDone;
+      const writes = jest.spyOn(Summary, 'updateOne').mockImplementation(async (...args) => {
+        const turn = writes.mock.calls.length;
+        if (turn === 1) await barrier;
+        if (turn === 2) {
+          bothRead();
+          await firstDone;
+        }
+        return write(...args);
+      });
+      const deletes = ids.map((id) => PGMessage.delete(id));
+      firstDone = Promise.race(deletes);
+      await Promise.all(deletes);
+      expectLines(await reread(digest), [], []);
+      // The second one's write changed nothing, so it read the digest again.
+      expect(writes).toHaveBeenCalledTimes(3);
+    });
+
+    it('leaves the same line that another message gave', async () => {
+      const ids = [await say(ben, WORDS), await say(ben, WORDS)];
+      const digest = await saved(ids.map((id) => quote(id)), []);
+      await PGMessage.delete(ids[0]);
+      expectLines(await reread(digest), [`ben in Launch: ${WORDS}`], [ids[1]]);
+      await PGMessage.delete(ids[1]);
       expectLines(await reread(digest), [], []);
     });
 
@@ -191,6 +219,35 @@ d('digest lines that quote a chat message', () => {
       const digest = await make();
       expectLines(digest, [WAITING, RIVETS], [ids.rivet]);
       expectLines(await reread(digest), [WAITING, RIVETS], [ids.rivet]);
+    });
+
+    it('it knows a message by an old id that is digits only', async () => {
+      const oldId = '691234567890123456789012';
+      await pool.query('UPDATE messages SET legacy_mongo_id = $1 WHERE id = $2', [oldId, ids.ben]);
+      expectLines(await make(), [WAITING, BENS, RIVETS], [oldId, ids.rivet]);
+    });
+
+    it('it is not kept when a changed message\'s line cannot be taken out, so the next run makes it', async () => {
+      const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+      beforeSaving(async () => {
+        await PGMessage.delete(ids.ben);
+        jest.spyOn(Summary, 'updateOne').mockRejectedValueOnce(new Error('storage down'));
+      });
+      await expect(make()).rejects.toThrow('storage down');
+      expect(await Summary.countDocuments({ type: 'daily-digest' })).toBe(0);
+      expectLines(await make(), [WAITING, RIVETS], [ids.rivet]);
+      expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('could not be removed'), expect.anything());
+    });
+
+    it('it says so when that digest cannot be removed either', async () => {
+      const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+      beforeSaving(async () => {
+        await PGMessage.delete(ids.ben);
+        jest.spyOn(Summary, 'updateOne').mockRejectedValueOnce(new Error('storage down'));
+        jest.spyOn(Summary, 'deleteOne').mockRejectedValueOnce(new Error('still down'));
+      });
+      await expect(make()).rejects.toThrow('storage down');
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining('could not be removed'), 'still down');
     });
 
     it('it quotes nothing when it cannot tell whether the messages are still the same', async () => {

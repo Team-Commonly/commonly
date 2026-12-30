@@ -28,8 +28,13 @@ const dropLines = async (field: 'messageId' | 'userId', values: string[], only?:
   let digest = await next();
   while (digest) {
     const quotes = quotedIn(digest);
-    const going = new Set(quotes.filter((quote) => values.includes(quote[field])).map((quote) => `- ${quote.line}`));
-    const lines = digest.content.split('\n').filter((line) => line.startsWith('- ') && !going.has(line));
+    const going = quotes.filter((quote) => values.includes(quote[field])).map((quote) => `- ${quote.line}`);
+    const lines = digest.content.split('\n').filter((line) => {
+      const at = going.indexOf(line);
+      // One line for each: another message can have given the very same one.
+      if (at !== -1) going.splice(at, 1);
+      return at === -1 && line.startsWith('- ');
+    });
     // Another message of this digest can go at the same moment. The one that finds
     // other lines than it read changes nothing, and reads the digest again.
     // eslint-disable-next-line no-await-in-loop

@@ -32,7 +32,8 @@ message each such line is from and who wrote it (`metadata.quotes`,
   person.
 - **While the digest is being made:** once it's saved, the server checks that
   each quoted message is still there and unchanged. If one isn't, or it can't
-  tell, the line goes.
+  tell, the line goes. If the line can't be taken out, the digest is removed
+  unsent, and the next hourly run makes it again if the person is still due.
 - **An account is deleted:** the person's own digests go, and the lines quoting
   them in other people's.
 - **Emails already sent** can't be taken back.

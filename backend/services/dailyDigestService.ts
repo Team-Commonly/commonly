@@ -520,7 +520,15 @@ export class DailyDigestService {
         },
         analytics: DailyDigestService.createEmptyDigest(user as { username: string }, startTime, endTime).analytics,
       });
-      return await forgetStaleQuotes(digest, endTime);
+      try {
+        return await forgetStaleQuotes(digest, endTime);
+      } catch (error) {
+        // It may still quote a deleted message, so it isn't sent. Left here, it
+        // would also end the day's tries, so it goes and the next run makes another.
+        await Summary.deleteOne({ _id: digest._id }).catch((failed: Error) => (
+          console.error(`[daily-digest] unchecked digest ${digest._id} could not be removed:`, failed.message)));
+        throw error;
+      }
     } catch (error) {
       if (!isDuplicateDigest(error)) console.error(`Error generating daily digest for user ${userId}:`, error);
       throw error;
