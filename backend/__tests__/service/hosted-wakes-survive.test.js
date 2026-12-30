@@ -350,6 +350,22 @@ describe('a task wake that waited longer than half an hour', () => {
     expect(ranFor(event)).toBe(1);
   });
 
+  it('keeps one that another task joins just as it is closed', async () => {
+    const event = await waited(await task(1));
+    await Task.updateOne({ taskId: 'TASK-001' }, { $set: { status: 'done' } });
+    const second = await task(2);
+    const write = AgentEvent.updateOne.bind(AgentEvent);
+    jest.spyOn(AgentEvent, 'updateOne').mockImplementationOnce(async (...close) => {
+      await wakeAbout(second);
+      return write(...close);
+    });
+    await start();
+    expect(await rowOf(event)).toMatchObject({ status: 'pending', payload: { boardChanges: 1 } });
+    await start();
+    await idle();
+    expect(ranFor(event)).toBe(1);
+  });
+
   it('waits for the next pass when the tasks can’t be read', async () => {
     const event = await waited(await task(1));
     const find = jest.spyOn(Task, 'find').mockImplementation(() => { throw new Error('mongo is away'); });
@@ -439,6 +455,26 @@ describe('a task wake the server gives up on', () => {
     expect(runAgent).not.toHaveBeenCalled();
   });
 
+  it('says so after a week off too, however many come first', async () => {
+    await task(1);
+    await task(2);
+    const putBack = (taskId, minutesEarlier) => ({
+      agentName: 'nova',
+      podId,
+      type: 'message.posted',
+      payload: { boardWake: true, boardChanges: 0, taskIds: [taskId], content: 'the board moved' },
+      status: 'pending',
+      attempts: 3,
+      createdAt: ago(8 * DAY + minutesEarlier * MINUTE),
+    });
+    await AgentEvent.create(Array.from({ length: 50 }, () => putBack('TASK-001', 5)));
+    const last = await AgentEvent.create(putBack('TASK-002', 0));
+    await Service.garbageCollect();
+    expect((await rowOf(last)).status).toBe('pending');
+    await Service.garbageCollect();
+    expect(await lines(2)).toEqual([expect.stringMatching(LINE)]);
+  });
+
   it('says nothing on a task that was finished or handed on meanwhile', async () => {
     await setHosted(STOPPED);
     const event = await wakeAbout(await task(1));
@@ -459,6 +495,18 @@ describe('a task wake the server gives up on', () => {
     await Service.garbageCollect();
     expect((await rowOf(event)).status).toBe('failed');
     expect(await lines(1)).toEqual([]);
+  });
+
+  it('keeps a wake from over a week ago until its line is saved', async () => {
+    const event = await wakeAbout(await task(1, { assignee: 'rivet' }), 'rivet');
+    await spent(event);
+    await age(8 * DAY);
+    jest.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce(() => { throw new Error('mongo is away'); });
+    await Service.garbageCollect();
+    expect((await rowOf(event)).status).toBe('failed');
+    expect(await lines(1)).toEqual([]);
+    await Service.garbageCollect();
+    expect(await lines(1)).toEqual([expect.stringMatching(LINE)]);
   });
 
   it('tries again when a line could not be saved, and writes none of them twice', async () => {

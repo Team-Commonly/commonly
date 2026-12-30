@@ -1115,19 +1115,20 @@ class AgentEventService {
       console.warn('[agent-event] in-process restart sweep failed:', (err as Error).message);
     }
 
+    // F854: only the server's own queue runs these agents' events. Null when they
+    // can't be read.
+    const hosted = await this.inProcessEventTargets().catch((readErr: Error) => {
+      console.warn('[agent-event] hosted agents not read; nothing requeued this pass:', readErr.message);
+      return null;
+    });
     try {
       const stuck = {
         status: 'delivered',
         deliveredAt: { $lt: requeueThreshold },
         $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
       };
-      // F854: only the server's own queue runs a hosted agent's event, so one that
-      // goes back to waiting goes there, whatever its age. If these agents can't be
-      // read, nothing goes back until the next pass.
-      const hosted = await this.inProcessEventTargets().catch((readErr: Error) => {
-        console.warn('[agent-event] hosted agents not read; nothing requeued this pass:', readErr.message);
-        return null;
-      });
+      // A hosted agent's event that goes back to waiting goes into that queue, whatever
+      // its age. If these agents can't be read, nothing goes back until the next pass.
       const queued = hosted?.length ? await AgentEvent.updateMany(
         { $and: [stuck, { $or: hosted }], deliveryMode: { $ne: 'digest' } },
         { $set: { ...REQUEUED, inProcessQueued: true } },
@@ -1246,6 +1247,10 @@ class AgentEventService {
       console.warn('[agent-event] events still looked up are unreadable:', (err as Error).message);
     }
     const unused = lookedUp.length ? { _id: { $nin: lookedUp } } : {};
+    // F854: the rescue above runs a hosted agent's task wake or closes it with its
+    // line. One it hasn't come to waits for the next pass, whatever its age.
+    const leftToRescue: Record<string, unknown>[] = hosted?.length === 0
+      ? [] : [{ $and: [TASK_WAKE_FILTER, ...(hosted ? [{ $or: hosted }] : [])] }];
     const [pendingResult, ackedResult, deliveredResult, failedResult] = await Promise.all([
       // #993: this used to run on a 30-minute `stalePendingThreshold`, which put
       // it AHEAD of the retry lifecycle rather than after it. The requeue pass
@@ -1282,7 +1287,7 @@ class AgentEventService {
         deliveryMode: { $ne: 'digest' },
         type: { $ne: 'first_contact' },
         createdAt: { $lt: deliveredThreshold },
-        $nor: [{ ...PERSON_WAITING_FILTER, unansweredNoticeAt: null }, aboutToRun(attemptCap)],
+        $nor: [{ ...PERSON_WAITING_FILTER, unansweredNoticeAt: null }, aboutToRun(attemptCap), ...leftToRescue],
       }, { $set: { status: 'expired', expiredAt: new Date() } }),
       AgentEvent.deleteMany({
         status: 'acked', createdAt: { $lt: deliveredThreshold }, ...unused,
@@ -1297,7 +1302,12 @@ class AgentEventService {
         ...unused,
       }),
       AgentEvent.deleteMany({
-        status: 'failed', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: failedThreshold }, ...unused,
+        status: 'failed',
+        deliveryMode: { $ne: 'digest' },
+        createdAt: { $lt: failedThreshold },
+        // Its line is still tried again (retryUnansweredLines).
+        $nor: [{ unansweredLineFailedAt: { $gte: new Date(now - UNANSWERED_LINE_RETRY_MS) } }],
+        ...unused,
       }),
     ]) as Array<{ deletedCount?: number; modifiedCount?: number }>;
 
@@ -2033,9 +2043,10 @@ class AgentEventService {
         });
         if (owed === null) continue;
         if (!owed) {
+          // A task that joined the wake since that read keeps it waiting.
           // eslint-disable-next-line no-await-in-loop
           const done = await AgentEvent.updateOne(
-            { _id: event._id, status: 'pending' },
+            { _id: event._id, status: 'pending', 'payload.boardChanges': event.payload?.boardChanges ?? null },
             { $set: { status: 'failed', error: 'not owed any more: its tasks are finished or somebody else has them' } },
           ) as { modifiedCount?: number };
           closed += done.modifiedCount || 0;
