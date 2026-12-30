@@ -59,4 +59,67 @@ describe('the order of calls, for the shared-work simulation', () => {
       queue.restore();
     }
   });
+
+  describe('when a server restarts', () => {
+    const UNKNOWN = { ok: false, unknown: true };
+    let queue;
+    beforeEach(() => {
+      queue = createQueue();
+      queue.seed(1);
+    });
+    afterEach(() => queue.restore());
+
+    /** Work that gives up after ten seconds, and otherwise never ends. */
+    const limited = (name, rang) => new Promise((_resolve, reject) => {
+      setTimeout(() => {
+        rang.push(name);
+        reject(new Error('too late'));
+      }, 10000);
+    });
+
+    it('its time limits end at once, and those of the other one do not', async () => {
+      const rang = [];
+      const answer = queue.as(0, () => limited('first', rang));
+      let set;
+      const other = queue.as(1, () => new Promise((resolve) => { set = setTimeout(() => rang.push('other'), 10000); resolve('fine'); }));
+      await queue.restart(0);
+      expect(await answer).toEqual(UNKNOWN);
+      expect(await other).toBe('fine');
+      expect(rang).toEqual(['first']);
+      clearTimeout(set);
+    });
+
+    it('a limit that its work sets later ends at once too, unless it is cleared', async () => {
+      const rang = [];
+      // It waits behind the first, as decisions about one pod do in the server's memory.
+      let first;
+      const one = queue.as(0, () => { first = limited('first', rang); return first; });
+      const two = queue.as(0, () => first.catch(() => {
+        clearTimeout(setTimeout(() => rang.push('cleared'), 10000));
+        return limited('second', rang);
+      }));
+      await queue.restart(0);
+      expect(await Promise.all([one, two])).toEqual([UNKNOWN, UNKNOWN]);
+      await queue.idle();
+      expect(rang).toEqual(['first', 'second']);
+    });
+
+    it('a query that its work makes later is never run', async () => {
+      const asked = [];
+      // The other database answers after a short timer of its own, which takes no turn.
+      const query = (name) => queue.ask(() => new Promise((resolve) => {
+        asked.push(name);
+        setTimeout(() => resolve(name), 1);
+      }));
+      expect(await queue.as(0, () => query('one'))).toBe('one');
+      let goOn;
+      const later = new Promise((resolve) => { goOn = resolve; });
+      const cut = queue.as(0, () => later.then(() => query('two')));
+      await queue.restart(0);
+      goOn();
+      expect(await cut).toEqual(UNKNOWN);
+      expect(await queue.as(0, () => query('three'))).toBe('three');
+      expect(asked).toEqual(['one', 'three']);
+    });
+  });
 });

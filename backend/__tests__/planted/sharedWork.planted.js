@@ -19,6 +19,8 @@ process.env.JWT_SECRET = 'shared-work-simulation-secret';
 jest.mock('../../services/agentWebSocketService', () => ({ pushEvent: jest.fn() }));
 jest.mock('../../services/systemActionLineService', () => ({
   emitSystemActionLine: jest.fn().mockResolvedValue(undefined),
+  emitAgentsWaitingLine: jest.fn().mockResolvedValue(undefined),
+  emitRunRequestRefusedLine: jest.fn().mockResolvedValue(undefined),
 }));
 
 const { RULES, makePlan, simulate } = require('../../../packages/shared-work-sim/src');
@@ -102,10 +104,10 @@ describe('a bug planted in shared work', () => {
   const standIns = planted.filter((name) => PLANTS[name].keeps);
 
   (waiting.length ? test : test.skip).each(waiting.length ? waiting : ['none'])("%s is not planted: the code isn't here yet", (name) => {
-    const { says, rules, until } = PLANTS[name];
+    const { says, rules } = PLANTS[name];
     say(`${name} (${says}): not planted, the code isn't here yet`);
     noteResult({
-      type: 'absent', name, says, rules, until,
+      type: 'absent', name, says, rules,
     });
   });
 

@@ -16,6 +16,9 @@ const CORRECT = [
   { folds: true }, { folds: 'newest' }, { folds: true, reminds: 3 },
   { closesLate: true }, { already: true }, { claimOnce: true }, { sameCreate: true }, { byDelivery: true },
   { timerReads: 'never' }, { timerReads: 'returns' }, { leavesTaken: true }, { releases: true }, { releases: true, timerReads: 'returns' },
+  { startsWithin: true }, {
+    startsWithin: true, personClears: true, folds: true, releases: true, timerReads: 'returns',
+  },
   {
     reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest', closesLate: true, already: true, claimOnce: true, sameCreate: true, byDelivery: true, timerReads: 'returns', leavesTaken: true, releases: true,
   },

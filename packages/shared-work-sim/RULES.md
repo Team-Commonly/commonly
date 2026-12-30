@@ -52,7 +52,10 @@ clean.
   without a source.
 - **News may join an event** that was never handed out.
 - **News that a task can start** may be left out once somebody has claimed that task, its
-  own agent included. The contract doesn't say whether it is still due then.
+  own agent included. The contract doesn't say whether it is still due then. It may also be
+  kept back within the limits on wakes between agents. Then it is due once a person has
+  written to the agent. The answer to the finish has to say so. For a finish that got no
+  answer, the server's adapter states whether such news may wait (`startNewsMayWait`).
 - **Held news in a turn that fails** may stay with that event and come again with it, or go
   back to being held and come in another one. A scheduled turn need not be given any. Once a
   person writes to anyone or makes a task, held news may go out at once, also while a

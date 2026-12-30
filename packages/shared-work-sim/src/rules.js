@@ -25,6 +25,8 @@
  *   maxFinished             an event names at most this many tasks that can start, and
  *                           the rest are never told
  *   restartMayLoseWake      a restart right after a finish may lose the news of it
+ *   startNewsMayWait        the news that a task can start may be kept back like a hand-off.
+ *                           The answer to the finish says so, and one that got lost can't
  *   mayGiveUpUnheard        giving up after maxDeliveries is fine even if the agent
  *                           never got one of them
  *   mayFinishAfterTakeover  an agent that lost a task to another may still finish it
@@ -693,13 +695,19 @@ function check(history, limits) {
 
   // ---- Finished work reaches the agent that waited for it (D2).
   const notes = [...events.values()].flatMap((event) => event.finished.map((one) => ({ ...one, event })));
+  /** Whether this news was kept back, or may have been. Then it goes out once a person has written, if not before. */
+  const keptBack = (first, to) => first.mayEnd.some((call) => call.op === 'complete'
+    && (call.answer.held?.includes(to) || (limits.startNewsMayWait && call.answer.unknown)));
   for (const { task: id, after, event, call } of notes) {
     const done = finishing(tasks.get(after));
     if (done && tasks.get(after).undone) continue;
     if (!(mayFinish(tasks.get(after))?.start < call.end)) fail('D2', call, `${event.to} was told ${after} is done before it was`);
     const same = notes.filter((one) => one.task === id && one.after === after && one.event.to === event.to);
-    if (same.length > 1 && same[0].event === event) {
-      fail('D2', same[1].call, `${event.to} was told ${same.length} times that ${id} can start after ${after}`);
+    const has = (item) => item.finished.some((one) => one.task === id && one.after === after);
+    const times = done && keptBack(tasks.get(after), event.to)
+      ? saying(event.to, has, { since: mayFinish(tasks.get(after)).start }).length : same.length;
+    if (times > 1 && same[0].event === event) {
+      fail('D2', same[1].call, `${event.to} was told ${times} times that ${id} can start after ${after}`);
     }
   }
   for (const task of tasks.values()) {
@@ -711,8 +719,11 @@ function check(history, limits) {
     const own = finishing(task);
     // It had a turn in between, or the work is still waiting for it. Not decided: whether it
     // still has to hear of a task that somebody, perhaps itself, has claimed by then.
+    // News that was kept back is due only once a person has written to it.
+    const due = (call) => !keptBack(tasks.get(task.after), task.to) || of('post').some((post) => post.who === 'person' && post.args.to === task.to
+      && post.answer.ok && post.start > done.end && post.step < call.step);
     const hadTurn = of('poll').some((call) => call.who === task.to && call.answer.ok && call.step > done.step
-      && (!own || call.end < own.start)
+      && (!own || call.end < own.start) && due(call)
       && !task.claims.some((claim) => claim.end > done.start && claim.start < call.end));
     const told = notes.some((one) => one.task === task.id && one.after === task.after && one.event.to === task.to);
     const crowded = limits.maxFinished && notes.some((one) => one.event.to === task.to && one.event.finished.length >= limits.maxFinished);

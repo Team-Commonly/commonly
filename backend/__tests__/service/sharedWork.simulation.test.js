@@ -26,6 +26,8 @@ process.env.JWT_SECRET = 'shared-work-simulation-secret';
 jest.mock('../../services/agentWebSocketService', () => ({ pushEvent: jest.fn() }));
 jest.mock('../../services/systemActionLineService', () => ({
   emitSystemActionLine: jest.fn().mockResolvedValue(undefined),
+  emitAgentsWaitingLine: jest.fn().mockResolvedValue(undefined),
+  emitRunRequestRefusedLine: jest.fn().mockResolvedValue(undefined),
 }));
 
 const { makePlan, shrink, simulate } = require('../../../packages/shared-work-sim/src');
