@@ -91,14 +91,17 @@ const botNamed = (agentName: unknown, instanceId: unknown): Promise<Bot | null> 
   'botMetadata.instanceId': String(instanceId || 'default'),
 }).select(BOT_FIELDS).lean();
 
-/** Who asked this agent for something on the row, by user id, each with their first message. */
+/**
+ * Who asked this agent for something on the row, by user id, each with their first message.
+ * What was held for an agent goes out as one wake of any type, and a private question can be joined to it (F849).
+ */
 const askersOf = (event: AckedEvent): Map<string, MessageId> => {
   const firstMessage = new Map<string, MessageId>();
-  if (!REQUEST_EVENT_TYPES.has(event.type)) return firstMessage;
   const payload = event.payload || {};
   const asks: Row[] = [
-    ...(asksThisAgent(payload) ? [payload] : []),
-    ...(Array.isArray(payload.coalesced) ? payload.coalesced.filter((entry: Row) => entry && !entry.notAnAsk) : []),
+    ...(REQUEST_EVENT_TYPES.has(event.type) && asksThisAgent(payload) ? [payload] : []),
+    ...(Array.isArray(payload.coalesced)
+      ? payload.coalesced.filter((entry: Row) => entry && (!entry.notAnAsk || entry.kind === 'question')) : []),
   ];
   asks.forEach((ask) => {
     const id = String(ask.userId ?? '');
@@ -110,11 +113,10 @@ const askersOf = (event: AckedEvent): Map<string, MessageId> => {
 /** The agents among them. */
 const askingAgents = async (event: AckedEvent): Promise<Array<{ bot: Bot; messageId: MessageId }>> => {
   const payload = event.payload || {};
-  if (event.type === 'agent.ask') {
-    const bot = payload.fromAgent ? await botNamed(payload.fromAgent, payload.fromInstanceId) : null;
-    return bot ? [{ bot, messageId: null }] : [];
-  }
   const firstMessage = askersOf(event);
+  const asker = event.type === 'agent.ask' && payload.fromAgent
+    ? await botNamed(payload.fromAgent, payload.fromInstanceId) : null;
+  if (asker) firstMessage.set(String(asker._id), null);
   if (firstMessage.size === 0) return [];
   const bots = await User.find({ _id: { $in: [...firstMessage.keys()] }, isBot: true })
     .select(BOT_FIELDS).lean() as Bot[];

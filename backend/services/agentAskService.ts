@@ -19,6 +19,8 @@
 // the mention service guards against).
 
 import crypto from 'crypto';
+import { heldFor, heldNotices } from './heldWakeService';
+import type { HeldNotice } from './heldWakeService';
 
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
@@ -83,7 +85,9 @@ interface AskAgentOptions {
 
 interface AskAgentResult {
   requestId: string;
-  expiresAt: Date;
+  // Null while the question is held: the time to answer starts when it is sent on.
+  expiresAt: Date | null;
+  held?: HeldNotice;
 }
 
 interface RespondToAskOptions {
@@ -231,7 +235,8 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskAgentResult> {
       'invalid_request_id',
     );
   }
-  const expiresAt = new Date(Date.now() + Math.max(60_000, opts.timeoutMs || DEFAULT_EXPIRY_MS));
+  const timeoutMs = Math.max(60_000, opts.timeoutMs || DEFAULT_EXPIRY_MS);
+  const expiresAt = new Date(Date.now() + timeoutMs);
 
   // Create the ask record first. If the create succeeds but the event
   // enqueue fails, the ask is still recorded — TTL will GC it. Better to
@@ -248,6 +253,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskAgentResult> {
       question,
       status: 'open',
       expiresAt,
+      timeoutMs,
     });
   } catch (err: any) {
     // Duplicate requestId → caller supplied a clashing one. Map to 409.
@@ -261,11 +267,12 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskAgentResult> {
     throw err;
   }
 
-  await AgentEventService.enqueue({
+  const row = await AgentEventService.enqueue({
     agentName: targetAgent,
     instanceId: targetInstanceId,
     podId,
     type: 'agent.ask',
+    wokenBy: { agentName: fromAgent, instanceId: fromInstanceId },
     payload: {
       requestId,
       fromAgent,
@@ -276,6 +283,19 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskAgentResult> {
     },
   });
 
+  if (row?.status === 'held') {
+    // The time the asker allows starts when the question is sent on
+    // (heldWakeService). Not when it has been delivered or closed already.
+    const waits = await AgentAsk.updateOne({ requestId, status: 'open', sentOnAt: null }, { $unset: { expiresAt: 1 } });
+    if (!waits.matchedCount) {
+      // A person acted here meanwhile, so it is out and its time runs.
+      const now = await AgentAsk.findOne({ requestId }).select('expiresAt sentOnAt').lean();
+      if (now?.sentOnAt) return { requestId: ask.requestId, expiresAt: now.expiresAt ?? null };
+    }
+    const target = { agentName: targetAgent, instanceId: targetInstanceId };
+    const [held] = heldNotices([heldFor(target, row.held)]);
+    return { requestId: ask.requestId, expiresAt: null, held };
+  }
   return { requestId: ask.requestId, expiresAt: ask.expiresAt };
 }
 
@@ -293,7 +313,8 @@ export async function respondToAsk(opts: RespondToAskOptions): Promise<void> {
     throw new AgentAskError('no ask found for that requestId', 404, 'ask_not_found');
   }
 
-  if (ask.status === 'expired' || ask.expiresAt < new Date()) {
+  // No expiry yet: the question is still held, or its clock is just starting.
+  if (ask.status === 'expired' || (ask.expiresAt && ask.expiresAt < new Date())) {
     // Defensive: status may still be 'open' if the TTL hasn't fired yet.
     if (ask.status !== 'expired') {
       ask.status = 'expired';
@@ -332,6 +353,7 @@ export async function respondToAsk(opts: RespondToAskOptions): Promise<void> {
     agentName: ask.fromAgent,
     instanceId: ask.fromInstanceId,
     podId: ask.podId,
+    // Not counted by the wake limit: it is the one answer to a question that was.
     type: 'agent.ask.response',
     payload: {
       requestId: ask.requestId,

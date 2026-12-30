@@ -5,9 +5,12 @@
  * already carries `account-not-owner`, leaves one line for the two people.
  *
  * Real Mongo, the real mention path and the real ack route with each agent's own
- * token; pg-mem for the messages table the line is written to.
+ * token; pg-mem for the messages table the line is written to, and for the
+ * counts of agents waking one another (0052).
  */
 process.env.PG_HOST = '';
+const fs = require('fs');
+const path = require('path');
 const { newDb } = require('pg-mem');
 
 const pg = newDb();
@@ -17,6 +20,7 @@ pg.public.none(`CREATE TABLE messages (
   thread_root_id INTEGER, reply_to_message_id INTEGER, top_level_answer BOOLEAN,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`);
+pg.public.none(fs.readFileSync(path.join(__dirname, '../../config/migrations/0052_agent_wake_limits.sql'), 'utf8'));
 const mockPool = new (pg.adapters.createPg().Pool)();
 jest.mock('../../config/db-pg', () => ({ pool: mockPool }));
 jest.mock('express-rate-limit', () => {
@@ -190,6 +194,22 @@ test("each agent whose request was joined to the row is told of, and an ask coun
   await mockPool.query('DELETE FROM messages');
   await refuse('builder', { fromAgent: 'scout', fromInstanceId: 'default', requestId: 'r1', question: 'x' }, { type: 'agent.ask' });
   expect((await lines()).map((row) => row.payload.askerKey)).toEqual(['scout:default']);
+});
+
+// F849: what was held for an agent goes out as one wake.
+test.each([
+  ['another question', 'agent.ask', { fromAgent: 'scout', fromInstanceId: 'default', requestId: 'r1', question: 'x' }, ['helper:default', 'scout:default']],
+  ['a change on the board', 'message.posted', { boardWake: true, taskId: 'TASK-1', content: 'x' }, ['helper:default']],
+])('a private question joined to %s is told of too, and a task joined to it is not', async (_name, type, payload, expected) => {
+  const helper = await install(ana, 'helper', pod);
+  await refuse('builder', {
+    ...payload,
+    coalesced: [
+      { kind: 'question', userId: String(helper._id), requestId: 'r2', rawContent: 'y', notAnAsk: true },
+      { kind: 'task', userId: String(builder._id), taskId: 'TASK-2', rawContent: 'z', notAnAsk: true },
+    ],
+  }, { type });
+  expect((await lines()).map((row) => row.payload.askerKey).sort()).toEqual(expected);
 });
 
 // Read by people outside the pod, who aren't told whose agent it is (F402).

@@ -21,6 +21,8 @@ jest.mock('../../models/AgentRegistry', () => ({
 }));
 
 jest.mock('../../models/AgentEvent', () => ({
+  find: jest.fn(() => ({ select: () => ({ lean: async () => [] }) })),
+  aggregate: jest.fn(async () => []),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
@@ -81,6 +83,7 @@ async function createTask({
   status = 'pending',
   claimedBy = null,
   claimExpiresAt = null,
+  dep = null,
 }) {
   taskNum += 1;
   const created = await Task.create({
@@ -93,6 +96,7 @@ async function createTask({
     assignee,
     claimedBy,
     claimExpiresAt,
+    dep,
   });
   const set = { updatedAt };
   if (offeredAt) set.offeredAt = offeredAt;
@@ -209,6 +213,24 @@ describe('kernel sweep offeredAt filter', () => {
     expect(content).toContain('TASK-STARTER');
     const afterOffer = await Task.findById(starter._id).lean();
     expect(afterOffer.offeredAt).toEqual(afterOffer.updatedAt);
+  });
+
+  it('offers a row whose dependency can\'t finish once, and keeps the others due for the seat that was busy', async () => {
+    const updatedAt = new Date(NOW.getTime() - 30000);
+    setInstalls([install('scout'), install('wren')]);
+    await createTask({ taskId: 'TASK-BUSY', assignee: 'scout', updatedAt });
+    const stuck = await createTask({ taskId: 'TASK-STUCK', dep: 'TASK-GONE', updatedAt });
+    const open = await createTask({ taskId: 'TASK-OPEN', updatedAt });
+
+    expect((await KernelWorkSweepService.wakeForFoundWork(NOW)).woken).toBe(1);
+
+    expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+    const { agentName, payload } = AgentEventService.enqueue.mock.calls[0][0];
+    expect(agentName).toBe('wren');
+    expect(payload.content).toContain('TASK-STUCK');
+    expect(payload.content).toContain('TASK-OPEN');
+    expect((await Task.findById(stuck._id).lean()).offeredAt).toEqual(updatedAt);
+    expect((await Task.findById(open._id).lean()).offeredAt).toBeUndefined();
   });
 
   it('retries a swallowed enqueue while the unchanged revision remains due', async () => {

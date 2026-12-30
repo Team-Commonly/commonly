@@ -210,9 +210,10 @@ const setupPgDb = async () => {
     `);
 
     // F722: install paths write the installer ledger and its pod list before
-    // they install. The shipped migrations themselves, so the tests run on the
-    // tables that ship.
-    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql']) {
+    // they install. F849: an agent waking another is counted, and a deleted
+    // pod's counts go with it. The shipped migrations themselves, so the tests
+    // run on the tables that ship.
+    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql', '0052_agent_wake_limits.sql']) {
       // eslint-disable-next-line no-await-in-loop
       await pgPool.query(require('fs').readFileSync(
         require('path').join(__dirname, '../../config/migrations', migration), 'utf8',
@@ -256,13 +257,14 @@ const clearPgDb = async () => {
     if (useRealServices()) {
       await pgPool.query('TRUNCATE TABLE messages, pod_members, pods, users RESTART IDENTITY CASCADE');
       // The ledger's start markers (agent_installers_since, agent_install_pods_since) stay.
-      await pgPool.query('TRUNCATE TABLE agent_installers, agent_install_pods');
+      await pgPool.query('TRUNCATE TABLE agent_installers, agent_install_pods, agent_wake_limits');
     } else {
       await pgPool.query('DELETE FROM messages');
       await pgPool.query('DELETE FROM pod_members');
       await pgPool.query('DELETE FROM pods');
       await pgPool.query('DELETE FROM agent_installers');
       await pgPool.query('DELETE FROM agent_install_pods');
+      await pgPool.query('DELETE FROM agent_wake_limits');
     }
   } catch (error) {
     console.error('Error clearing PostgreSQL data:', error);

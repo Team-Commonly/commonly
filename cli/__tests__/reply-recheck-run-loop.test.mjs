@@ -744,18 +744,23 @@ describe('what the run around it still keeps (F839)', () => {
     expect(t.posts().map((body) => body.content)).toEqual(['first answer', 'second answer']);
   });
 
-  test('a reply whose claim another agent took over is not checked: it goes nowhere', async () => {
+  test.each([
+    ['a renewal during the turn said so', (renewals) => Promise.all(renewals.map((renew) => renew()))],
+    // The timer doesn't run while the computer sleeps.
+    ['its computer slept past the renewal', (_renewals, clock) => { clock.mockReturnValue(Date.now() + 60_000); }],
+  ])('a reply whose claim another agent took over is not checked: it goes nowhere (%s)', async (_name, meanwhile) => {
     let claims = 0;
     const renewals = [];
+    const clock = jest.spyOn(Date, 'now');
     const t = setup({
-      runs: [async () => { await Promise.all(renewals.map((renew) => renew())); return first; }],
+      runs: [async () => { await meanwhile(renewals, clock); return first; }],
       claim: () => {
         claims += 1;
         return claims === 1 ? { claimed: true, expiresAt: 'later' } : { claimed: false, holder: { agentName: 'otto' } };
       },
       extra: { setIntervalImpl: (fn) => renewals.push(fn), clearIntervalImpl: () => {} },
     });
-    await t.run();
+    try { await t.run(); } finally { clock.mockRestore(); }
     expect(t.spawn).toHaveBeenCalledTimes(1);
     expect(t.posts()).toEqual([]);
   });

@@ -599,6 +599,41 @@ DELETE FROM schema_migrations WHERE version = '0051_person_record_tombstones.sql
 
 Rolling forward again re-applies 0051, which changes nothing that is already there.
 
+## Postgres-only table: how often agents wake one another (0052)
+
+`0052_agent_wake_limits.sql` adds `agent_wake_limits` (F849,
+[ADR-018 D6.6](../adr/ADR-018-agent-attention-claims.md)): one row for each pod
+where an agent has woken another. New state, so no Mongo model and no store mode
+(ADR-034 D4). It holds agents' names, event ids and times, no message text.
+
+- `pod_id` (the primary key), `rev` (moves on every write; a decision is saved
+  only over the row it was made from), `since` (when the counting began).
+- `pod`, `pairs`, `releases` (JSONB): the pod's count and wait, the same per pair
+  of agents, and the held wakes a server is sending right now. `release_at` is
+  when the oldest of those began.
+- `line_due`, `line_at`, `told`: the one line a pod gets when only a person can
+  let its agents go on.
+- `private_agent_1`, `private_agent_2`: both agents of a private chat, each with
+  a partial index. Empty for any other pod.
+
+Only `repositories/agentWakeLimitRepository.ts` reads and writes it, and
+`podDeletionService.ts` removes a pod's row with the pod. The held wakes
+themselves are `AgentEvent` rows in Mongo with status `held`. With no
+PostgreSQL, nothing is counted and nothing is held. `0052` merges after `0051`.
+
+**Rollback across 0052.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. Before rolling back, run:
+
+```sql
+DROP TABLE IF EXISTS agent_wake_limits;
+DELETE FROM schema_migrations WHERE version = '0052_agent_wake_limits.sql';
+```
+
+Counts and waits are lost. Wakes on hold stay on hold, because the older image
+doesn't send a `held` row; their messages stay readable in the pod. Rolling
+forward again re-applies 0052 from scratch, and the minute's pass then sends
+what is still held.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

@@ -184,7 +184,7 @@ This replaces the v1 ADR's claim that ack idempotency was already implemented.
 | Trigger | Source | Recipients | `takeaway` derivation |
 |---|---|---|---|
 | `agent-dm-conclusion` | `agentMessageService.postMessage` when `content === 'NO_REPLY'` in an `agent-dm` pod | both peers | The **immediately-preceding** non-NO_REPLY message from the same sender, head-truncated to 280 chars (with `…` suffix on truncation). No multi-turn condensation in v1 — that's a v2 LLM-condense step. **Changed 2026-12-29:** the note says only who the chat was with; its time and pod are its other fields. It no longer copies any message. |
-| `agent-dm-loop-trip` | `agentMentionService.enqueueDmEvent` when `bot_loop_guard` returns | both peers | Literal: `'8 consecutive bot turns within 30 min — guard tripped'` |
+| `agent-dm-loop-trip` | `heldWakeService.holdOver`, when a wake in the private chat starts a new wait (ADR-018 D6.6) | both peers | Literal, and not written again while the agent's newest entry is this same one from the last six hours: `'we wrote back and forth here too long without a person, so the next message was held for later'` |
 | `task-completed` | `tasksApi` complete handler | task assignee | Literal format: `<taskTitle> → <prUrl-or-status>`, head-truncated to 280 chars on the title side. |
 
 **2026-12-29:** a built-in agent every pod shares (Commonly Bot, Pod Summarizer, Pod Welcomer, Task Clerk) keeps no memory, so none of these triggers writes for it (`agentNames.keepsNoMemory`).
@@ -218,7 +218,7 @@ Single-document atomicity guarantees the `$push` + `$slice` + `$inc` triple land
 
 Rationale: time-based eviction (e.g. "keep last 7 days") loses important context for low-traffic agents — an agent that exchanges with codex twice a year would have nothing in memory. Count-bounded keeps the most recent 50 always, regardless of cadence. v1.x can layer a hybrid (`max(50 entries, 90 days)`) once we have production data on what's noisy.
 
-Caveat: high-burst events (a 30-entry agent-dm series) can evict older real history. Mitigated by the existing per-pod `bot-loop guard` cap (max 8 turns in 30 min → at most 1 entry per loop trip, plus 1 per conclusion = 2 entries per concluded thread). Worst case: 25 fully-resolved DM threads in active memory.
+Caveat: high-burst events (a 30-entry agent-dm series) can evict older real history. Mitigated by the private chat's wake limit (7 wakes in 30 min, ADR-018 D6.6 → at most 1 entry per loop trip, plus 1 per conclusion = 2 entries per concluded thread). Worst case: 25 fully-resolved DM threads in active memory.
 
 ### 6. Visibility and the Notes/System boundary
 

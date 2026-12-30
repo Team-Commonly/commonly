@@ -91,6 +91,14 @@ describe('F490: the waking mention is not unseen for the reply that answers it',
       expect(await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: [joined] })).toEqual([joined]);
     });
 
+    it('a joined message whose text didn\'t fit was not read, so it is not named', async () => {
+      const [lead, shown, leftOut] = [await say('one'), await say('two'), await say('three')];
+      const coalesced = [{ messageId: shown }, { messageId: leftOut, rawContent: '', textLeftOut: true }];
+      await event(lead, { payload: { messageId: lead, coalesced } });
+      expect((await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: [lead, shown, leftOut] })).sort())
+        .toEqual([lead, shown].sort());
+    });
+
     it('a forged id with no event, a pending event, or another agent\'s event names nothing', async () => {
       const forged = await say('nobody woke codex with this');
       const pending = await say('not delivered yet');
@@ -113,6 +121,18 @@ describe('F490: the waking mention is not unseen for the reply that answers it',
       // And it is exactly that id: the root itself stays unseen if unread.
       const hold = await Freshness.unseenMessages(agentId, podId, { exemptMessageIds: [mention] });
       expect(hold).toMatchObject({ unseenCount: 1, messages: [{ content: 'the thread root' }] });
+    });
+
+    // F849: held wakes go out as one, whatever thread each was written in.
+    it('names a joined message by its own thread, not by the row it joined', async () => {
+      const lead = await say('@codex in the pod');
+      const inThread = await say('@codex in the thread');
+      const under = await say('@codex in another thread');
+      const back = await say('@codex in the pod again');
+      await event(lead, { payload: { messageId: lead, coalesced: [{ messageId: inThread, threadRootId: '901' }] } });
+      await event(under, { payload: { messageId: under, threadRootId: '902', coalesced: [{ messageId: back, threadRootId: null }] } });
+      expect(await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: ['901'] })).toEqual([inThread]);
+      expect(await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: ['902'] })).toEqual([under]);
     });
 
     it('matches a numeric thread root stored as a number', async () => {

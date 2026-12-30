@@ -147,6 +147,50 @@ export const withoutHeldWords = (
   };
 };
 
+/** Whether this request's card is in the pod, for a row that never got to save the card's id. */
+const cardPosted = async (approvalId: unknown, podId: unknown): Promise<boolean> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as {
+    pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } | null;
+  };
+  if (!pool) return false; // Cards live in Postgres. Better a second one than a request nobody sees.
+  const { rows } = await pool.query(
+    `SELECT 1 FROM messages WHERE pod_id = $1 AND message_type = 'card' AND payload->>'approvalId' = $2 LIMIT 1`,
+    [String(podId), String(approvalId)],
+  );
+  return rows.length > 0;
+};
+
+/**
+ * Whether the owner was already given this very request, by a server that
+ * stopped before it could say so. A row it left with no card can't be answered
+ * and would keep every later request from this sender waiting, so it closes.
+ */
+export const alreadyPutToOwner = async (event: HeldEvent): Promise<boolean> => {
+  const { messageId } = event.payload;
+  const { commentId } = (event.payload.thread || {}) as { commentId?: unknown };
+  const rows = await ApprovalAction.find({
+    podId: event.podId,
+    agentName: event.agentName.toLowerCase(),
+    instanceId: event.instanceId || 'default',
+    actionType: 'run_request',
+    status: { $ne: 'moot' },
+    ...(commentId ? { 'heldEvent.payload.thread.commentId': commentId } : { 'heldEvent.payload.messageId': messageId }),
+  });
+  let given = false;
+  for (const row of rows) {
+    // eslint-disable-next-line no-await-in-loop -- one row, or two after a crash
+    if (row.status !== 'flagged' || row.messageId || await cardPosted(row._id, row.podId)) {
+      given = true;
+    } else {
+      Object.assign(row, withoutHeldWords(row), { status: 'moot' });
+      // eslint-disable-next-line no-await-in-loop
+      await row.save();
+    }
+  }
+  return given;
+};
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -243,9 +287,9 @@ export const holdRunRequest = async ({
 /**
  * A request that asks first but couldn't be put to the owner (no owner, an
  * owner who can't see the pod, a failure) doesn't run. This tells the person
- * who asked, beside their request. Never fatal.
+ * who asked, beside their request. Never fatal: false when the line isn't there.
  */
-export const noteRunRequestRefused = async ({ install, event }: { install: InstallRow; event: HeldEvent }): Promise<void> => {
+export const noteRunRequestRefused = async ({ install, event }: { install: InstallRow; event: HeldEvent }): Promise<boolean> => {
   try {
     const agentName = String(install.agentName || event.agentName).toLowerCase();
     const instanceId = String(install.instanceId || event.instanceId || 'default');
@@ -262,8 +306,10 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
       messageId: (event.payload.messageId as string | undefined) ?? null,
       threadRootId: (event.payload.threadRootId as string | undefined) ?? null,
     });
+    return true;
   } catch (error) {
     console.warn('[run-request] refusal note failed:', (error as Error).message);
+    return false;
   }
 };
 

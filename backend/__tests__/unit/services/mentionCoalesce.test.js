@@ -4,7 +4,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 const User = require('../../../models/User');
 const { triggerTextIsHumanWritten } = require('../../../services/nativeRuntimeService');
 const {
-  carriesOtherAuthors, coalescedEntry, isCoalescibleMention, midTurnFrame, samePlaceFilter, withCoalesced,
+  carriesOtherAuthors, coalescedEntry, heldEntry, isCoalescibleMention, midTurnFrame, samePlaceFilter, withCoalesced, withoutText,
 } = require('../../../services/mentionCoalesce');
 
 const HUMAN = '507f1f77bcf86cd7994390aa';
@@ -35,6 +35,88 @@ describe('withCoalesced', () => {
     const payload = row([joined(AGENT, 'second')]);
     withCoalesced(payload);
     expect(payload.content).toBe('[frames]\nfirst');
+  });
+});
+
+describe('what was held goes out as one (F849)', () => {
+  const heldSince = '2026-12-29T08:05:00.000Z';
+  const by = { userId: AGENT, username: 'bolt', createdAt: heldSince };
+
+  test('says since when it waited, before the message itself', () => {
+    const out = withCoalesced({ ...row(), heldSince });
+    expect(out.content).toMatch(/^\[This has waited since 2026-12-29 08:05 UTC, [^\]]*\]\n\n\[frames\]\nfirst$/);
+    // Programs read this one, and it stays what was written.
+    expect(out.rawContent).toBe('first');
+  });
+
+  test('a joined message says where it was written only when that is another place', () => {
+    const at = (place) => withCoalesced({ ...row([{ ...joined(AGENT, 'second'), ...place }]), heldSince }).content;
+    expect(at({})).toContain('[From @other, message 2]\nsecond');
+    expect(at({ threadRootId: 901 })).toContain('[From @other, message 2, in the thread under message 901]\nsecond');
+    expect(at({ threadRootId: null })).toContain('[From @other, message 2, in the pod and not in a thread]\nsecond');
+  });
+
+  test('a task and a private question are not messages, and the question names how to answer it', () => {
+    const out = withCoalesced({
+      ...row([
+        heldEntry('task', { ...by, rawContent: '"Ship it" was given to you.', taskId: 'TASK-1' }),
+        heldEntry('question', { ...by, rawContent: 'is it ready?', requestId: 'ask-1' }),
+      ]),
+      heldSince,
+    });
+    expect(out.content).toContain('2 more things were waiting for you here');
+    expect(out.content).toContain('[On the task board] "Ship it" was given to you.');
+    expect(out.content).toMatch(/\[@bolt asks you privately\. [^\]]*requestId "ask-1"[^\]]*\]\nis it ready\?/);
+    expect(out.content).not.toContain('message undefined');
+  });
+
+  const leftOut = (messageId, minute, text = 'long') => withoutText({
+    ...joined(AGENT, text, messageId), createdAt: `2026-12-29T08:${minute}:00.000Z`, handoffCue: 'cue',
+  });
+
+  test('what doesn\'t fit is named, with where to read it, and not shown', () => {
+    const out = withCoalesced({
+      ...row([joined(AGENT, 'second'), leftOut('5', '09', 'fifth'), leftOut('4', '07', 'fourth')]), heldSince,
+    });
+    expect(out.content).toContain('message 2]\nsecond');
+    expect(out.content).toContain('[2 more messages for you here did not fit in this turn: from @other, '
+      + 'sent between 2026-12-29 08:07 and 2026-12-29 08:09 UTC. The first is message 4. Nothing else will wake you for them. '
+      + 'Read the pod\'s messages from there on before you answer.]');
+    expect(out.content).not.toMatch(/fourth|fifth|cue/);
+    // Programs read this one: no kernel words in it.
+    expect(out.rawContent).toBe('first\n\nsecond');
+  });
+
+  test('one message that doesn\'t fit is one, and a row with nothing else says only that', () => {
+    const out = withCoalesced({ ...row([leftOut('4', '07')]), heldSince });
+    expect(out.content.split('\n\n').slice(2)).toEqual([
+      '[1 more message for you here did not fit in this turn: from @other, sent at 2026-12-29 08:07 UTC. It is message 4. '
+      + 'Nothing else will wake you for it. Read the pod\'s messages from there on before you answer.]',
+    ]);
+    expect(out.rawContent).toBe('first');
+  });
+
+  test('task changes that don\'t fit are named by task, twenty at most', () => {
+    const tasks = (count) => Array.from({ length: count }, (_, i) => (
+      withoutText(heldEntry('task', { ...by, rawContent: 'long', taskId: `TASK-${i + 1}` }))));
+    expect(withCoalesced(row(tasks(1))).content)
+      .toContain('[1 more change on the task board did not fit in this turn: TASK-1. Look at the board.]');
+    expect(withCoalesced(row(tasks(23))).content).toMatch(/\[23 more changes [^\]]*: TASK-1, [^\]]*, TASK-20 and 3 more\. Look at the board\.\]/);
+  });
+
+  test('whoever wrote what doesn\'t fit is still behind the turn', () => {
+    expect(carriesOtherAuthors(row([leftOut('4', '07')]))).toBe(true);
+  });
+
+  test('an agent\'s task or question joined to a person\'s message takes that turn\'s authority away', () => {
+    expect(carriesOtherAuthors(row([heldEntry('task', { ...by, rawContent: 'x', taskId: 'TASK-1' })]))).toBe(true);
+  });
+
+  test('a private question reads it all from the question', () => {
+    const out = withCoalesced({
+      question: 'is it ready?', heldSince, coalesced: [heldEntry('question', { ...by, rawContent: 'and this?', requestId: 'ask-2' })],
+    });
+    expect(out.question).toMatch(/^\[This has waited since [\s\S]*is it ready\?[\s\S]*One more thing was[\s\S]*and this\?$/);
   });
 });
 

@@ -25,6 +25,8 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
 const AttentionItem = require('../models/AttentionItem');
+const AgentAsk = require('../models/AgentAsk');
+const agentWakeLimitRepository = require('../repositories/agentWakeLimitRepository');
 const handBackRepository = require('../repositories/handBackRepository');
 const onboardingSilenceEpisodeRepository = require('../repositories/onboardingSilenceEpisodeRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
@@ -493,6 +495,7 @@ const drainPostgres = async (
         [lockedIds]],
       ['messages', 'DELETE FROM messages WHERE id = ANY($1::int[]) RETURNING *', [lockedIds]],
       ['hand_backs', 'DELETE FROM hand_backs WHERE pod_id = $1 RETURNING *', [podId]],
+      ['agent_wake_limits', 'DELETE FROM agent_wake_limits WHERE pod_id = $1 RETURNING *', [podId]],
       ...(withLeftovers
         ? [
           ['message_claims', 'DELETE FROM message_claims WHERE pod_id = $1 RETURNING *', [podId]],
@@ -561,7 +564,14 @@ const CASCADE_PARTS: Part[] = [
   keyedToPod('AttentionItem', AttentionItem, (podId) => ({
     podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
   })),
-  // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
+  // F849: the questions agents asked each other in it, which have no end of
+  // their own while one is held, and how often its agents woke one another.
+  keyedToPod('AgentAsk', AgentAsk),
+  // With a copy, these two Postgres tables go in drainPostgres's transaction.
+  {
+    part: 'agent_wake_limits',
+    run: async (podId, copy) => (copy ? 0 : agentWakeLimitRepository.deleteForPod(String(podId))),
+  },
   {
     part: 'hand_backs',
     run: async (podId, copy) => (copy ? 0 : (await handBackRepository.deleteForPod(String(podId))) ?? 0),

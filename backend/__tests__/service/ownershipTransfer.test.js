@@ -251,6 +251,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // Enqueue's own handler on the lookup runs before this await resumes.
       await lookup;
       await standing;
+      // Each delivery starts a few promise steps after the second lookup.
+      await new Promise((resolve) => { setImmediate(resolve); });
       await Promise.allSettled(started);
       // What's left of each delivery before its post is promise steps only.
       await new Promise((resolve) => { setImmediate(resolve); });

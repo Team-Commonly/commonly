@@ -174,7 +174,7 @@ describe('an owner deletes their agent (F818)', () => {
   const statusesOf = async (seat) => [...new Set((await rowsOf(seat)).map((row) => row.status))];
   const memoryOf = (seat) => AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
   const liveKeys = (seat) => AgentCredential.countDocuments({ agentUserId: seat.bot._id, status: 'active' });
-  const waitingFor = (seat) => AgentEvent.countDocuments({ agentName: seat.name, status: { $in: ['pending', 'delivered'] } });
+  const waitingFor = (seat) => AgentEvent.countDocuments({ agentName: seat.name, status: { $in: ['pending', 'delivered', 'held'] } });
   const isMember = async (pod, seat) => Boolean(await Pod.exists({ _id: pod._id, members: seat.bot._id }));
 
   describe('who can', () => {
@@ -896,6 +896,18 @@ describe('an owner deletes their agent (F818)', () => {
       });
       expect((await remove(ana, seat)).status).toBe(200);
       expect(claimed).toBe(1);
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('a wake held over the limit on agents waking one another is ended too, in a DM as well', async () => {
+      const { ana, seat, podA, dm } = await scene();
+      const held = await Promise.all([podA, dm].map((pod) => AgentEvent.create({
+        agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, type: 'chat.mention', status: 'held',
+        wokenBy: 'pixel:default', payload: { content: 'and this' },
+      })));
+      expect((await remove(ana, seat)).status).toBe(200);
+      const after = await AgentEvent.find({ _id: { $in: held.map((row) => row._id) } }).lean();
+      expect(after.map((row) => row.status)).toEqual(['expired', 'expired']);
       expect(await waitingFor(seat)).toBe(0);
     });
 

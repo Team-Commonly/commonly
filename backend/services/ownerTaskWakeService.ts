@@ -20,10 +20,12 @@ import User from '../models/User';
 import {
   findRowWakeStates, recordRowWakes, rowWakeKey, seatKey,
 } from '../repositories/agentTaskRowWakeStateRepository';
+import type { IHeldWake } from '../models/AgentEvent';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { escapeRegExp } from '../utils/escape';
 import { compareTaskPriority } from '../utils/taskPriority';
+import type { WokenBy } from './agentEventService';
 import { classifyRuntime } from './agentStateService';
 import { formatBoardPodLine } from './boardPodCue';
 import { boardNameOf } from './taskAssigneeService';
@@ -199,9 +201,13 @@ async function inTurn({ agentName, instanceId, podId }: SeatRef, queue: () => Pr
  * yet. Two changes saved at the same moment both find none, so the wake is made in
  * turn, after a second look: whoever comes second joins the first one's, unless the
  * agent has picked that one up by then. `owedKey` marks the event as the one for a
- * saved change (taskOwedWakes.ts).
+ * saved change (taskOwedWakes.ts). `wokenBy` names the agent that caused it, when one
+ * did: such a wake counts towards the limit on agents waking one another, and over
+ * that limit it comes back `held` (ADR-018 D6.6).
  */
-export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[], owedKey?: string): Promise<Row> {
+export async function queueOwnerTaskWake(
+  seat: SeatRef, taskIds: unknown[], owedKey?: string, wokenBy?: () => Promise<WokenBy>,
+): Promise<Row> {
   const tasks = taskIds.map(idOf);
   return await joinWaitingWake(seat, tasks, owedKey) ?? inTurn(seat, async () => {
     const waiting = await joinWaitingWake(seat, tasks, owedKey);
@@ -214,6 +220,7 @@ export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[], owed
       podId: seat.podId,
       type: 'chat.mention',
       owedKey,
+      ...(wokenBy ? { wokenBy: await wokenBy() } : {}),
       payload: {
         podId: seat.podId,
         triggerAuthor: 'kernel',
@@ -234,14 +241,16 @@ export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[], owed
  * `owedKey` marks the wake as the one for a saved change, and says whether it carries
  * the changed task as the owner's own change: a wake it joined can name that task for
  * an older reason. `sentBefore` tasks went in earlier wakes for the same change.
+ * `wokenBy` is given when an agent made the change, and asked which of the tasks the
+ * wake is about. `held` comes back when that wake waits over the limit.
  * Rejects when it couldn't tell whose these tasks are.
  */
 export async function wakeForOwnerChange(ref: SeatRef, {
-  changed, actor, unblocked, owedKey, sentBefore = 0,
+  changed, actor, unblocked, owedKey, sentBefore = 0, wokenBy,
 }: {
   changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[];
-  owedKey?: string; sentBefore?: number;
-}): Promise<{ changed: boolean; unblocked: Row[] }> {
+  owedKey?: string; sentBefore?: number; wokenBy?: (tasks: Row[]) => Promise<WokenBy>;
+}): Promise<{ changed: boolean; unblocked: Row[]; held?: IHeldWake | null }> {
   const rest = { changed: Boolean(changed), unblocked };
   const person = changed && actor?.isAgent === false ? idOf(actor.userId) : '';
   if (!person && !unblocked.length) return rest;
@@ -263,8 +272,10 @@ export async function wakeForOwnerChange(ref: SeatRef, {
     && now.getTime() - new Date(state.lastWakeAt).getTime() < UNBLOCKED_INTERVAL_MS).map((state) => state._id));
   const fresh = ready.map((row) => idOf(row._id)).filter((id) => !told.has(keyOf(id)));
   const tasks = [...(own ? [idOf(changed?._id)] : []), ...fresh];
-  const wake = tasks.length
-    ? await queueOwnerTaskWake(seat, tasks, owedKey && `${owedKey}:${own ? 'changed' : sentBefore}`) : null;
+  const wake = tasks.length ? await queueOwnerTaskWake(
+    seat, tasks, owedKey && `${owedKey}:${own ? 'changed' : sentBefore}`,
+    wokenBy && (() => wokenBy(ready.filter((row) => fresh.includes(idOf(row._id))))),
+  ) : null;
   if (wake && fresh.length) {
     // Recorded where the reminder about open work keeps its own wakes
     // (assignedTaskWakeService.ts), so that doesn't repeat this one. Only once it's
@@ -274,7 +285,11 @@ export async function wakeForOwnerChange(ref: SeatRef, {
     await recordRowWakes(fresh.map(keyOf), { lastWakeAt: now, lastWakeEventId: wake._id })
       .catch((error: Error) => console.warn('[owner-task] wake not linked to its tasks:', error.message));
   }
-  return { changed: Boolean(changed) && !own, unblocked: unblocked.filter((row) => !carried.has(idOf(row._id))) };
+  return {
+    changed: Boolean(changed) && !own,
+    unblocked: unblocked.filter((row) => !carried.has(idOf(row._id))),
+    ...(wake?.status === 'held' ? { held: wake.held } : {}),
+  };
 }
 
 /**

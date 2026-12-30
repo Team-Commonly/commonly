@@ -11,6 +11,7 @@ import Task from '../models/Task';
 import type { OwedWake } from '../models/Task';
 import { saveTask, stampTask } from './taskWriteService';
 import { emitTaskUpdated, notifyPodAgents } from './taskEventService';
+import type { HeldFor } from './heldWakeService';
 
 type Row = Record<string, unknown>;
 
@@ -30,9 +31,12 @@ const settle = (taskId: unknown, id: string) => stampTask({ _id: taskId }, { $pu
 /**
  * Send one owed wake, and take it off the row once every agent has it. Never
  * rejects: the change is saved, and a wake that fails here is still owed. False
- * when an agent is still to be told.
+ * when an agent is still to be told. One whose wake is held over the limit on
+ * agents waking one another counts as told, and is added to `held`.
  */
-export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | null): Promise<boolean> => {
+export const sendOwedWake = async (
+  podId: unknown, task: Row, owed: OwedWake | null, { held, again }: { held?: HeldFor[]; again?: boolean } = {},
+): Promise<boolean> => {
   if (!owed) return true;
   let allTold = false;
   try {
@@ -44,6 +48,8 @@ export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | n
         became: owed.became,
         said: owed.said,
         newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
+        held,
+        again,
       },
     );
     if (allTold) await settle(task._id, owed.id);
@@ -51,6 +57,13 @@ export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | n
     console.warn('[task-wake] not sent yet:', (err as Error).message);
   }
   return allTold;
+};
+
+/** The writer's own send, with the agents that have to wait for it (heldWakeService, heldAnswer). */
+export const sendNow = async (podId: unknown, task: Row, owed: OwedWake | null): Promise<{ held: HeldFor[] }> => {
+  const held: HeldFor[] = [];
+  await sendOwedWake(podId, task, owed, { held });
+  return { held };
 };
 
 /**
@@ -94,7 +107,7 @@ export const sendDueWakes = async (now = new Date()): Promise<void> => {
         { $set: { 'owedWakes.$.tryAfter': new Date(now.getTime() + wait) }, $inc: { 'owedWakes.$.tries': 1 } },
       );
       // eslint-disable-next-line no-await-in-loop
-      if (!taken.modifiedCount || await sendOwedWake(task.podId, task, owed)) continue;
+      if (!taken.modifiedCount || await sendOwedWake(task.podId, task, owed, { again: true })) continue;
       // Only a try that just failed drops a wake, so none is lost untried.
       // eslint-disable-next-line no-await-in-loop
       if (owed.tries + 1 >= GIVE_UP_AFTER_TRIES) await giveUp(task, owed, now);

@@ -19,7 +19,7 @@ jest.mock('../../../services/agentEventService', () => ({
 }));
 
 jest.mock('../../../models/AgentEvent', () => ({
-  // Who was told of an owed wake already: nobody.
+  // Who was told of an owed wake already, and what is held (heldWakeService.tasksHeldFor): nobody, and nothing.
   find: () => ({ select: () => ({ lean: async () => [] }) }),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn(),

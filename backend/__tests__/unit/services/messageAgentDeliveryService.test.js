@@ -193,6 +193,25 @@ describe('messageAgentDeliveryService', () => {
     expect(response).toBe(message);
   });
 
+  // An agent can post here with its user token, and it is limited like any other post of its own (F849).
+  it.each([
+    ['a pod', 'chat', false, 'enqueueMentions'],
+    ['a private chat', 'agent-dm', true, 'enqueueDmEvent'],
+  ])('tells an agent posting in %s whom its message did not wake yet', async (_where, podType, privateChat, route) => {
+    AgentMentionService.isAutoRoutedDmPod.mockReturnValue(privateChat);
+    AgentMentionService[route].mockResolvedValueOnce({
+      enqueued: [],
+      held: [{ handle: 'cody', agentName: 'cody', instanceId: 'default', limit: 'pair', until: null }],
+    });
+
+    const response = await deliverMessageToAgents({
+      podId: 'p1', podType, message: { id: 'm9', content: '@cody over to you' }, userId: 'bot-1',
+    });
+
+    expect(response).toMatchObject({ id: 'm9', content: '@cody over to you' });
+    expect(response.mentionNotices).toEqual([expect.objectContaining({ code: 'WAKE_HELD', handle: 'cody' })]);
+  });
+
   it('does not add a DM event beside a typed reply outcome', async () => {
     const message = { id: 'm1', user: { username: 'mongo-author' } };
     AgentMentionService.isAutoRoutedDmPod.mockReturnValue(true);

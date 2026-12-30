@@ -40,6 +40,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'agent-paused': 'agentPaused',
   'agent-not-connected': 'agentNotConnected',
   'mention-unanswered': 'mentionUnanswered',
+  'agents-waiting': 'agentsWaiting',
   'run-request-refused': 'runRequestRefused',
   'run-request-declined': 'runRequestDeclined',
   'request-not-taken': 'requestNotTaken',
@@ -747,6 +748,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     if (noticeKey === 'agentNotConnected' && message.payload?.placed) textKey = 'podChat.podAgentLiveness.notConnected';
     // F837: in an open pod an agent on an API key refuses too, so that line names both.
     if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'podChat.systemActions.requestNotTakenOpen';
+    // F849: about two agents, every agent here, or two agents in their own private chat.
+    if (noticeKey === 'agentsWaiting' && message.payload?.scope === 'pod') textKey = 'podChat.systemActions.agentsWaitingPod';
+    if (noticeKey === 'agentsWaiting' && message.payload?.scope === 'private-chat') textKey = 'podChat.systemActions.agentsWaitingPrivate';
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar

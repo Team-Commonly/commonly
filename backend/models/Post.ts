@@ -68,6 +68,9 @@ const postSchema = new Schema<IPost, IPostModel>({
   agentCommentsDisabled: { type: Boolean, default: false },
 });
 
+// Whether a person has commented in a pod since a given time (personActivityService).
+postSchema.index({ podId: 1, 'comments.createdAt': 1 });
+
 postSchema.statics.getPostCount = function (userId: string | Types.ObjectId) {
   return this.countDocuments({ userId });
 };

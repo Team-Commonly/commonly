@@ -14,15 +14,18 @@
  *                   agent's CHOICE happened: the model never ran (an upstream
  *                   429/502/401, named by TASK-096) or the server refused the
  *                   post. On a HUMAN wake the kernel hands the message to one
- *                   remaining listener exactly as it does for a decline — a
- *                   per-seat budget failure must not make a human's message
- *                   disappear — and records the refuser so the chain stays
- *                   finite. On any other wake it is terminal. The routing is
- *                   the kernel's: this module only names the outcome.
+ *                   remaining listener — a per-seat budget failure must not
+ *                   make a human's message disappear — and records the
+ *                   refuser so the chain stays finite. On any other wake it
+ *                   is terminal. The routing is the kernel's: this module only
+ *                   names the outcome.
  *   - `declined`  — a silent, normally completed human broadcast. The agent
- *                   chose not to answer, or printed nothing (`empty-output`),
- *                   so the kernel hands it to exactly one remaining original
- *                   listener.
+ *                   chose not to answer, or printed nothing (`empty-output`).
+ *                   In a thread the kernel hands it to one remaining original
+ *                   listener. In the channel it waits for the event's ack,
+ *                   which tells the two apart: a chosen silence ends it, and
+ *                   an empty turn is passed on (ADR-018 D8.7). A reply refused
+ *                   as `delivery-refused` waits for the ack there too.
  *   - `completed` — everything else that produced a result: a posted reply, or
  *                   a skip with a reason (`no-prompt`, `claim-held`,
  *                   `duplicate-delivery`) where nothing was refused.
@@ -46,8 +49,8 @@ export const DEFAULT_REFUSAL_REASON = 'delivery-refused';
 
 /**
  * The reason a turn that printed nothing carries. It releases like a bare
- * decline, so a human's message still reaches another listener, but it is not
- * the `NO_REPLY` sentinel and does not mark a digest read.
+ * decline, but it is not the `NO_REPLY` sentinel: it doesn't mark a digest read,
+ * and in the channel a human's message is passed on after it.
  */
 export const EMPTY_OUTPUT = 'empty-output';
 

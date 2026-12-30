@@ -54,6 +54,7 @@ import { HEARTBEAT_SEAT_LINES, isSchedulerHeartbeatPodLine } from './heartbeatCu
 import { MESSAGE_KINDS } from './messageContract';
 import { askerStartCommandCue } from './askerStartCommandCue';
 import { asksThisAgent, carriesOtherAuthors } from './mentionCoalesce';
+import { heldAnswer } from './heldWakeService';
 import { answerRootOfWake, threadOfMessage, NON_ANSWER_KINDS } from './agentAnswerService';
 import { isPersonalPodType } from './podTypePolicyService';
 import { heardItFirst, singleAnswerWake } from './unnamedMessage';
@@ -1259,18 +1260,19 @@ interface DispatchResult {
  * route does for an external agent's post. postMessage stores the row and
  * wakes no one, so without this a hosted lead's @handoff reached nobody (F62).
  * The username is the account name the post was stored under, derived the way
- * the posting path derives it. Fire and forget: the post already stands.
+ * the posting path derives it. Never rejects: the post already stands. Only
+ * commonly_post_message waits on it, to tell the model which mentions were held.
  */
 const fanOutAgentPost = (
   { podId, agentName, instanceId }: { podId: unknown; agentName: string; instanceId?: string },
   result: { success?: boolean; skipped?: boolean; message?: { userId?: { _id?: unknown } } } | null | undefined,
-): void => {
+): Promise<unknown> => {
   const authorId = result?.message?.userId?._id;
-  if (!result?.success || result.skipped || !authorId) return;
+  if (!result?.success || result.skipped || !authorId) return Promise.resolve();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const AgentIdentityService = require('./agentIdentityService');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  require('./agentMentionService').enqueueAgentPost({
+  return require('./agentMentionService').enqueueAgentPost({
     podId: String(podId),
     message: result.message,
     userId: String(authorId),
@@ -1280,6 +1282,10 @@ const fanOutAgentPost = (
     ),
   }).catch((error: Error) => console.warn('[native-runtime] post fan-out failed:', error.message));
 };
+
+/** A post's result, with the agents it would have woken that the wake limit held (ADR-018 D6.6). */
+const withHeld = async (posted: DispatchResult, fanOut: Promise<unknown>): Promise<DispatchResult> => (
+  { ...posted, content: { ...(posted.content as object), ...await heldAnswer(fanOut) } });
 
 const noteOwnPost = (ctx: DispatchContext, id: unknown): void => {
   if (ctx.freshness && id !== undefined && id !== null && String(id)) ctx.freshness.seenIds.push(String(id));
@@ -1607,8 +1613,8 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_hosted_agent': {
@@ -1657,8 +1663,8 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_own_agent': {
@@ -1739,11 +1745,11 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
         const posted = postToolResult(ctx, result);
         // A skip returns no error and writes no row, so the reply isn't out yet.
         if (!posted.error && result?.success && !result.skipped) ctx.ownAgentOfferPosted = true;
-        return posted;
+        return withHeld(posted, fanOut);
       }
 
       case 'commonly_offer_local_agent': {
@@ -1836,7 +1842,7 @@ export async function dispatchTool(
         const taskNum = existing + 1;
         const taskId = `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`;
         const { createTask, oweWake } = require('./taskWriteService');
-        const { sendOwedWake } = require('./taskOwedWakes');
+        const { sendNow } = require('./taskOwedWakes');
         const seatUserId = (await resolveSeatUserId(ctx.podId, ctx.agentName, ctx.instanceId)) || null;
         // An assignee hears about it as it would from any other create on the board.
         const owed = oweWake('created', {
@@ -1856,13 +1862,14 @@ export async function dispatchTool(
           createdByUserId: seatUserId,
         }, owed);
         emitTaskUpdated(ctx.podId, created, 'created');
-        sendOwedWake(ctx.podId, created, owed);
+        const wakes = sendNow(ctx.podId, created, owed);
         return {
           content: {
             ok: true,
             taskId: String(created.taskId),
             taskNum: created.taskNum,
             _id: String(created._id),
+            ...await heldAnswer(wakes),
           },
         };
       }
@@ -2091,7 +2098,9 @@ export async function dispatchTool(
         }
         const claimed = result.task as { taskId?: unknown; status?: unknown; claimExpiresAt?: unknown };
         return {
-          content: { ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt },
+          content: {
+            ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt, ...await heldAnswer(result.wakes),
+          },
         };
       }
 

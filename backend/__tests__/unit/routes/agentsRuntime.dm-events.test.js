@@ -22,6 +22,7 @@ jest.mock('../../../services/agentIdentityService', () => ({
   )),
   getOrCreateAgentUser: jest.fn(),
 }));
+jest.mock('../../../services/cloudRuntimeOwnership', () => ({ cloudRuntimeMayRun: async () => true }));
 jest.mock('../../../services/agentListenerCheckIn', () => ({
   recordListenerCheckIn: jest.fn(),
 }));
@@ -53,8 +54,11 @@ const AgentIdentityService = require('../../../services/agentIdentityService');
 const { recordListenerCheckIn } = require('../../../services/agentListenerCheckIn');
 const DMService = require('../../../services/dmService');
 const { AgentNotOpenYetError } = require('../../../services/hostedRoomRefusal');
+const HostedRuntimeMeter = require('../../../services/hostedRuntimeService');
 const Pod = require('../../../models/Pod');
+const User = require('../../../models/User');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
+const wakeLimitRows = require('../../../repositories/agentWakeLimitRepository');
 const router = require('../../../routes/agentsRuntime');
 
 const getRouteHandler = (path, method) => {
@@ -100,6 +104,65 @@ describe('agentsRuntime DM and event pod coverage', () => {
       podIds: ['pod-1', 'dm-pod-1'],
     }));
     expect(res.json).toHaveBeenCalledWith({ events: [], inboxCount: 0 });
+  });
+
+  // F849: a CLI that reads these leaves the limiting to the server.
+  describe('the wake limits in force, on every answer to an agent that polls', () => {
+    const answerTo = async (path, req, postgres) => {
+      jest.spyOn(wakeLimitRows, 'isAvailable').mockReturnValue(postgres);
+      Pod.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
+      const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+      await getRouteHandler(path, 'get')({ query: {}, ...req }, res);
+      return res.json.mock.calls[0][0];
+    };
+    const polls = (config) => ({
+      agentInstallation: { agentName: 'cody', instanceId: 'default', config }, agentInstallations: [], agentUser: { _id: 'bot-1' },
+    });
+    const statedWith = async (postgres) => {
+      AgentEventService.listInboxPage.mockResolvedValue({ events: [], inboxCount: 0 });
+      return (await answerTo('/events', polls(), postgres)).wakeLimits;
+    };
+
+    it('states them, a changed setting included', async () => {
+      process.env.AGENT_WAKES_PER_PAIR_SINCE_PERSON = '35';
+      try {
+        expect(await statedWith(true)).toMatchObject({
+          windowSeconds: 300, perPair: 4, perPod: 12, perPairSincePerson: 35, perPodSincePerson: 60,
+        });
+      } finally {
+        delete process.env.AGENT_WAKES_PER_PAIR_SINCE_PERSON;
+      }
+    });
+
+    it('states none without Postgres, where nothing is counted, so the CLI keeps its own cap', async () => {
+      expect(await statedWith(false)).toBeUndefined();
+    });
+
+    const METER = { allowed: false, used: 1, limit: 1 };
+    const outOfTurns = (postgres) => {
+      jest.spyOn(HostedRuntimeMeter, 'hostedCapsForOwner').mockResolvedValue({ turnsPerDay: 1 });
+      jest.spyOn(HostedRuntimeMeter, 'meterAllowsTurn').mockResolvedValue(METER);
+      return answerTo('/events', polls({ runtime: { runtimeType: 'hosted' } }), postgres);
+    };
+    const botPolls = (postgres) => {
+      User.findById.mockReturnValue({
+        lean: jest.fn().mockResolvedValue({ _id: 'bot-1', isBot: true, username: 'cody', botMetadata: { agentName: 'cody' } }),
+      });
+      AgentIdentityService.buildAgentUsername.mockReturnValue('cody');
+      AgentInstallation.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+      AgentEventService.list.mockResolvedValue([]);
+      return answerTo('/bot/events', { userId: 'bot-1' }, postgres);
+    };
+
+    it('states them to a hosted agent that has used its turns for the day', async () => {
+      expect(await outOfTurns(true)).toMatchObject({ events: [], meter: METER, wakeLimits: { perPair: 4, perPod: 12 } });
+      expect(await outOfTurns(false)).toEqual({ events: [], meter: METER });
+    });
+
+    it('states them on GET /bot/events', async () => {
+      expect(await botPolls(true)).toMatchObject({ events: [], wakeLimits: { perPair: 4, perPod: 12 } });
+      expect(await botPolls(false)).toEqual({ events: [] });
+    });
   });
 
   it('stamps a listener check-in for the polling token on GET /events', async () => {
