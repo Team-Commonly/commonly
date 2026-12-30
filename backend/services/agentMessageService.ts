@@ -2,6 +2,7 @@ import type { ByoReceipt } from './byoReceipt';
 import type { DecisionRelayCard } from './decisionCardRelay';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './mentionCoalesce';
+import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
 import { JUST_ACKED_MS } from './agentAnswerService';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
@@ -41,6 +42,7 @@ const mongoose = require('mongoose');
 const ADDRESSING_MENTION_TYPES = ['chat.mention', 'thread.mention'];
 
 interface AskRow {
+  type?: string;
   status?: string;
   deliveredAt?: Date | null;
   delivery?: { outcome?: string };
@@ -82,10 +84,19 @@ const askRowHeldNow = (row: AskRow): boolean => {
  * carrying on under the agent's post with no @ (adjacency) counts only while
  * the posting turn holds the row: then this post is answering that person,
  * which is what a native turn's personWaiting says. Any other turn repeating
- * itself after a "thanks" is the crowding the guard is for (F284).
+ * itself after a "thanks" is the crowding the guard is for (F284). A message that
+ * named nobody and that this agent was picked for counts the same way, whatever
+ * the row's type (F842), and only another such message can join its row.
+ *
+ * `startedTurns` counts every message whose own wake started the turn, picked or
+ * not: the only agent listening in a pod is woken without being picked. The run
+ * cap asks that way, because it is about to refuse what that turn wrote.
  */
-const asksOnRow = (row: AskRow): string[] => {
+const asksOnRow = (row: AskRow, startedTurns = false): string[] => {
   const held = askRowHeldNow(row);
+  if (heardItFirst(row.payload) || (startedTurns && row.type === 'message.posted')) {
+    return held ? [row.payload, ...(row.payload?.coalesced || [])].map((entry) => String(entry?.messageId)) : [];
+  }
   const lead = asksThisAgent(row.payload) || (row.payload?.adjacentReply === true && held);
   // A joined adjacent reply counts the same way: the turn holding the row holds it.
   const joinedAsks = (row.payload?.coalesced || []).filter((entry) => !entry.notAnAsk
@@ -1136,6 +1147,12 @@ class AgentMessageService {
    * allowance: the cap plus OWED_POSTS_PER_ASK of the agent's posts since the
    * ask. The budget belongs to the ask, so another speaker resets the run but
    * never refills it. An agent's ask carries none, so agents stop at the cap.
+   *
+   * A message that named nobody counts too while the turn it started is running
+   * (F842). An agent that hears every message can be writing when the person
+   * corrects themselves: the old answer lands after the correction and uses up
+   * the cap, and the corrected answer was refused. Known limit: what the old
+   * answer posted after that message comes out of its allowance.
    */
   static async owedAnswerToPerson(options: {
     podId: unknown; agentName: string; instanceId: string; userId: unknown; cap: number;
@@ -1163,7 +1180,7 @@ class AgentMessageService {
     if (withBudget.length === 0) return false;
     try {
       const authors = (await AgentMessageService.openAsksAmong({
-        podId, agentName, instanceId, candidates: withBudget,
+        podId, agentName, instanceId, candidates: withBudget, startedTurns: true,
       })).map(authorOf);
       if (authors.length === 0) return false;
       return Boolean(await User.exists({ _id: { $in: [...new Set(authors)] }, isBot: { $ne: true } }));
@@ -1174,12 +1191,16 @@ class AgentMessageService {
     }
   }
 
-  /** Those of `candidates` that an open event row says asked this agent something. Throws on a failed read. */
+  /**
+   * Those of `candidates` that an open event row says asked this agent something;
+   * with `startedTurns`, also those it was only woken on (asksOnRow). A digest row
+   * starts no turn, so it never counts. Throws on a failed read.
+   */
   static async openAsksAmong<T extends MessageNormalized>(options: {
-    podId: unknown; agentName: string; instanceId?: string; candidates: T[];
+    podId: unknown; agentName: string; instanceId?: string; candidates: T[]; startedTurns?: boolean;
   }): Promise<T[]> {
     const {
-      podId, agentName, instanceId, candidates,
+      podId, agentName, instanceId, candidates, startedTurns = false,
     } = options;
     const idOf = (message: MessageNormalized) => String(message.id ?? message._id);
     const ids = candidates.map(idOf);
@@ -1188,12 +1209,16 @@ class AgentMessageService {
       agentName: { $eq: String(agentName).toLowerCase() },
       instanceId: { $eq: String(instanceId || 'default') },
       podId: { $eq: String(podId) },
-      type: { $in: ADDRESSING_MENTION_TYPES },
+      type: { $in: [...ADDRESSING_MENTION_TYPES, 'message.posted'] },
+      $nor: [{
+        type: 'message.posted',
+        ...(startedTurns ? { deliveryMode: 'digest' } : { 'payload.unnamed': { $nin: HEARD_FIRST } }),
+      }],
       // A joined message is newer than its row, by at most this much.
       createdAt: { $gte: new Date(oldestAskAt - JOINABLE_ROW_AGE_MS) },
       $or: [{ 'payload.messageId': { $in: ids } }, { 'payload.coalesced.messageId': { $in: ids } }],
-    }).select('status deliveredAt delivery.outcome payload').lean() as AskRow[];
-    const asked = new Set(rows.filter(askRowIsOpen).flatMap(asksOnRow));
+    }).select('type status deliveredAt delivery.outcome payload').lean() as AskRow[];
+    const asked = new Set(rows.filter(askRowIsOpen).flatMap((row) => asksOnRow(row, startedTurns)));
     return candidates.filter((message) => asked.has(idOf(message)));
   }
 
@@ -1214,15 +1239,17 @@ class AgentMessageService {
    *
    * Asked: the agent's own event rows say so, not the text. Mentions are resolved
    * at send through aliases, display slugs and reply edges and stored nowhere
-   * else, so a second parser here would drift from routing. Only a chat or
-   * thread mention row counts, by the rule the wrapper's "a person addressed
-   * this to you" line uses (answersAPerson, cli/src/commands/agent.js), with
-   * one addition: an adjacent reply (a person carrying on under the agent's
-   * post with no @) counts while the posting turn holds its row (asksOnRow,
-   * F284). That line keeps NO_REPLY open for adjacency, since a "thanks" needs
-   * no answer, but an answer the seat does give must not be skipped. A native
-   * turn already lets it through (personWaiting).
-   * `message.posted` never does, not even stamped `addressed`: that stamp means
+   * else, so a second parser here would drift from routing. A chat or thread
+   * mention row counts, by the rule the wrapper's "a person addressed this to
+   * you" line uses (answersAPerson, cli/src/commands/agent.js), with two
+   * additions, both only while the posting turn holds the row (asksOnRow): an
+   * adjacent reply (a person carrying on under the agent's post with no @, F284),
+   * and a message that named nobody and that this agent was picked for (F842).
+   * That line keeps NO_REPLY open for both, since a "thanks" needs no answer, but
+   * an answer the seat does give must not be skipped. A native turn already lets
+   * them through (personWaiting).
+   * No other `message.posted` does here (the run cap counts more, see
+   * owedAnswerToPerson), not even stamped `addressed`: that stamp means
    * "you wrote in this thread or this names your task", which a person's @ to
    * someone else also earns. A reply under the agent's message counts unless it
    * @'d someone, and so does a person's message joined to a row that wouldn't.

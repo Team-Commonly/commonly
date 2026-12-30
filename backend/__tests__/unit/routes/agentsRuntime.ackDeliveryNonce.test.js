@@ -97,6 +97,17 @@ describe('POST /events/:id/ack — delivery nonce', () => {
     expect(mockAcknowledge).toHaveBeenCalledWith(EVT, 'pixel', 'default', null, 'abc123', 'cli');
   });
 
+  // The server's own turns ack in-process under this name, and a declined
+  // message is passed on only for everyone else (F842).
+  test.each([ACK, BOT_ACK])('a caller can\'t name itself after the server\'s own runtime: %s', async (url) => {
+    mockUserFindById.mockReturnValue({
+      lean: () => Promise.resolve({ isBot: true, username: 'pixel', botMetadata: { agentName: 'pixel', instanceId: 'default' } }),
+    });
+    const res = await request(app).post(url).set('x-commonly-client', ' Native ').send({ deliveryId: 'abc123' });
+    expect(res.status).toBe(200);
+    expect(mockAcknowledge).toHaveBeenCalledWith(EVT, 'pixel', 'default', null, 'abc123', 'unknown');
+  });
+
   test('a superseded delivery gets 409, not a cheerful 200', async () => {
     mockAcknowledge.mockResolvedValue(null);
     mockIsSuperseded.mockResolvedValue(true);

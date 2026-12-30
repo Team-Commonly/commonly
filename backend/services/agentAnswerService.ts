@@ -100,7 +100,9 @@ const threadRootOf = (payload: unknown): number | null => {
  * protecting. Personal pods are the caller's to exclude: this reads no pod.
  *
  * Names no thread: `message.posted` traffic outside a thread (ambient, nobody
- * asked), a post comment (`thread.mention` has no chat root), a mention with
+ * asked), a message that named nobody and reached a hosted agent as a mention
+ * (`payload.unnamed`, F842: it was written to the pod, so the answer is too, and
+ * the next message finds who the person is talking to), a post comment (`thread.mention` has no chat root), a mention with
  * no numeric message id, and a row that joined other top-level mentions
  * (`payload.coalesced`), which names more than one message.
  */
@@ -109,7 +111,8 @@ export const answerRootOfWake = (event: { type?: unknown; payload?: unknown } | 
   const inThread = threadRootOf(event.payload);
   if (inThread != null) return inThread;
   if (String(event.type) !== 'chat.mention') return null;
-  const payload = (event.payload || {}) as { messageId?: unknown; coalesced?: unknown };
+  const payload = (event.payload || {}) as { messageId?: unknown; coalesced?: unknown; unnamed?: unknown };
+  if (payload.unnamed) return null;
   if (Array.isArray(payload.coalesced) && payload.coalesced.length > 0) return null;
   const raw = String(payload.messageId ?? '');
   const own = Number(raw);

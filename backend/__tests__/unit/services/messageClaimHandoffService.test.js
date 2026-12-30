@@ -5,7 +5,10 @@
  */
 
 const mockEventFind = jest.fn();
-jest.mock('../../../models/AgentEvent', () => ({ find: (...args) => mockEventFind(...args) }));
+const mockEventExists = jest.fn();
+jest.mock('../../../models/AgentEvent', () => ({
+  find: (...args) => mockEventFind(...args), exists: (...args) => mockEventExists(...args),
+}));
 
 const mockInstallationFindOne = jest.fn();
 jest.mock('../../../models/AgentRegistry', () => ({
@@ -47,13 +50,18 @@ describe('messageClaimHandoffService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnqueue.mockResolvedValue({ _id: 'new-event' });
+    mockEventExists.mockResolvedValue(null);
   });
 
-  test('a human decline re-offers the original payload to exactly one next, active seat', async () => {
+  // F842: in a thread every listener that follows it woke. In the channel only one
+  // agent has the message, and how its event is settled decides.
+  test('a human decline in a thread re-offers the original payload to exactly one next, active seat', async () => {
+    const inThread = { threadRootId: '88' };
+    mockEventExists.mockResolvedValue({ _id: 'a-wake-in-the-thread' });
     sourceEvents([
-      sourceEvent('seat-a'),
-      sourceEvent('seat-b'),
-      sourceEvent('seat-c'),
+      sourceEvent('seat-a', 'default', inThread),
+      sourceEvent('seat-b', 'default', inThread),
+      sourceEvent('seat-c', 'default', inThread),
     ]);
     mockInstallationFindOne.mockReturnValue(activeInstallation());
     mockRelease.mockResolvedValue({
@@ -90,7 +98,18 @@ describe('messageClaimHandoffService', () => {
     expect(result).toMatchObject({ handoff: { queued: true, agentName: 'seat-b' } });
   });
 
-  test('a refusal re-offers the human wake to the next seat, exactly like a decline', async () => {
+  test('a human decline in the channel asks no other seat', async () => {
+    sourceEvents([sourceEvent('seat-a'), sourceEvent('seat-b')]);
+    mockInstallationFindOne.mockReturnValue(activeInstallation());
+    mockRelease.mockResolvedValue({
+      released: true, podId: 'pod-1', state: 'declined', declinedBy: ['seat-a:default'],
+    });
+    const result = await release({ messageId: 'message-1', agentName: 'seat-a', outcome: 'declined' });
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ handoff: { queued: false, reason: 'left_to_ending' } });
+  });
+
+  test('a refusal re-offers the human wake to the next seat, in the channel too', async () => {
     // TASK-099's kernel half (corrected ruling 71194/71195/71210). The refuser
     // is in `declinedBy`, which is what keeps the chain finite — without it the
     // handoff would hand the message straight back to the seat whose route just
@@ -128,12 +147,12 @@ describe('messageClaimHandoffService', () => {
       released: true,
       podId: 'pod-1',
       state: 'refused',
-      reason: 'delivery-refused',
+      reason: 'cascade-cap',
       declinedBy: ['seat-a:default'],
     });
 
     const result = await release({
-      messageId: 'message-1', agentName: 'seat-a', outcome: 'refused', reason: 'delivery-refused',
+      messageId: 'message-1', agentName: 'seat-a', outcome: 'refused', reason: 'cascade-cap',
     });
 
     // The query is where "human wake" is decided, for a refusal as much as for

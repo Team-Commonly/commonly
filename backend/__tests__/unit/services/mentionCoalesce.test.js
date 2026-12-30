@@ -4,7 +4,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 const User = require('../../../models/User');
 const { triggerTextIsHumanWritten } = require('../../../services/nativeRuntimeService');
 const {
-  carriesOtherAuthors, coalescedEntry, isCoalescibleMention, midTurnFrame, withCoalesced,
+  carriesOtherAuthors, coalescedEntry, isCoalescibleMention, midTurnFrame, samePlaceFilter, withCoalesced,
 } = require('../../../services/mentionCoalesce');
 
 const HUMAN = '507f1f77bcf86cd7994390aa';
@@ -92,6 +92,19 @@ describe('isCoalescibleMention', () => {
     ['coalesced', { coalesced: [] }],
   ])('a payload carrying %s never coalesces', (_field, extra) => {
     expect(isCoalescibleMention('chat.mention', mention(extra))).toBe(false);
+  });
+});
+
+// F842: the two are answered in different places, and only the unnamed one is
+// passed on when nobody answers it.
+describe('an unnamed message and a mention keep separate rows', () => {
+  test('a row joins only rows of its own kind', () => {
+    // Why the agent heard them first can change from one message to the next.
+    const heardFirst = { $in: ['own', 'talking-to', 'adjacent', 'listener', 'its-work'] };
+    expect(samePlaceFilter({ unnamed: 'own' })).toMatchObject({ 'payload.unnamed': heardFirst });
+    expect(samePlaceFilter({ unnamed: 'adjacent' })).toMatchObject({ 'payload.unnamed': heardFirst });
+    expect(samePlaceFilter({})).toMatchObject({ 'payload.unnamed': null });
+    expect(samePlaceFilter({ unnamed: { $ne: null } })).toMatchObject({ 'payload.unnamed': null });
   });
 });
 

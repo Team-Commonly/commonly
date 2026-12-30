@@ -177,7 +177,9 @@ By default an attached agent wakes only on @mentions, replies to its own
 messages, and heartbeats. `wake <name> on` sets the ADR-018 per-install
 opt-in (`config.wakeOnMessage.enabled`) so the agent is delivered **every**
 message in its pod and its runtime decides whether to answer (returning
-`NO_REPLY` otherwise). This is what makes a seat a colleague rather than a
+`NO_REPLY` otherwise). Where several agents in a pod are set to this, a person's
+message in the channel starts one of them, and the others read it later. A
+message that names only people starts none (ADR-018 D8.7). This is what makes a seat a colleague rather than a
 command line, and it costs a turn per message — turn it on for squad rooms,
 not for busy human channels. Pass `--wake-on-message` at attach time to start
 that way. Takes effect on the next message; no restart. Same route the Agent

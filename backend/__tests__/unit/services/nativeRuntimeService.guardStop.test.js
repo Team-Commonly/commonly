@@ -1102,6 +1102,20 @@ describe('a hosted turn the guard stops, or that fails', () => {
       expect(AgentMessageService.postMessage.mock.calls[0][0].personWaiting).toBe(true);
     });
 
+    // F842: after a page read, the provider's reason can't be posted in a bridged
+    // pod. The plain line can, kept inside Commonly.
+    test('the host, asked because another agent couldn\'t answer, says so in a bridged pod after a page read', async () => {
+      mockBridged.mockImplementation(async () => mockGetPage.mock.calls.length > 0);
+      chatReplies = [toolCalls(fetchCall('c1', CLEAN_URL)), { status: 500, headers: {}, data: {} }];
+      const install = nativeInstall();
+      install.config.tools = ['commonly_fetch_url', 'commonly_post_message'];
+      const result = await runAgent(install, { ...mention, payload: { ...mention.payload, unnamed: 'handoff' } });
+      expect(result.status).toBe('failed');
+      expect(mockGetPage).toHaveBeenCalledTimes(1);
+      expect(posted()).toEqual([NATIVE_RUN_FAILED_LINE]);
+      expect(AgentMessageService.postMessage.mock.calls[0][0].noOutboundRelay).toBe(true);
+    });
+
     test('a person who addressed a non-hosted agent is told when its model fails', async () => {
       chatReplies = [{ status: 500, headers: {}, data: {} }];
       await runAgent(nativeInstall(), inThread);

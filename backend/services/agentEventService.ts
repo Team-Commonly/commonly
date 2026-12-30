@@ -14,6 +14,7 @@ import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemov
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { digestConsumedBy } from './wakeOutcome';
+import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -92,13 +93,17 @@ const nativeFailureLine = (runResult: { errorKind?: string; errorMessage?: strin
 // The ack for a native run that didn't fail: a deliberate stop, a stop the run
 // named (the floor cap), a turn that ran, or no turn at all.
 const nativeAckDelivery = (
-  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string },
+  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string; ended?: string },
   deliberateStop: boolean,
-): { outcome: 'no_action' | 'acknowledged'; reason: string } => {
+): { outcome: 'no_action' | 'acknowledged'; reason: string; details?: { ended: string } } => {
   if (deliberateStop) return { outcome: 'no_action', reason: String(runResult.errorKind) };
   if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason };
   if (runResult?.runId && Number(runResult.totalTurns) > 0) {
-    return { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+    // F842: a turn that answered and one that chose to say nothing settle alike,
+    // so the silent one says so: how messages end is counted from these rows.
+    return {
+      outcome: 'acknowledged', reason: 'native-runtime-completed', ...(runResult.ended ? { details: { ended: runResult.ended } } : {}),
+    };
   }
   return { outcome: 'no_action', reason: 'native-no-turn' };
 };
@@ -522,6 +527,24 @@ const webhookFailureOutcome = (err: unknown): WebhookDeliveryOutcome => {
   return { ok: false, failure: 'network' };
 };
 
+/**
+ * F842: an agent that has a person's message from the channel says how its turn
+ * ended in the event's outcome. A turn that didn't run or failed passes the
+ * message on; one that ran and chose to say nothing doesn't. Never throws: the
+ * event is settled either way.
+ */
+const passOnIfUnanswered = (event: EventDoc, delivery: DeliveryMeta | null | undefined): void => {
+  // A digest is only read: its agent had no turn to answer in.
+  if (event.deliveryMode === 'digest' || !(heardItFirst(event.payload) || heardUnmarked(event.payload))) return;
+  const because = unansweredBecause(delivery);
+  if (!because) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { passFailedOn } = require('./messageClaimHandoffService');
+  Promise.resolve(passFailedOn(event, because, delivery)).catch((err: Error) => {
+    console.warn('[agent-event] unnamed message not passed on:', err?.message || err);
+  });
+};
+
 const deliverEventViaWebhook = async (installation: InstallationDoc, event: EventDoc): Promise<void> => {
   const runtimeConfig = (normalizeConfig(installation.config)?.runtime || {}) as Record<string, unknown>;
   const { webhookUrl, webhookSecret } = runtimeConfig as { webhookUrl?: string; webhookSecret?: string };
@@ -609,11 +632,9 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     // whole webhook driver class, not queue hygiene — and it is exactly the
     // at-least-once behaviour ADR-004 permits, arriving for a reason the
     // driver has no way to distinguish from a real retry.
-    await AgentEvent.findByIdAndUpdate(event._id, {
-      status: 'acked',
-      deliveredAt: new Date(),
-      delivery: AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason }),
-    });
+    const settled = AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason });
+    await AgentEvent.findByIdAndUpdate(event._id, { status: 'acked', deliveredAt: new Date(), delivery: settled });
+    passOnIfUnanswered(event, settled);
     if (digestConsumedBy(recordedOutcome, recordedReason)) {
       await AgentEventService.settleLegacyDigest(event).catch((err: Error) => {
         console.warn('[webhook] digest settle failed:', err.message);
@@ -1987,19 +2008,19 @@ class AgentEventService {
    * turns (a web pod with the worker split on, or one without the runner
    * lease), put it in the queue. Either way it is a compare-and-set from
    * 'pending', so two passes never take one event twice. False when another
-   * pass took it first.
+   * pass took it first, or it went to someone else and is a digest row now (F842).
    */
   private static async takePendingInProcess(event: EventDoc, installation: InstallationDoc): Promise<boolean> {
     if (!this.runsTurnsHere()) {
       const handed = await AgentEvent.updateOne(
-        { _id: event._id, status: 'pending' },
+        { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
         { $set: { inProcessQueued: true } },
       ) as { matchedCount?: number };
       return Boolean(handed.matchedCount);
     }
     const deliveryNonce = mintDeliveryNonce();
     const claimed = await AgentEvent.findOneAndUpdate(
-      { _id: event._id, status: 'pending' },
+      { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
       { $set: { status: 'delivered', deliveredAt: new Date(), deliveryNonce }, $inc: { attempts: 1 } },
       { returnDocument: 'after' },
     ) as EventDoc | null;
@@ -2755,7 +2776,7 @@ class AgentEventService {
       // this stays fire-and-forget for the caller.
         (runResult: {
           status?: string; errorKind?: string; errorMessage?: string; runId?: string;
-          totalTurns?: number; noActionReason?: string;
+          totalTurns?: number; noActionReason?: string; ended?: string;
         }) => {
           turnFinished();
           if (runResult?.status === 'drained') return undefined;
@@ -2784,6 +2805,23 @@ class AgentEventService {
         (err: Error) => {
           turnFinished();
           console.error('[native-runtime] runAgent failed:', err?.message || err);
+          // F842: nobody else heard this message, so a turn that threw is passed
+          // on like one that failed. Its claim may still be held: the run ended
+          // before it could let go.
+          if (heardItFirst(event.payload)) {
+            // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+            const { passUnnamedOn } = require('./messageClaimHandoffService');
+            Promise.resolve(passUnnamedOn({
+              messageId: String((event.payload as { messageId?: unknown }).messageId || ''),
+              podId: String(event.podId),
+              agentName,
+              instanceId,
+              reason: 'failed',
+              claimHeld: true,
+            })).catch((passErr: Error) => {
+              console.warn('[native-runtime] unnamed message not passed on:', passErr?.message || passErr);
+            });
+          }
           // Terminal on failure too — a native event that errored must not
           // be left for the requeue to hand to an external poller that
           // cannot run it.
@@ -3405,8 +3443,12 @@ class AgentEventService {
       // first claim is 1, a requeued redelivery is 2. returnDocument 'after' means the
       // value the driver receives in the payload is the post-increment one.
       const updated = await AgentEvent.findOneAndUpdate(
-        // Queued for the runner lease holder since the read above: not ours.
-        { _id: safeId, status: 'pending', inProcessQueued: { $ne: true } },
+        // Queued for the runner lease holder since the read above: not ours. Nor
+        // is a wake that was passed on and became a digest row meanwhile (F842).
+        {
+          _id: safeId, status: 'pending', inProcessQueued: { $ne: true },
+          deliveryMode: index < wakeCandidates.length ? { $ne: 'digest' } : 'digest',
+        },
         {
           $set: {
             status: 'delivered',
@@ -3645,6 +3687,15 @@ class AgentEventService {
       },
       { returnDocument: 'after' },
     ) as EventDoc | null;
+
+    if (result && safeConsumer !== 'native') passOnIfUnanswered(result, normalizedDelivery);
+    // A turn the kernel ran passed its message on before it settled (runAgent), so
+    // passOnUnheard has nothing left to ask about it.
+    else if (result && heardItFirst(result.payload)) {
+      await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.endingChecked': true } }).catch((err: Error) => {
+        console.warn('[agent-event] finished turn not marked as checked:', err.message);
+      });
+    }
 
     const consumedDigest = !normalizedDelivery
       || digestConsumedBy(normalizedDelivery.outcome, normalizedDelivery.reason);

@@ -479,6 +479,26 @@ class Message {
     return (result.rows[0] as { id: number; user_id: string; created_at: Date; message_type: string; content: string } | undefined) || null;
   }
 
+  /**
+   * The top-level messages just before `beforeId`, newest first: who a person
+   * was last talking to (F842, unnamedListenerService). Bounded in rows and in
+   * time, for the reason above.
+   */
+  static async recentTopLevelBefore(
+    podId: string,
+    beforeId: string,
+    since: Date,
+    limit: number,
+  ): Promise<Array<{ id: number; user_id: string; message_type: string; content: string }>> {
+    const result = await (pool as PgPool).query(
+      `SELECT id, user_id, message_type, content FROM messages
+       WHERE pod_id = $1 AND id < $2::int AND thread_root_id IS NULL AND created_at > $3
+       ORDER BY id DESC LIMIT $4`,
+      [podId, beforeId, since, limit],
+    );
+    return result.rows as Array<{ id: number; user_id: string; message_type: string; content: string }>;
+  }
+
   // Has this user ever said anything in this pod? The Activity day-zero card's
   // "Say something to it" step closes on the caller's own act (#1648, ux-lead
   // 67071): a seat's install intro or heartbeat is not the human speaking, so

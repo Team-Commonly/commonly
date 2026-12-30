@@ -508,7 +508,8 @@ router.delete('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, a
     // close (TASK-099, corrected ruling 71194/71195/71210). The row is left
     // claimable exactly like a decline, and the handoff service re-offers the
     // original wake to one remaining listener — a per-seat upstream 429 must
-    // not make a human's message disappear. Whether a handoff is actually
+    // not make a human's message disappear. A decline is re-offered only in a
+    // thread: in the channel it is the agent's answer (ADR-018 D8.7). Whether a handoff is actually
     // queued is decided there, by the source event's own `senderIsHuman`: an
     // agent-authored wake has no such event, so the refusal is terminal for it
     // without a second definition of "human wake" living in this route.
@@ -2025,6 +2026,16 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 });
 
 /**
+ * Who is acking, from `x-commonly-client`. 'native' is the server's own turns,
+ * which ack in-process and passed a declined message on already, so a caller
+ * that sends that name is unknown.
+ */
+const ackConsumerOf = (req: any): string => {
+  const name = String(req.header?.('x-commonly-client') || '').trim().toLowerCase();
+  return name && name !== 'native' ? name : 'unknown';
+};
+
+/**
  * POST /bot/events/:id/ack (user API token auth)
  * For bot users to acknowledge events
  */
@@ -2043,7 +2054,7 @@ router.post('/bot/events/:id/ack', phase4RateLimit, auth, requireApiTokenScopes(
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {
@@ -2198,7 +2209,7 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {

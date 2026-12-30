@@ -110,3 +110,24 @@ for lane in default dev staging; do
     test "$("$yq_bin" -N 'select(.kind == "Deployment" and .metadata.name == "backend-worker") | .spec.template.spec.tolerations[] | select(.key == "workload-tier" and .value == "spot" and .effect == "NoSchedule") | .key' "$on")" = workload-tier
   fi
 done
+
+# F842: UNNAMED_OWN_AGENT_FIRST is an off switch, and an unquoted 0 or false is
+# falsy in a template. A guard that drops them leaves the routing on. JSON output
+# tells an empty value from a missing one, and a string from a number.
+own_agent_first() {
+  local want=$1 name got
+  shift
+  helm template commonly "$chart" -f "$chart/values.yaml" --set backend.worker.enabled=true --set backend.worker.startPaused=false "$@" > "$tmp_dir/own-agent-first.yaml"
+  for name in backend backend-worker ops-runner; do
+    got=$("$yq_bin" -N -o=json -I=0 "select(.kind == \"Deployment\" and .metadata.name == \"$name\") | .spec.template.spec.containers[].env[] | select(.name == \"UNNAMED_OWN_AGENT_FIRST\")" "$tmp_dir/own-agent-first.yaml")
+    if [[ $got != "$want" ]]; then
+      echo "$name with '${*:-nothing set}': UNNAMED_OWN_AGENT_FIRST is '${got:-missing}', expected '${want:-missing}'" >&2
+      return 1
+    fi
+  done
+}
+own_agent_first ''
+own_agent_first '{"name":"UNNAMED_OWN_AGENT_FIRST","value":""}' --set-string backend.env.unnamedOwnAgentFirst=
+own_agent_first '{"name":"UNNAMED_OWN_AGENT_FIRST","value":"0"}' --set backend.env.unnamedOwnAgentFirst=0
+own_agent_first '{"name":"UNNAMED_OWN_AGENT_FIRST","value":"0"}' --set-string backend.env.unnamedOwnAgentFirst=0
+own_agent_first '{"name":"UNNAMED_OWN_AGENT_FIRST","value":"false"}' --set backend.env.unnamedOwnAgentFirst=false

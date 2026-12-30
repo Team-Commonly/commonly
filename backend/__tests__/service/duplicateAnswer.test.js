@@ -365,6 +365,45 @@ describe('a person carrying on under the seat\'s answer, with no @ (F284)', () =
   });
 });
 
+// F842: the message named nobody and this seat was picked for it, so its row is a
+// posted message with a mark, not a mention.
+describe('a person\'s message that named nobody, and this seat was picked for it (F842)', () => {
+  const asked = async (payload = {}) => {
+    await post(seatToken, 'Blue');
+    await tick();
+    const said = await Message.create({ podId: pod._id, userId: person._id, content: 'and the river near it?', messageType: 'text' });
+    return AgentEvent.create({
+      agentName: 'alice', instanceId: 'default', podId: pod._id, type: 'message.posted',
+      payload: { messageId: String(said._id), userId: String(person._id), wakeOnMessage: true, senderIsHuman: true, unnamed: 'own', ...payload },
+    });
+  };
+
+  test('the turn holding it answers with the same word, once', async () => {
+    await asked();
+    await claim();
+
+    const repeat = await post(seatToken, 'Blue');
+    expect(repeat.body.skipped).toBeUndefined();
+    expect(await copies('Blue')).toBe(2);
+
+    const third = await post(seatToken, 'Blue');
+    expect(third.body).toMatchObject({ skipped: true, reason: 'duplicate_recent' });
+    expect(await copies('Blue')).toBe(2);
+  });
+
+  test.each([
+    ['no turn has it yet', {}, async () => {}],
+    ['every listener woke on it, so nobody was picked', { unnamed: undefined }, claim],
+  ])('the guard holds when %s', async (_when, payload, take) => {
+    await asked(payload);
+    await take();
+
+    const repeat = await post(seatToken, 'Blue');
+    expect(repeat.body).toMatchObject({ skipped: true, reason: 'duplicate_recent' });
+    expect(await copies('Blue')).toBe(1);
+  });
+});
+
 describe('the guard still holds', () => {
   const expectSkipped = async () => {
     const repeat = await post(seatToken, 'Blue');

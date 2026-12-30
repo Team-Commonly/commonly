@@ -1,6 +1,11 @@
 import { escapeRegExp } from '../utils/escape';
 import { isNotOpenYet } from '../config/native-agents/apps';
 import { workCueMarkerFor } from './agentWorkState';
+import { hostedRunsNative } from './hostedEngine';
+import {
+  anyCanRunNow, isOnlyPerson, oneListener, ownAgentFirstOn, pickFirstListener,
+} from './unnamedListenerService';
+import { HEARD_ALONE_CUE, type UnnamedVia } from './unnamedMessage';
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
@@ -143,6 +148,9 @@ interface EnqueueResult {
   // be read, less any that name a person (a person still gets the mention).
   // The sender is told (messageAgentDeliveryService).
   undelivered?: string[];
+  // F842: it names only people in this pod, so no agent was meant to start and
+  // the sender's page has nothing to warn about.
+  forPeople?: true;
 }
 
 interface EnqueueDmResult {
@@ -1408,6 +1416,10 @@ interface AuthorFrame {
   handle?: string;
   memberList?: string;
   self?: string;
+  /** F842: this agent hears an unnamed message first, so it gets this in place of the ambient wake frame. */
+  hearsFirst?: string;
+  /** F842: no other agent woke on this message, and none is asked if this one stays silent. */
+  heardAlone?: boolean;
 }
 
 const buildContentForTarget = (
@@ -1462,11 +1474,30 @@ const buildContentForTarget = (
   // Last before the body on purpose: this is the frame that tells the
   // agent why it is awake at all, and proximity to the body is the one
   // ordering lever we have.
-  if (eventType === 'message.posted') {
+  if (author.hearsFirst) {
+    frames.push(author.hearsFirst);
+  } else if (eventType === 'message.posted') {
     frames.push(WAKE_ON_MESSAGE_FRAME);
   }
+  if (author.heardAlone) frames.push(HEARD_ALONE_CUE);
   return `${frames.join('\n')}\n\n${rawContent}`;
 };
+
+/**
+ * The ambient wake content for a message an agent only has as a digest preview
+ * (messageClaimHandoffService): the whole message, framed as its wake would be.
+ */
+const ambientWakeContent = (
+  podId: string, agentName: string, payload: Record<string, unknown>, heardAlone: boolean,
+): string => (
+  buildContentForTarget(podId, String(payload.rawContent ?? ''), 'message.posted', agentName, false, {
+    username: typeof payload.username === 'string' ? payload.username : undefined,
+    createdAt: payload.createdAt,
+    messageId: payload.messageId ? String(payload.messageId) : undefined,
+    threadRootId: Number(payload.threadRootId) || null,
+    heardAlone,
+  })
+);
 
 const normalizeUserId = (value: unknown): string | null => {
   if (!value) return null;
@@ -1535,7 +1566,8 @@ const isAutoRoutedDmPod = (type: unknown): boolean => isPersonalPodType(type);
 // Per-install opt-in (`config.wakeOnMessage.enabled === true`, default OFF,
 // revertible — a setting, not a ratchet). An opted-in agent wakes on every
 // message in the pod as a `message.posted` event; the claim layer (#892/#894)
-// arbitrates who acts, so "all wake, one acts". The kernel side is
+// arbitrates who acts, so "all wake, one acts". A person's message in the channel
+// starts only one of them (F842, unnamedListenerService). The kernel side is
 // deliberately dumb: it fans out and lets claims + the wrapper cascade cap do
 // the coordination. Nothing here fires for installs that never opted in.
 
@@ -1562,6 +1594,21 @@ const REPLIES_TO_YOU_FRAME = '[This message replies to YOUR earlier message — 
   + 'NO_REPLY as your ENTIRE reply — the token silences only when it IS the '
   + 'reply or OPENS it; anywhere else it is stripped and the rest POSTS '
   + 'PUBLICLY.]';
+
+// F842: this person's message named nobody, and this agent hears it before the
+// rest of the pod (unnamedListenerService). Alone with their agents, a person is
+// always talking to one of them, so the way out is offered only where the
+// message could be for someone else.
+const hearsFirstFrame = (via: 'own' | 'talking-to', aloneWithAgents: boolean): string => (
+  `[Nobody was named in this message, and you hear it first: ${via === 'own'
+    ? 'you are this person\'s own agent in this pod' : 'you are who this person was just talking with'}. `
+  + `Answer it.${aloneWithAgents ? '' : ' If it is plainly meant for someone else, return NO_REPLY as your ENTIRE reply.'}]`
+);
+
+// F842: a hosted agent whose task or PR a person's message names. It takes the
+// message as a mention, and nothing in one says why it came.
+const ITS_WORK_FRAME = '[This message names a task or PR you own, so you are addressed even though nobody typed '
+  + 'your @name. Answer it. If it is plainly meant for someone else, return NO_REPLY as your ENTIRE reply.]';
 
 const wakeOnMessageEnabled = (installation: Record<string, unknown>): boolean => (
   (installation as { config?: { wakeOnMessage?: { enabled?: unknown } } })
@@ -1645,10 +1692,7 @@ const resolveAdjacentReplyTarget = async ({
   // answering the one that just spoke.
   const pod = await Pod.findById(podId).select('type members').lean() as { type?: string; members?: unknown[] } | null;
   if (!pod || isAutoRoutedDmPod(pod.type)) return null;
-  const members = (pod.members || []).map((member) => String(member));
-  const memberRows = await User.find({ _id: { $in: members } }).select('isBot').lean() as Array<{ _id: unknown; isBot?: boolean }>;
-  const humans = memberRows.filter((row) => row && row.isBot !== true).map((row) => String(row._id));
-  if (humans.length !== 1 || humans[0] !== String(userId)) return null;
+  if (!await isOnlyPerson(pod.members, userId)) return null;
 
   // Stored under the spelling the agent's runtime polls for (F759).
   const name = String(installation.agentName || agentName);
@@ -1684,9 +1728,21 @@ const outsideCode = (content: unknown): string => String(content || '')
 // The full-width ？ too: a greeting in Chinese or Japanese ends on it.
 const asksAQuestion = (content: unknown): boolean => /[?？]/.test(outsideCode(content));
 
-// An @handle outside code, at a word start: "mail me@x.com" names nobody.
-// A profile link (medium.com/@user) names nobody either.
-const namesAHandle = (content: unknown): boolean => /(^|[^\w.@/])@[a-z0-9][\w.-]*/i.test(outsideCode(content));
+// The @handles outside code, each at a word start: "mail me@x.com" names nobody.
+// A profile link (medium.com/@user) names nobody either. A handle may hold dots,
+// but one at the end closes the sentence. A hyphen at the end is the handle's own:
+// `ben-` and `ben` can be two people.
+const handlesIn = (content: unknown): string[] => (
+  [...outsideCode(content).matchAll(/(?:^|[^\w.@/])@([a-z0-9](?:[\w.-]*[\w-])?)/gi)].map((match) => match[1].toLowerCase())
+);
+
+const namesAHandle = (content: unknown): boolean => handlesIn(content).length > 0;
+
+// A handle may hold dots, so only dots followed by more handle extend it: "@maya.k." names maya.k,
+// "@maya..k" doesn't name maya.
+const namesPerson = (content: unknown, handle: string | null): boolean => (
+  handle ? new RegExp(`@${escapeRegExp(handle)}(?![\\w-]|\\.+[\\w-])`, 'i').test(String(content || '')) : false
+);
 
 export const resolveQuestionAnswerTarget = async ({
   podId, message, userId, handle, targets, botUserIds,
@@ -1721,10 +1777,7 @@ export const resolveQuestionAnswerTarget = async ({
   const ids = await botUserIds();
   const target = targets.find((inst) => ids.get(installKey(inst)) === askerId);
   if (!target) return null;
-  // A handle may hold dots, so only dots followed by more handle extend it: "@maya.k." names maya.k,
-  // "@maya..k" doesn't name maya.
-  const named = handle ? new RegExp(`@${escapeRegExp(handle)}(?![\\w-]|\\.+[\\w-])`, 'i').test(String(question.content || '')) : false;
-  if (!named) {
+  if (!namesPerson(question.content, handle)) {
     const askedAt = new Date(question.created_at as string | number | Date).getTime();
     const before = await PGMessage.findPreviousTopLevel(
       String(podId), String(question.id), new Date(askedAt - ADJACENT_REPLY_WINDOW_MS),
@@ -1994,11 +2047,12 @@ const followMentionedThreadUsers = async (
  * pods (enqueueDmEvent already routes every message there).
  *
  * Unaddressed activity for seats without wake-on-message becomes digest work,
- * and so does a message a person addressed to other agents (`addressedElsewhere`).
+ * and so does a message a person addressed to other agents, or only to people
+ * (`addressedElsewhere`).
  */
 const enqueueWakeOnMessage = async ({
   podId, message, rawContent, userId, username, source, installations, sender, excludeKeys, authorFrame, resolvedBotUserIds,
-  replyToMessageId = null, addressedElsewhere = false, answerExcludeNames,
+  replyToMessageId = null, addressedElsewhere = false, forPeople = false, answerExcludeNames, unnamed = false, alreadyWith = [],
 }: {
   podId: string;
   message: EnqueueMentionsOptions['message'];
@@ -2014,12 +2068,22 @@ const enqueueWakeOnMessage = async ({
   replyToMessageId?: string | null;
   // A person @mentioned one or more agents in this message. Those agents got
   // the mention; for everyone else the message was addressed elsewhere, so it
-  // is a digest, not an ambient turn.
+  // is a digest, not an ambient turn. So it is when it names only people.
   addressedElsewhere?: boolean;
+  // F842: it names only people. The owner of a task or PR it names still starts.
+  forPeople?: boolean;
   // F390: agents part B leaves out (the greeter a welcome wake just reached).
   answerExcludeNames?: string[];
-}): Promise<string[]> => {
+  // F842: a person's message that named nobody and that nothing else routed,
+  // so one agent may hear it first (unnamedListenerService).
+  unnamed?: boolean;
+  // F842: agents this message already went to without being named in it: it
+  // replies to one, one had just spoken, or the greeter took a first message.
+  // While one of them can run, no listener starts on it too.
+  alreadyWith?: Array<Record<string, unknown>>;
+}): Promise<{ woken: string[]; first: string | null }> => {
   const woken: string[] = [];
+  let first: string | null = null;
   const senderKey = sender?.isBot
     ? `${String(sender.botMetadata?.agentName || '').toLowerCase()}:${String(sender.botMetadata?.instanceId || 'default').toLowerCase()}`
     : null;
@@ -2027,7 +2091,7 @@ const enqueueWakeOnMessage = async ({
     const key = installKey(inst);
     return key !== senderKey && !excludeKeys?.has(key);
   });
-  if (targets.length === 0) return woken;
+  if (targets.length === 0) return { woken, first };
   // F371: an agent whose owner approves others' requests is not woken by
   // anyone else's message at all. Only an addressed request reaches it, as a card.
   if (targets.some(asksBeforeOthers)) {
@@ -2040,7 +2104,7 @@ const enqueueWakeOnMessage = async ({
       )) : null
     )));
     targets = targets.filter((_inst, index) => !gated[index]);
-    if (targets.length === 0) return woken;
+    if (targets.length === 0) return { woken, first };
   }
 
   // Ambient-only thread scoping (W-T 3/4, #1045). A reply inside a thread is
@@ -2130,18 +2194,18 @@ const enqueueWakeOnMessage = async ({
       (inst: Record<string, unknown>) => botUserIds.get(installKey(inst)) ?? null,
     );
     targets = [...addressed, ...scopedAmbient];
-    if (targets.length === 0) return woken;
+    if (targets.length === 0) return { woken, first };
   }
 
-  let podRow: { type?: string } | null = null;
+  let podRow: { type?: string; members?: unknown[] } | null = null;
   try {
-    podRow = await Pod.findById(podId).select('type').lean() as { type?: string } | null;
+    podRow = await Pod.findById(podId).select('type members').lean() as { type?: string; members?: unknown[] } | null;
   } catch {
     // Cannot verify the pod type — skip rather than risk double-delivering
     // into a DM pod that enqueueDmEvent already covers.
-    return woken;
+    return { woken, first };
   }
-  if (podRow?.type && isAutoRoutedDmPod(podRow.type)) return woken;
+  if (podRow?.type && isAutoRoutedDmPod(podRow.type)) return { woken, first };
 
   // Truthful inputs, not a hardcoded false: the collab cue is held off
   // wakes by its own event-type gate inside buildContentForTarget, so
@@ -2193,16 +2257,91 @@ const enqueueWakeOnMessage = async ({
   }
   const parentBotUserIds = parentAuthorUserId ? (cachedBotUserIds ?? null) : null;
 
-  await Promise.all(targets.map(async (inst) => {
+  // F842: one agent starts on a person's message in the channel, and the rest
+  // read it later. When the message is already with an agent (alreadyWith, or
+  // the owner of a task or PR it names) that can run now, it is that one. A
+  // handle that matches nobody here may be a mistyped agent: one listener starts.
+  let withSomeone = false;
+  // One agent has it and nobody else, so a turn of its own that fails is passed on.
+  let onlyOneHasIt = false;
+  let picked: { key: string; via: 'own' | 'talking-to' | 'listener'; frame: string | null } | null = null;
+  const messageId = message?._id || message?.id;
+  if (ownAgentFirstOn() && sender?.isBot === false && !threadRootId && (!addressedElsewhere || forPeople) && messageId) {
+    try {
+      const itsWork = targets.filter((inst) => addressedTargets.has(installKey(inst)));
+      // An answer to an agent's question, and nothing more, is picked for below.
+      const nobodysYet = unnamed && alreadyWith.length === 0 && !namesAHandle(rawContent)
+        && itsWork.every((inst) => installKey(inst) === answersQuestionKey);
+      const having = nobodysYet ? [] : [...alreadyWith, ...itsWork];
+      withSomeone = having.length > 0 && await anyCanRunNow(String(podId), having);
+      onlyOneHasIt = new Set(having.map(installKey)).size === 1;
+      const botIdOf = async (key: string) => {
+        if (!cachedBotUserIds?.size) cachedBotUserIds = await resolveBotUserIds(targets);
+        return cachedBotUserIds.get(key) ?? null;
+      };
+      let mentionKeys: Promise<Map<string, MentionTarget>> | undefined;
+      let alone: Promise<boolean> | undefined;
+      const onlyPerson = () => {
+        alone = alone ?? isOnlyPerson(podRow?.members, String(userId));
+        return alone;
+      };
+      const listener = withSomeone || nobodysYet || forPeople ? null : await oneListener({
+        podId: String(podId), userId: String(userId), targets: targets.filter((inst) => !itsWork.includes(inst)), botIdOf,
+      });
+      const pick = !nobodysYet ? listener && { install: listener, via: 'listener' as const } : await pickFirstListener({
+        podId: String(podId),
+        messageId: String(messageId),
+        sentAt: new Date((message?.createdAt || message?.created_at || Date.now()) as string | number | Date).getTime(),
+        userId: String(userId),
+        targets,
+        askedKey: answersQuestionKey,
+        botIdOf,
+        agentKeyOf: async (authorId) => {
+          const author = await User.findById(authorId).select('isBot botMetadata').lean() as SenderRow | null;
+          return author?.isBot ? installKey(author.botMetadata || {}) : null;
+        },
+        namesThem: (content) => namesPerson(content, username || null),
+        namedIn: async (content) => {
+          const handles = namesAHandle(content) ? extractMentions(outsideCode(content)) : [];
+          if (handles.length === 0) return [];
+          mentionKeys = mentionKeys ?? loadPodMentionMap(podId);
+          const map = await mentionKeys;
+          return handles.map((handle) => {
+            const target = map.get(handle);
+            return target ? installKey(target) : null;
+          });
+        },
+        onlyPerson,
+      });
+      if (pick) {
+        picked = {
+          key: installKey(pick.install),
+          via: pick.via,
+          // The guide keeps the frame its own instructions were written for, and
+          // a listener the ordinary one: nothing says the message is for it.
+          frame: pick.via === 'listener' || String(pick.install.agentName || '').toLowerCase() === HOST_AGENT_NAME
+            ? null : hearsFirstFrame(pick.via, await onlyPerson()),
+        };
+      }
+    } catch (error) {
+      picked = null;
+      withSomeone = false;
+      console.warn('[unnamed-message] pick failed (every listener hears it):', (error as Error).message);
+    }
+  }
+
+  // Whether the agent has the message now.
+  const deliver = async (inst: Record<string, unknown>): Promise<boolean> => {
     const agentName = String(inst.agentName || '').toLowerCase();
-    if (!agentName) return;
+    if (!agentName) return false;
     const instanceId = String(inst.instanceId || 'default');
     const key = `${agentName}:${instanceId.toLowerCase()}`;
-    if (key === senderKey) return;
-    if (excludeKeys?.has(key)) return;
+    if (key === senderKey) return false;
+    if (excludeKeys?.has(key)) return false;
     const addressed = addressedTargets.has(key);
-    let deliveryMode = addressed || (wakeOnMessageEnabled(inst)
-      && !addressedElsewhere
+    const hearsFirst = picked?.key === key ? picked : null;
+    let deliveryMode = addressed || hearsFirst || (wakeOnMessageEnabled(inst)
+      && !addressedElsewhere && !withSomeone && !picked
       && (!humanOnlyWake(inst) || sender?.isBot === false)) ? 'wake' : 'digest';
     // Loop controls suppress a model turn, not receipt. The update remains
     // available in the next digest for this seat.
@@ -2211,25 +2350,41 @@ const enqueueWakeOnMessage = async ({
     const repliesToYou = !!(parentAuthorUserId
       && parentBotUserIds
       && parentBotUserIds.get(installKey(inst)) === parentAuthorUserId);
+    // The message is about its own task or PR, or answers its question, and no
+    // listener starts on it.
+    const hasIt = addressed && withSomeone;
+    // A hosted agent takes a mention, never an ambient wake: a `message.posted`
+    // row is acked without a turn (HOSTED_NATIVE_EVENT_TYPES).
+    const hosted = hostedRunsNative(inst);
+    const type = hosted && (hearsFirst || hasIt) ? 'chat.mention' : 'message.posted';
+    // With another agent on it as well, it is a plain mention: each answers for itself.
+    const via: UnnamedVia | null = hearsFirst?.via ?? (hosted && hasIt && onlyOneHasIt ? 'its-work' : null);
+    const whyFirst = hearsFirst ? hearsFirst.frame : (hosted && hasIt && ITS_WORK_FRAME);
     try {
       // Only a wake carries the cue marker; a digest is a preview, not a turn.
       const workCueField = deliveryMode === 'digest'
-        ? {} : workCueMarkerForTarget(podId, 'message.posted', { agentName, instanceId }, installations);
+        ? {} : workCueMarkerForTarget(podId, type, { agentName, instanceId }, installations);
       const built = deliveryMode === 'digest'
         ? String(rawContent || '').replace(/\s+/g, ' ').slice(0, 500)
         : buildContentForTarget(
           podId,
           rawContent,
-          'message.posted',
+          type,
           agentName,
           collaborativePod,
-          authorFrame,
+          {
+            ...authorFrame,
+            // Only a mention nobody marked is answered in its own thread.
+            ...(via ? { answerThreadOf: undefined } : {}),
+            ...(whyFirst && answersQuestionKey !== key ? { hearsFirst: whyFirst } : {}),
+            ...(hearsFirst || hasIt ? { heardAlone: true } : {}),
+          },
         );
       await AgentEventService.enqueue({
         agentName,
         instanceId,
         podId,
-        type: 'message.posted',
+        type,
         deliveryMode,
         payload: {
           messageId: authorFrame.messageId,
@@ -2254,15 +2409,28 @@ const enqueueWakeOnMessage = async ({
           ...senderHumanStamp(sender),
           ...(repliesToYou ? { repliesToYourMessage: true } : {}),
           ...(answersQuestionKey === key ? { answersYourQuestion: true } : {}),
+          ...(via ? { unnamed: via } : {}),
           ...workCueField,
         },
       });
       if (deliveryMode === 'wake') woken.push(agentName);
+      if (hearsFirst && hearsFirst.via !== 'listener') first = agentName;
+      return true;
     } catch (error) {
       console.warn('Failed to enqueue wake-on-message event:', (error as Error).message);
+      return false;
     }
-  }));
-  return woken;
+  };
+  // Whoever has this message goes first. If none of them got it, the listeners do,
+  // unless it is for people only (addressedElsewhere stays set).
+  const starting = targets.filter((inst) => addressedTargets.has(installKey(inst)) || picked?.key === installKey(inst));
+  const started = await Promise.all(starting.map(deliver));
+  if (starting.length > 0 && !started.some(Boolean)) {
+    picked = null;
+    withSomeone = withSomeone && alreadyWith.length > 0;
+  }
+  await Promise.all(targets.filter((inst) => !starting.includes(inst)).map(deliver));
+  return { woken, first };
 };
 
 const enqueueMentions = async ({
@@ -2454,6 +2622,9 @@ const enqueueMentions = async ({
     // reply edge uses; that agent is then kept out of the ambient fan-out.
     const implicitAdjacent: string[] = [];
     let adjacentKeys: Set<string> | null = null;
+    // F842: a hosted agent that hears this one alone, so nobody else wakes on it.
+    let adjacentHears = false;
+    let adjacentTook = false;
     if (sender?.isBot === false) {
       try {
         const adjacent = await resolveAdjacentReplyTarget({
@@ -2464,6 +2635,8 @@ const enqueueMentions = async ({
         // apart here (carried from #2359).
         if (adjacent && !welcomeWoke.includes(adjacent.target.agentName.toLowerCase())) {
           const { target } = adjacent;
+          const adjacentInstall = installations.find((inst) => installKey(inst) === installKey(target));
+          adjacentHears = ownAgentFirstOn() && hostedRunsNative(adjacentInstall);
           const adjacentOutcome = await deliverAddressed({
             agentName: target.agentName,
             instanceId: target.instanceId || 'default',
@@ -2477,7 +2650,7 @@ const enqueueMentions = async ({
                 'chat.mention',
                 target.agentName,
                 isCollaborativePod(adjacent.podType, installations),
-                authorFrame,
+                { ...authorFrame, ...(ownAgentFirstOn() ? { heardAlone: true } : {}) },
               )}`,
               rawContent,
               userId,
@@ -2491,10 +2664,13 @@ const enqueueMentions = async ({
               ...(threadRootId ? { threadRootId } : {}),
               implicitReply: true,
               adjacentReply: true,
+              ...(adjacentHears ? { unnamed: 'adjacent' satisfies UnnamedVia } : {}),
               ...workCueMarkerForTarget(podId, 'chat.mention', target, installations),
             },
           });
-          if (adjacentOutcome === 'queued') implicitAdjacent.push(target.agentName);
+          adjacentTook = adjacentOutcome === 'queued';
+          if (adjacentTook) implicitAdjacent.push(target.agentName);
+          else adjacentHears = false;
           // resolveAdjacentReplyTarget matches a row not opted into D8, but
           // the event goes to its agent's delivery spelling (F759), and that
           // case variant may have opted in. This exclusion (lowercased, so it
@@ -2507,16 +2683,26 @@ const enqueueMentions = async ({
       } catch (error) {
         // Best-effort, like every other routing step here: the message is
         // already persisted, so a lookup failure must not become a 500.
+        if (!adjacentTook) adjacentHears = false;
         console.warn('[adjacent-reply] routing failed:', (error as Error).message);
       }
     }
 
     let woken: string[] = [];
     try {
-      woken = await enqueueWakeOnMessage({
+      const heard = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: adjacentKeys, authorFrame, replyToMessageId,
         answerExcludeNames: welcomeWoke,
+        // A greeter a first message just woke is answering it already.
+        unnamed: !adjacentKeys && welcomeWoke.length === 0,
+        addressedElsewhere: adjacentHears,
+        alreadyWith: installations.filter((inst) => (adjacentTook && adjacentKeys?.has(installKey(inst)))
+          || (welcomeWoke.includes(String(inst.agentName || '').toLowerCase())
+            && (inst.config as { welcomeWake?: { enabled?: unknown } } | undefined)?.welcomeWake?.enabled === true)),
       });
+      woken = heard.woken;
+      // Heard like a reply: the client shows no "nobody was notified" hint over it.
+      if (heard.first) implicitAdjacent.push(heard.first);
     } catch (error) {
       // The message is already persisted — a wake failure must never turn a
       // successful send into a 500.
@@ -3032,15 +3218,20 @@ const enqueueMentions = async ({
   // does not repeat an @mention. Bot replies are deliberately excluded: if
   // A's reply to B implicitly notified B (and vice versa), two agents could
   // ping-pong forever despite the existing self-mention guard.
+  let repliedToKey: string | null = null;
+  // Until its author is read, a reply may be to an agent.
+  let repliesToAgent = Boolean(replyToMessageId);
   if (!onlyExplicitMentions && replyToMessageId && sender?.isBot === false) {
     try {
       const target = await resolveImplicitReplyTarget(replyToMessageId, message, installations);
+      repliesToAgent = Boolean(target);
       if (target && !enqueuedIdentityKeys.has(identityKey(target))) {
         if (suppressImplicitReply) {
           // The decision service owns this particular reply with a typed
           // `decision.ruled` event. Retain the identity in the ambient-exclude
           // set so a wake-on-message opt-in cannot reintroduce the second turn.
           enqueuedIdentityKeys.add(identityKey(target));
+          repliedToKey = identityKey(target);
         } else {
           const outcome = await deliverAddressed({
             agentName: target.agentName,
@@ -3077,6 +3268,7 @@ const enqueueMentions = async ({
           if (outcome === 'queued') {
             recordEnqueued(target, target.agentName, false);
             implicit.push(target.agentName);
+            repliedToKey = identityKey(target);
           } else recordHeld(target, outcome);
         }
       }
@@ -3109,6 +3301,7 @@ const enqueueMentions = async ({
   // A mention held for its owner (F371) will be answered once approved, so it
   // counts as an agent that can answer.
   const heldForOwner = skipped.some((entry) => entry.endsWith(':held-for-owner'));
+  let hostAsked = false;
   if (sender?.isBot === false && deliveredAgentMentionTargets.size > 0 && !heldForOwner) {
     const mentioned = [...deliveredAgentMentionTargets.values()];
     if (!mentioned.some((target) => target.agentName.toLowerCase() === HOST_AGENT_NAME)) {
@@ -3142,6 +3335,7 @@ const enqueueMentions = async ({
             },
           });
           if (hostKey) enqueuedIdentityKeys.add(hostKey);
+          hostAsked = Boolean(hostKey) && ownAgentFirstOn() && !threadRootId;
         }
       } catch (error) {
         // The mention itself is already queued; a failed hand-off leaves today's delivery.
@@ -3150,16 +3344,30 @@ const enqueueMentions = async ({
     }
   }
 
+  // F842: "@ben can you look at this?" is for Ben. When every handle in a
+  // person's message in the channel is a person's here, no agent starts on it,
+  // except the owner of a task or PR it names. A handle that matches nobody may be
+  // a mistyped agent, so then one listener starts, as it does when the people
+  // can't be read.
+  let forPeople = false;
+  if (ownAgentFirstOn() && sender?.isBot === false && !threadRootId && !repliesToAgent
+    && deliveredAgentMentionTargets.size === 0) {
+    const handles = handlesIn(rawContent);
+    const people = handles.length ? await personHandles(handles, podMemberIds) : null;
+    forPeople = people !== null && handles.every((handle) => people.has(handle));
+  }
+
   let woken: string[] = [];
   if (!onlyExplicitMentions) {
     try {
-      woken = await enqueueWakeOnMessage({
+      ({ woken } = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: enqueuedIdentityKeys, authorFrame, resolvedBotUserIds, replyToMessageId,
-        // Explicit @mentions only: a reply edge to one agent is addressing
-        // too, but it has always left the room's opt-ins their ambient turn.
+        // Explicit @mentions, and an ask in the channel that the pod's host now has.
         addressedElsewhere: sender?.isBot === false
-          && [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key)),
-      });
+          && (hostAsked || forPeople || [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key))),
+        forPeople,
+        alreadyWith: installations.filter((inst) => installKey(inst) === repliedToKey),
+      }));
     } catch (error) {
       console.warn('[wake-on-message] fan-out failed:', (error as Error).message);
     }
@@ -3200,7 +3408,7 @@ const enqueueMentions = async ({
   }
 
   return {
-    enqueued, implicit, skipped, woken, ...(undelivered.length ? { undelivered } : {}),
+    enqueued, implicit, skipped, woken, ...(undelivered.length ? { undelivered } : {}), ...(forPeople ? { forPeople } : {}),
   };
 };
 
@@ -3545,6 +3753,7 @@ export {
   // Exported for the stale-save version test (F621); the mention path is its
   // only production caller.
   autoJoinAgentToPod,
+  ambientWakeContent,
   // The anchor the ADR-038 §9 peer-work frame is put in after at delivery
   // (AgentEventService.withWorkCues).
   formatPodContextFrame,
