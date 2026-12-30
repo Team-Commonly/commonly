@@ -1127,6 +1127,127 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
   }
 });
 
+/**
+ * A scheduled turn reads held news in e1, and a person writes while it runs. So does a
+ * second one in e2, and then e3 has the news as well. The first turn ends well:
+ *   before   before the second began      after   only after that
+ *   unsure   before it, but the answer to its ack was cut off
+ * In between, `copy` may have the news too, in e4: 'fails' is a turn that fails, and
+ * 'cut' a look that was cut off, so nobody knows what it had.
+ */
+const toldAgain = (kind, ended, copy = null) => rules(write((w) => {
+  const task = kind === 'task';
+  const news = task ? { tasks: ['t1'], newTasks: ['t1'] } : { handoffs: [{ message: 'm1', from: 'a0' }] };
+  const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+  const ends = (at, id, delivery, answer = OK) => w.add(at, 'ack', 'a1', { event: id, delivery }, answer);
+  const reads = (at, id, delivery) => {
+    w.add(at, 'schedule', 'server', { to: 'a1' }, OK);
+    poll(at, event(id, delivery, news));
+    w.add(at, 'post', 'person', { to: 'a0', replyTo: null }, { ok: true, message: `m-${id}`, reached: ['a0'], held: [], refused: [] });
+    w.add(at, 'poll', 'a0', {}, { ok: true, events: [event(`${id}-a0`, 'd9', { handoffs: [{ message: `m-${id}`, from: 'person' }] })] });
+    w.add(at, 'ack', 'a0', { event: `${id}-a0`, delivery: 'd9' }, OK);
+  };
+  if (task) w.add([0, 0], 'createTask', 'a0', { after: null, to: 'a1' }, { ok: true, task: 't1', held: ['a1'] });
+  else w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
+  w.board([0, 0], []);
+  reads([1, 1], 'e1', 'd1');
+  if (ended !== 'after') ends([2, 2], 'e1', 'd1', ended === 'unsure' ? CUT : OK);
+  if (copy === 'cut') w.add([2, 2], 'poll', 'a1', {}, CUT);
+  if (copy === 'fails') {
+    poll([2, 2], event('e4', 'd4', news));
+    w.add([2, 2], 'handBack', 'a1', { deliveries: [{ event: 'e4', delivery: 'd4' }] }, { ok: true, returned: ['e4'] });
+  }
+  reads([3, 3], 'e2', 'd2');
+  if (ended === 'after') ends([4, 4], 'e1', 'd1');
+  ends([4, 4], 'e2', 'd2');
+  poll([5, 5], event('e3', 'd3', news), ...(copy === 'fails' ? [event('e4', 'd5', task ? { newTasks: [] } : {})] : []));
+  ends([5, 5], 'e3', 'd3');
+  if (copy === 'fails') ends([5, 5], 'e4', 'd5');
+  w.end([6, 6]);
+}));
+test('H2: news that a turn has told is held no longer, so a second scheduled turn may not send it out again', () => {
+  for (const kind of ['message', 'task']) {
+    assert.deepEqual(toldAgain(kind, 'before'), ['H2'], kind);
+    // The first turn still ran, or may have. Whether the news is held then, nothing decides.
+    for (const ended of ['after', 'unsure']) assert.deepEqual(toldAgain(kind, ended), [], `${kind} ${ended}`);
+    // It was in a turn that failed, or may have been. So it may be held again.
+    for (const copy of ['fails', 'cut']) assert.deepEqual(toldAgain(kind, 'before', copy), [], `${kind} ${copy}`);
+  }
+});
+test('D3: a task that is put back twice is news twice, and the second time may be held', () => {
+  const open = { settled: [{ task: 't1', state: 'open' }] };
+  // It is put back once or `again`, and the first turn that tells it is an ordinary one or `scheduled`.
+  const told = (again, scheduled) => rules(write((w) => {
+    const turn = (at, id, news) => {
+      w.add(at, 'poll', 'a0', {}, { ok: true, events: [event(id, `d-${id}`, news)] });
+      return () => w.add(at, 'ack', 'a0', { event: id, delivery: `d-${id}` }, OK);
+    };
+    const givesBack = (step, who, held) => {
+      w.add([step, step], 'claim', who, { task: 't1' }, { ok: true, until: (30 + step) * M, claimedAt: step * M });
+      w.board([step, step], [row('claimed', who, 30 + step)]);
+      w.add([step, step], 'release', who, { task: 't1' }, { ok: true, held });
+      w.board([step, step], [row('open')]);
+    };
+    w.add([0, 0], 'createTask', 'a0', { after: null, to: null }, { ok: true, task: 't1', held: [] });
+    w.board([0, 0], [row('open')]);
+    givesBack(1, 'a1', []);
+    const reads = (step, id, task) => {
+      w.add([step, step], 'schedule', 'server', { to: 'a0' }, OK);
+      const ends = turn([step, step], id, open);
+      w.add([step, step], 'createTask', 'person', { after: null, to: null }, { ok: true, task, held: [] });
+      ends();
+    };
+    if (scheduled) reads(2, 'e1', 't8');
+    else turn([2, 2], 'e1', open)();
+    if (again) givesBack(3, 'a2', ['a0']);
+    reads(4, 'e2', 't9');
+    turn([5, 5], 'e3', open)();
+    w.board([6, 6], []);
+    w.end([6, 6]);
+  }));
+  for (const scheduled of [false, true]) {
+    assert.deepEqual(told(true, scheduled), [], `again, ${scheduled}`);
+    assert.deepEqual(told(false, scheduled), ['D3'], `once, ${scheduled}`);
+  }
+});
+
+test('H2 catches a server that takes news for held again each time a person writes', async () => {
+  for (const [broken, wrong] of [[null, []], ['heldStays', ['H2']]]) {
+    const server = createReference({ releases: true, broken });
+    const history = [];
+    let sequence = 0;
+    const call = async (step, op, who, args = {}) => {
+      const one = { step, time: step * M, server: 0, op, who, args, start: sequence += 1 };
+      history.push(one);
+      one.answer = await server.call(0, op, who, args);
+      one.end = sequence += 1;
+      return one.answer;
+    };
+    const look = async (step, who) => (await call(step, 'poll', who)).events;
+    const end = async (step, who, turns) => { for (const { event: id, delivery } of turns) await call(step, 'ack', who, { event: id, delivery }); };
+    await server.start({ seed: 1 });
+    for (let n = 0; n < 4; n += 1) await call(0, 'post', 'a0', { to: 'a1', replyTo: null });
+    await end(0, 'a1', await look(0, 'a1'));
+    // The fifth message in five minutes is one too many.
+    const { message, held } = await call(0, 'post', 'a0', { to: 'a1', replyTo: null });
+    assert.deepEqual(held, ['a1']);
+    // Twice a person writes to a0 while a scheduled turn of a1 runs.
+    for (const step of [1, 2]) {
+      await call(step, 'schedule', 'server', { to: 'a1' });
+      const turns = await look(step, 'a1');
+      await call(step, 'post', 'person', { to: 'a0', replyTo: null });
+      await end(step, 'a1', turns);
+    }
+    await call(3, 'schedule', 'server', { to: 'a1' });
+    for (const who of ['a0', 'a1']) await end(3, who, await look(3, who));
+    await call(4, 'board', 'person');
+    history.push({ step: 4, time: 4 * M, server: 0, op: 'end', who: 'world', args: { quiet: true }, answer: OK, start: sequence += 1, end: sequence += 1 });
+    const carried = history.filter((one) => one.op === 'poll').flatMap((one) => one.answer.events).filter((one) => one.handoffs.some((handoff) => handoff.message === message));
+    assert.equal(carried.length, broken ? 3 : 2);
+    assert.deepEqual(rules(check(history, server.limits)), wrong);
+  }
+});
+
 test('H2: the reference server may send held news out while the scheduled turn that read it runs', async () => {
   for (const options of [{}, { timerReads: 'returns' }]) {
     for (const ends of [true, false]) {

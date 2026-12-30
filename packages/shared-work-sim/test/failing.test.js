@@ -51,6 +51,7 @@ for (const options of CORRECT) {
 const BROKEN = {
   noWait: ['F1', 'scheduled runs go on as before'],
   personLengthens: ['F1', "a person's messages that fail make the wait for the next scheduled run longer"],
+  growsLate: ['F1', 'the waits grow only once scheduled runs alone have reached the limit'],
   givesUp: ['F1', 'it stops trying for good'],
   staysSlow: ['F1', 'after an outage its agents keep waiting as long as before'],
   allRetry: ['F1', 'in an outage every agent tries again, and not one for all'],
@@ -85,6 +86,7 @@ const BROKEN = {
   noticePerAgent: ['F3', 'an owner gets one notice for each agent in an outage that lasts'],
   noticesApart: ['F3', 'an owner gets those notices one after the other'],
   personWaits: ['F4', "a person's message waits like a scheduled run"],
+  givesAway: ['F4', 'it gives a message to another agent than the one it names'],
   personNotTold: ['F4', 'the person is never told'],
   personLate: ['F4', 'the person is told hours later'],
   personTwice: ['F4', 'the person is told twice'],
@@ -145,6 +147,57 @@ test("a person's messages that fail don't make the next scheduled run wait longe
   assert.deepEqual((await judge(plan, { noRetry: true })).broken, []);
   const [first] = (await judge(plan, { noRetry: true, broken: 'personLengthens' })).broken;
   assert.equal(first?.rule, 'F1');
+});
+
+test('each scheduled run that fails makes the wait longer, also when messages had reached the limit', async () => {
+  const plan = scene(1, [], { turns: 80, trouble: [{ agents: ['a0'], cause: 'odd', from: 1, to: 60 }] });
+  for (let n = 0; n < 5; n += 1) plan.steps[1].writes.push({ from: 'person', to: 'a0', kind: 'message' });
+  const { broken, history } = await judge(plan, { noRetry: true });
+  assert.deepEqual(broken, []);
+  const runs = (all) => all.filter((one) => one.op === 'run' && one.scheduled).map((one) => one.turn).slice(0, 3);
+  // An hour after the fifth message, then two hours, then four.
+  assert.deepEqual(runs(history), [5, 13, 29]);
+  const wrong = await judge(plan, { noRetry: true, broken: 'growsLate' });
+  assert.deepEqual(runs(wrong.history), [5, 9, 13]);
+  assert.deepEqual([wrong.broken[0]?.rule, wrong.broken[0]?.turn], ['F1', 9]);
+  assert.match(wrong.broken[0].text, /came 60 minutes after the last, not 120 minutes/);
+});
+
+test('after an outage the waits may start over, also when messages reach the limit again', async () => {
+  // The outage is over at turn 8, and a0 goes on failing by itself. At once somebody writes to it.
+  const plan = scene(3, [], { turns: 120, trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', from: 2, to: 8 }, { agents: ['a0'], cause: 'odd', from: 8, to: 100 }] });
+  for (let n = 0; n < 5; n += 1) plan.steps[8].writes.push({ from: 'person', to: 'a0', kind: 'message' });
+  for (const [afterwards, next] of [[null, 20], ['none', 20], ['waits', 16]]) {
+    const { broken, history } = await judge(plan, { noRetry: true, afterwards });
+    assert.deepEqual(broken, [], String(afterwards));
+    const turns = history.filter((one) => one.op === 'run' && one.agent === 'a0' && one.scheduled && one.turn > 8).map((one) => one.turn);
+    assert.deepEqual(turns.slice(0, 2), [12, next], String(afterwards));
+  }
+});
+
+test('a message or a task goes to the agent that it is for', async () => {
+  for (const [kind, from, rule] of [['message', 'person', 'F4'], ['message', 'a1', 'F5'], ['task', 'person', 'F5'], ['task', 'a1', 'F5']]) {
+    const plan = scene(3, []);
+    plan.steps[3].writes.push({ from, to: 'a0', kind });
+    assert.deepEqual((await judge(plan, {})).broken, []);
+    const broken = (await judge(plan, { broken: 'givesAway' })).broken.filter((one) => one.turn === 3);
+    assert.deepEqual(broken.map((one) => one.rule), [rule], `${kind} from ${from}`);
+    assert.match(broken[0].text, /to a0 was tried by a[12], and never by a0/);
+  }
+});
+
+test('nothing decides whether another agent may try a message too, once its own has failed', async () => {
+  const plan = scene(2, [], { turns: 40, trouble: [{ agents: ['a0'], cause: 'odd', from: 2, to: 30 }] });
+  plan.steps[3].writes.push({ from: 'person', to: 'a0', kind: 'message' });
+  const { history, broken } = await judge(plan, { noRetry: true });
+  assert.deepEqual(broken, []);
+  const { id } = history.find((one) => one.op === 'write' && one.to === 'a0');
+  const at = history.findIndex((one) => one.op === 'run' && one.wrote.includes(id));
+  // a1 tries it in the same turn and it works, so nobody has to be told that it failed.
+  const stands = { ...history[at], agent: 'a1', failed: [], result: { ok: true } };
+  const rest = history.filter((one) => !(one.op === 'told' && one.id === id));
+  const { limits } = createFailingReference();
+  assert.deepEqual(checkFailing([...rest.slice(0, at + 1), stands, ...rest.slice(at + 1)], plan, limits), []);
 });
 
 test('an agent that failed before the service last worked need not go back after an outage', async () => {

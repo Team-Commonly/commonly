@@ -12,8 +12,8 @@
  *                              one that the server ships itself, has owner null
  *   advanceTime(ms)            moves the server's clock; nothing else moves it
  *   tick()                     its periodic work, until nothing is in flight
- *   write({ from, to, kind })  a message or a task for an agent; `from` is an agent
- *                              or 'person'. Answers its id
+ *   write({ from, to, kind })  a message that names this agent, or a task that it is given;
+ *                              `from` is an agent or 'person'. Answers its id
  *   told()                     all it has said so far, oldest first:
  *                              { to: 'owner', agents, says }, with `owner` if it isn't the
  *                              owner of the first one; { to: 'admins', agents, says } for agents

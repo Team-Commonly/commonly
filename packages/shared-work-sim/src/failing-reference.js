@@ -169,17 +169,18 @@ function createFailingReference({
     if (result.ok) {
       itWorks(agent.service);
       if (broken !== 'onlyScheduleMends' || scheduled) {
-        Object.assign(agent, { row: 0, steady: 0, all: 0, down: null, over: false, further: 0, within: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
+        Object.assign(agent, { row: 0, scheduledRow: 0, steady: 0, all: 0, down: null, over: false, further: 0, within: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
       }
       agent.news = false;
       wrote.forEach(drop);
     } else {
-      Object.assign(agent, { row: agent.row + 1, steady: agent.steady + 1, all: agent.all + 1, cause: result.cause, again: agent.after ? now : agent.again, after: false });
+      Object.assign(agent, { row: agent.row + 1, scheduledRow: agent.scheduledRow + (scheduled ? 1 : 0), steady: agent.steady + 1, all: agent.all + 1, cause: result.cause, again: agent.after ? now : agent.again, after: false });
       Object.assign(agent, { earlier: false, failedAt: now });
       failedOnce(agent, result.cause);
       if (broken === 'skipsAfterFailure') agent.news = false;
       if (agent.row >= LIMITS.failures && broken !== 'noWait') {
-        if (agent.row > LIMITS.failures && (scheduled || broken === 'personLengthens')) agent.further += 1;
+        const counts = broken === 'growsLate' ? agent.scheduledRow > LIMITS.failures : agent.row > LIMITS.failures;
+        if (counts && (scheduled || broken === 'personLengthens')) agent.further += 1;
         const wait = broken === 'givesUp' ? Infinity : LIMITS.waitsMs[Math.min(Math.max(agent.further, 0), LIMITS.waitsMs.length - 1)];
         agent.until = (fromSchedule ? agent.lastScheduled ?? now : now) + wait;
       }
@@ -227,7 +228,7 @@ function createFailingReference({
       ({ run, check } = setup);
       for (const one of setup.agents) {
         agents.set(one.id, {
-          ...one, row: 0, steady: 0, all: 0, down: null, further: 0, within: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
+          ...one, row: 0, scheduledRow: 0, steady: 0, all: 0, down: null, further: 0, within: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
         });
       }
     },
@@ -249,7 +250,7 @@ function createFailingReference({
     write: async ({ from, to, kind }) => {
       ids += 1;
       const one = { id: `${kind[0]}${ids}`, from, to, kind, tries: 0, next: now };
-      const agent = agents.get(to);
+      const agent = agents.get(broken === 'givesAway' ? [...agents.keys()].find((id) => ![from, to].includes(id)) || to : to);
       agent.queue.push(one);
       agent.news = true;
       await attend(agent);

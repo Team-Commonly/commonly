@@ -58,7 +58,8 @@ clean.
   person writes to anyone or makes a task, held news may go out at once, also while a
   scheduled turn, or one that a reminder started, still runs after reading it. If that turn
   then fails, the news may come once more, in its own event or in another: the contract
-  doesn't say.
+  doesn't say. If it works, the news is told and no longer held: another scheduled turn that
+  begins later and gets it once more can't send it on again.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -71,11 +72,11 @@ at the top of the file says what an adapter has to offer.
 
 | Id | Promise |
 |---|---|
-| F1 | After a stated number of failures in a row the server waits before the next scheduled run, longer after each scheduled run that fails, and it never stops trying. After an outage its agents go back to their usual schedule. |
+| F1 | After a stated number of failures in a row, of any runs, the server waits before the next scheduled run, longer after each scheduled run that fails from then on, and it never stops trying. After an outage its agents go back to their usual schedule. |
 | F2 | The owner is told once that an agent keeps failing, and once that it works again. Any run that ends without an error counts as working. A skipped run counts as neither. For an agent that nobody owns, the admins are told instead, but not of an outage they know of. |
 | F3 | An outage goes to the admins, once when it starts and once when it is over. The owners are told once, and only when it lasts. While it lasts the server tries the service again at the pace it states. A check that works sends the agents back to their schedule, but only a run that worked ends the outage. |
-| F4 | A person's message is always tried, and the person gets one line if it fails. |
-| F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. |
+| F4 | A person's message is always tried by the agent that it names, and the person gets one line if it fails. |
+| F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. Neither goes only to an agent that it isn't for. |
 
 None of these is reported. The reference server for this part has a way of running for
 each, except that after two outages it always counts from the first:
@@ -107,6 +108,7 @@ each, except that after two outages it always counts from the first:
   its runs has worked. After two outages with two causes, that time may count from either.
   An agent that had failed only long before the first outage may count from the next one.
 - It skips a scheduled run when nothing has changed since the last run that worked.
+- Once an agent has tried its message or task, another agent may try it too.
 
 Two notices after an outage are reported: one about an agent that hasn't failed since the
 outage was over, and one that went out less than an hour after it failed again, when the
@@ -136,8 +138,9 @@ Judged only in part:
 - **Waiting longer in an outage (F1):** one scheduled run that fails may be a try of the
   service, so one in each turn is excused. A check that works starts the count over. A
   server that lets one agent at a time go on without waiting isn't reported while it lasts.
-- **An agent's message or a task that is never tried** isn't reported here. That it
+- **An agent's message or a task that no agent ever tries** isn't reported here. That it
   arrives is for the main part (H1).
+- **A message that names no agent** doesn't occur here, so nothing shows who may answer it.
 
 ## How we know that a promise is judged
 

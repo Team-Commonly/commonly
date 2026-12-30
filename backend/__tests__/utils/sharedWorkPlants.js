@@ -163,12 +163,7 @@ const PLANTS = {
   renewDelivery: {
     says: 'renewing no longer checks which delivery it is for',
     rules: ['H4'],
-    versions: [{
-      needs: [EVENTS, "status: { $in: ['pending', 'delivered'] },\n      deliveryNonce: deliveryId,"],
-      edits: [[EVENTS, "      status: { $in: ['pending', 'delivered'] },\n      deliveryNonce: deliveryId,", `      status: { $in: ['pending', 'delivered'] },\n      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),`]],
-    }, {
-      edits: [[EVENTS, "      deliveryNonce: deliveryId,\n    }, { $set: { deliveredAt: new Date() } });", `      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),\n    }, { $set: { deliveredAt: new Date() } });`]],
-    }],
+    edits: [[EVENTS, "      status: { $in: ['pending', 'delivered'] },\n      deliveryNonce: deliveryId,", `      status: { $in: ['pending', 'delivered'] },\n      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),`]],
   },
   handBackDelivery: {
     says: 'handing back no longer checks which delivery it is for',
@@ -209,13 +204,8 @@ const PLANTS = {
     says: 'the wake for a new task is sent twice',
     rules: ['H2'],
     like: /was told of the new task/,
-    versions: [{
-      // There a wake carries a key, and the second one with the same key is refused.
-      needs: [WAKES, '          type: eventType,\n          owedKey,'],
-      edits: [ENQUEUE_TWICE, [WAKES, '          type: eventType,\n          owedKey,', '          type: eventType,\n          owedKey: n > 1 ? undefined : owedKey,']],
-    }, {
-      edits: [ENQUEUE_TWICE],
-    }],
+    // A wake carries a key, and a second one with the same key is refused.
+    edits: [ENQUEUE_TWICE, [WAKES, '          type: eventType,\n          owedKey,', '          type: eventType,\n          owedKey: n > 1 ? undefined : owedKey,']],
   },
   yesAnyway: {
     says: 'an agent that lost its task gets a plain yes to a release, a block or new notes, and nothing is changed',
@@ -321,12 +311,7 @@ async function notifyPodAgentsNow(`]],
     keeps: ['E1', 'E2'],
     rules: [],
     plan: ['back', 'on'],
-    versions: [{
-      needs: [WAKES, 'attempt < FOLD_TRIES'],
-      edits: countNewTasks('        for (let attempt = 0; attempt < FOLD_TRIES; attempt += 1) {'),
-    }, {
-      edits: countNewTasks('        const folded = await AgentEvent.findOneAndUpdate('),
-    }],
+    edits: countNewTasks('        for (let attempt = 0; attempt < FOLD_TRIES; attempt += 1) {'),
   },
   taskPairLimit: {
     says: "new tasks count toward the pod's limit, and not the pair's",
