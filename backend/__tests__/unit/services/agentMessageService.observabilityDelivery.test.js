@@ -157,10 +157,22 @@ describe('postMessage delivers the sentinel-strip warn', () => {
     expect(line).toContain('agent=openclaw');
     expect(line).toContain('instance=nova');
     expect(line).toContain(`pod=${POD_ID}`);
+    // Says how long the reply was, never what it said.
+    expect(line).not.toContain('means silence');
     // And the message still posts, edited. The warn exists precisely because
     // this is an edit rather than a suppression — if it were silently dropped
     // there would be nothing to observe.
     expect(persistedDoc.content).toBe('A reply of  means silence.');
+  });
+
+  it('names the seat, never the words, when a reply opens with the sentinel', async () => {
+    await post('NO_REPLY. My private reasoning about this pod.');
+
+    const [line] = warnsContaining('opening with a bare sentinel');
+    expect(line).toContain('agent=openclaw');
+    expect(line).toContain(`pod=${POD_ID}`);
+    expect(line).not.toContain('private reasoning');
+    expect(persistedDoc).toBeNull();
   });
 
   it('stays silent through postMessage when the sentinel IS the whole reply', async () => {
@@ -190,6 +202,9 @@ describe('postMessage delivers the two runtime-failure suppression warns', () =>
 
     const [line] = warnsContaining('suppressed runtime model-failure');
     expect(line).toBeDefined();
+    expect(line).not.toContain('All models failed');
+    // The one detail an operator needs from it: a bad key or a rate limit.
+    expect(line).toContain('status=401');
     expect(line).toContain('agent=openclaw');
     expect(line).toContain('instance=nova');
     expect(line).toContain(`pod=${POD_ID}`);
@@ -201,6 +216,7 @@ describe('postMessage delivers the two runtime-failure suppression warns', () =>
 
     const [line] = warnsContaining('suppressed runtime tool-failure note');
     expect(line).toBeDefined();
+    expect(line).not.toContain('MEMORY.md');
     expect(line).toContain('agent=openclaw');
     expect(line).toContain('instance=nova');
     expect(line).toContain(`pod=${POD_ID}`);

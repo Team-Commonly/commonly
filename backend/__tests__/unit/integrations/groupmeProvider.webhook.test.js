@@ -40,6 +40,17 @@ describe('groupmeProvider', () => {
     expect(Integration.findByIdAndUpdate).not.toHaveBeenCalled();
   });
 
+  test('a message starting with ! is not copied into the log', async () => {
+    const lines = [];
+    const log = jest.spyOn(console, 'log').mockImplementation((...args) => { lines.push(args); });
+    const { events } = provider.getWebhookHandlers();
+    const res = { sendStatus: jest.fn(), status: jest.fn().mockReturnThis(), send: jest.fn() };
+    await events({ body: { group_id: '123', text: '!important marker sentence 7f3a' } }, res);
+    log.mockRestore();
+    expect(JSON.stringify(lines)).toContain('GroupMe command received');
+    expect(JSON.stringify(lines)).not.toMatch(/important|marker sentence/);
+  });
+
   test('ingestEvent normalizes user message', async () => {
     const payload = {
       id: 'm1',

@@ -188,9 +188,12 @@ class Message {
       }
       replyToMessageId = resolvedReply;
     }
-    console.log('Creating message with params:', {
-      podId, userId, content, messageType, podIdType: typeof podId,
-    });
+    // Ids and a length only, here and in the catch below: the log is kept apart
+    // from the pod, so what people write must not reach it.
+    const logged = {
+      podId, userId, messageType, contentLength: String(content ?? '').length,
+    };
+    console.log('Creating message:', logged);
     // Threading (W-T, TASK-029). The root is DERIVED from the reply edge on
     // write and stored, never walked on read: `reply_to_message_id` carries no
     // index (schema.sql indexes pod_id and created_at only), so resolving a
@@ -307,7 +310,7 @@ class Message {
     } catch (error) {
       const e = error as { message?: string };
       console.error('SQL Error in Message.create:', e.message);
-      console.error('Query parameters:', { podId, userId, content, messageType });
+      console.error('Message not saved:', logged);
       throw error;
     }
   }

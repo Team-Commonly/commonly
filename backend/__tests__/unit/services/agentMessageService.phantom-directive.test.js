@@ -144,6 +144,7 @@ describe('AgentMessageService phantom-upload-directive footer', () => {
   it('appends a phantom-directive footer when [[upload:X]] references no File row', async () => {
     // No File row matches any directive → phantom.
     mockFindAgainst({});
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     await AgentMessageService.postMessage({
       agentName: 'openclaw',
@@ -159,6 +160,11 @@ describe('AgentMessageService phantom-upload-directive footer', () => {
     // false-attach footer (which gates on `[[upload:` presence) doesn't
     // double-fire.
     expect(persistedDoc.content).toContain('[[upload:smoke-postmortem-2026-05-20-v2.md]]');
+    // The name came from the message, so the log only counts it.
+    const line = warn.mock.calls.map((args) => args.join(' ')).find((l) => l.includes('phantom-upload-directive'));
+    warn.mockRestore();
+    expect(line).toContain('count=1');
+    expect(line).not.toContain('smoke-postmortem');
   });
 
   it('does NOT fire when the directive sits inside backticks or a fence — quoting the grammar is not a claim', async () => {
