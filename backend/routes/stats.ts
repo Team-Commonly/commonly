@@ -50,8 +50,10 @@ router.get('/public', statsPublicLimit, async (_req: unknown, res: { json: (d: u
       Pod.countDocuments({ updatedAt: { $gte: sevenDaysAgo } }),
       AgentInstallation.distinct('agentName').then((names: string[]) => names.length),
       pgMessageCount24h(oneDayAgo).catch((err: { message?: string }) => {
-        console.warn('stats: PG message count failed, falling back to Mongo:', err?.message);
-        return Message.countDocuments({ createdAt: { $gte: oneDayAgo } });
+        console.warn('stats: PG message count failed:', err?.message);
+        // MongoDB holds the chat only on a server without Postgres. Anywhere
+        // else its count is wrong, so the number is left out of the answer.
+        return process.env.PG_HOST ? undefined : Message.countDocuments({ createdAt: { $gte: oneDayAgo } });
       }),
       User.countDocuments({ 'botMetadata.agentName': { $exists: true } }),
     ]);
