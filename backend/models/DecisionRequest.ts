@@ -21,6 +21,10 @@ const DECISION_CLASSES = ['strategy', 'implementation', 'prioritization'] as con
 export type DecisionClass = typeof DECISION_CLASSES[number];
 
 export interface DecisionRuling {
+  /**
+   * What was chosen, or the person's own words. `value` (own words only) and
+   * `reason` read `DELETED_CONTENT` once the reply is deleted (decisionAnswerText).
+   */
   value: string;
   byUserId: Types.ObjectId;
   byUsername: string;
@@ -34,6 +38,13 @@ export interface DecisionRuling {
    * was not seen by a second person.
    */
   byRole?: 'owner_only_human';
+  /** The reply was deleted by hand, so nothing writes its words here again. */
+  replyDeleted?: boolean;
+  /**
+   * Set with the ruling, and again when a delete of the reply starts. The sweep then
+   * looks whether the reply is still there, and takes its words from every copy if not.
+   */
+  replyLeavingSince?: Date;
 }
 
 /**
@@ -173,6 +184,8 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
       messageId: { type: String, trim: true },
       reason: { type: String, trim: true, maxlength: 2000 },
       byRole: { type: String, enum: ['owner_only_human'] },
+      replyDeleted: { type: Boolean },
+      replyLeavingSince: { type: Date },
     },
     deciders: {
       type: [new Schema<DecisionDecider>({
@@ -228,6 +241,9 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
 DecisionRequestSchema.index({ podId: 1, status: 1, createdAt: -1 });
 // Channel receipts resolve by the ask's PG message id, including across pods.
 DecisionRequestSchema.index({ messageId: 1 });
+// Deleting or editing any message looks for the decision it answered.
+DecisionRequestSchema.index({ 'ruling.messageId': 1 }, { sparse: true });
+DecisionRequestSchema.index({ 'ruling.replyLeavingSince': 1 }, { sparse: true });
 // One decision per acting card, so two first clicks share one row. Partial, so
 // decision-card rows (which never carry the key) are untouched.
 DecisionRequestSchema.index(

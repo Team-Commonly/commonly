@@ -22,7 +22,7 @@ jest.mock('../../models/Pod', () => ({ findById: jest.fn() }));
 
 const PGMessage = require('../../models/pg/Message');
 const pgMessageRoutes = require('../../routes/pg-messages');
-const { generateTestToken } = require('../utils/testUtils');
+const { generateTestToken, setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 
 const POD = 'pod-1';
 const AGENT = 'agent-1';
@@ -43,6 +43,8 @@ let token;
 
 beforeAll(async () => {
   process.env.JWT_SECRET = 'test-jwt-secret';
+  // An edit and a delete also reach what copied the message: inbox items, held requests, files.
+  await setupMongoDb();
   await mockPool.query(`CREATE TABLE users (
     _id VARCHAR(255) PRIMARY KEY, username VARCHAR(255), profile_picture TEXT, is_bot BOOLEAN
   )`);
@@ -87,6 +89,8 @@ const agentMessage = async () => {
   expect(stored).toEqual({ owner_user_id: OWNER, on_behalf_of_user_id: ASKER });
   return row;
 };
+
+afterAll(closeMongoDb);
 
 describe('the message actor never leaves the server through a route (F655)', () => {
   it('an edit answers without the actor columns', async () => {

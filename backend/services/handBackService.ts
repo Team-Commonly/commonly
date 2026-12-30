@@ -637,6 +637,7 @@ const rulingCopy = (decision: any): HandBackRuling | null => {
     reason: String(ruling.reason || ''),
     byUserId: String(ruling.byUserId),
     at: new Date(ruling.at || Date.now()).toISOString(),
+    ...(ruling.replyDeleted ? { replyDeleted: true } : {}),
   };
 };
 
@@ -667,7 +668,7 @@ const enqueueReceived = async (record: HandBackRecord): Promise<void> => {
         `Asked: ${record.asked?.text || ''}`,
         `Plan: ${record.plan?.text || ''}`,
         resultSummary(record),
-        ruling?.reason ? `Accepted by the reviewer because: ${ruling.reason}` : '',
+        ruling?.reason && !ruling.replyDeleted ? `Accepted by the reviewer because: ${ruling.reason}` : '',
       ].filter(Boolean).join('\n\n'),
     },
   });
@@ -697,6 +698,25 @@ const deliverReceived = async (record: HandBackRecord, opts: { checkQueued?: boo
 };
 
 /**
+ * The reviewer can edit or delete their reply after the card was read and before
+ * its reason was copied to the record. Their change found no copy to follow it
+ * then. So compare with the card once the copy is there.
+ */
+const withLatestReason = async (
+  record: HandBackRecord, stage: 'plan' | 'result', decisionId: string, copied: string,
+): Promise<HandBackRecord> => {
+  try {
+    const now = rulingCopy((await decisionsById([decisionId])).get(decisionId));
+    if (!now || now.reason === copied) return record;
+    await repo.rewriteRuling(record.id, stage, decisionId, now);
+    return (await repo.findById(record.id)) || record;
+  } catch (error) {
+    console.warn('[hand-back] a copied reason could not be compared with its card:', (error as Error).message);
+    return record;
+  }
+};
+
+/**
  * ADR-037 §3: copy a ruled card into its record by compare-and-set. Only the
  * writer that wins moves the record, and only it enqueues `handback.received`,
  * so the event fires once. Safe to call any number of times.
@@ -719,17 +739,34 @@ export const applyRuling = async (decision: any): Promise<{ handBack: { id: stri
       set: { handback_ruling: ruling, ruled_at: new Date(ruling.at) },
       where: { handback_decision_id: decisionId }, now: new Date(),
     });
-    if (moved?.status === 'accepted') {
-      try {
-        await deliverReceived(moved);
-      } catch (error) {
-        console.warn('[hand-back] handback.received enqueue failed; the sweep retries:', (error as Error).message);
-      }
+  }
+  if (moved && ruling) moved = await withLatestReason(moved, subject.stage, decisionId, ruling.reason);
+  if (moved?.status === 'accepted') {
+    try {
+      await deliverReceived(moved);
+    } catch (error) {
+      console.warn('[hand-back] handback.received enqueue failed; the sweep retries:', (error as Error).message);
     }
   }
   if (moved) await resolveOverdue(moved.id, [subject.stage === 'plan' ? 'plan' : 'result']);
   const current = moved || await repo.findById(String(subject.id));
   return current ? { handBack: { id: current.id, status: current.status } } : null;
+};
+
+/** The reviewer edited or deleted the reply that gave their reason, so the record's copy of it follows. */
+const applyAnswerChange = async (decision: any): Promise<void> => {
+  const ruling = rulingCopy(decision);
+  if (!ruling) return;
+  const { id, stage } = decision.subject;
+  const decisionId = String(decision._id);
+  // Read first, so a copy made after this read counts as not made yet.
+  const record = await repo.findById(String(id));
+  await repo.rewriteRuling(String(id), stage, decisionId, ruling);
+  const waiting = stage === 'plan'
+    ? record?.status === 'plan_sent' && record.planDecisionId === decisionId
+    : record?.status === 'handed_back' && record.handbackDecisionId === decisionId;
+  // Someone may be copying the old words right now. The sweep comes back for a deleted reply.
+  if (waiting) throw new Error('the hand-back has no copy of this answer yet');
 };
 
 /** The stage check chooseDecision runs for a `hand_back` card (ADR-037 §2). */
@@ -748,7 +785,7 @@ let registered = false;
 /** Boot-time registration (server.ts). Idempotent. */
 export const registerHandBackSubject = (): void => {
   if (registered) return;
-  registerDecisionSubject(SUBJECT_TYPE, { checkStage, onRuled: applyRuling });
+  registerDecisionSubject(SUBJECT_TYPE, { checkStage, onRuled: applyRuling, onAnswerChanged: applyAnswerChange });
   registered = true;
 };
 

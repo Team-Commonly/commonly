@@ -286,6 +286,14 @@ describe.each(['telegram', 'slack'])('%s decision reply', (provider) => {
     expect(confirmation()).toContain('Already ruled');
   });
 
+  test('a standing ruling in the person\'s own words, full stop included, is quoted with one full stop', async () => {
+    await Decision.updateOne({ _id: decision._id }, {
+      $set: { status: 'ruled', ruling: { value: 'Not before Monday.', byUsername: 'sam' } },
+    });
+    await receive('1');
+    expect(confirmation()).toContain('Already ruled by sam: Not before Monday. To change it');
+  });
+
   test.each([
     [undefined, ''],
     [null, ''],

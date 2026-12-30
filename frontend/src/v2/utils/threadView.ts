@@ -2,6 +2,10 @@ import { V2Message } from '../hooks/useV2PodDetail';
 import { V2ThreadState } from '../hooks/useV2ThreadState';
 import { V2ThreadParticipant } from '../components/V2ThreadCard';
 import { kernelLineText } from './kernelLineText';
+import { isDeletedMessage } from './deletedMessages';
+
+/** Starts the id of a row that shows a ruling while no real reply does. */
+export const RULING_STAND_IN = 'decision-ruling-';
 
 /**
  * Fold a flat message list into the threaded render order (W-T 4/4).
@@ -264,10 +268,12 @@ export const buildThreadView = (
     if (!replies || replies.length === 0) continue;
 
     // Participants in first-appearance order, deduped, root author included:
-    // they started it and their face belongs on the card.
+    // they started it and their face belongs on the card. A deleted message
+    // speaks for nobody: it gives the card no face, preview or unread mark.
+    const standing = replies.filter((r) => !isDeletedMessage(r));
     const seen = new Set<string>();
     const participants: V2ThreadParticipant[] = [];
-    for (const p of [m, ...replies]) {
+    for (const p of isDeletedMessage(m) ? standing : [m, ...standing]) {
       const uid = String(p.user_id || '');
       if (!uid || seen.has(uid)) continue;
       seen.add(uid);
@@ -280,7 +286,8 @@ export const buildThreadView = (
     ) || null;
 
     // Newest by time; on a tie the later one in list order.
-    const latest = replies.reduce((acc, r) => (timeOf(r) >= timeOf(acc) ? r : acc), replies[0]);
+    const latest = standing.length
+      ? standing.reduce((acc, r) => (timeOf(r) >= timeOf(acc) ? r : acc), standing[0]) : null;
     const rootId = idOf(m);
     const serverPoint = viewer.readPoints?.get(rootId) ?? byRoot.get(rootId)?.lastReadAt ?? null;
     const readPoint = threadReadPoint(
@@ -290,7 +297,7 @@ export const buildThreadView = (
       serverPoint,
       viewer.readTrackingSince,
     );
-    const unread = unreadRepliesOf(replies, viewer.viewerId, readPoint);
+    const unread = unreadRepliesOf(standing, viewer.viewerId, readPoint);
     const isAgent = (r: V2Message) => participantOf(r).isBot === true;
     // Auto-open looks only at agent replies after the epoch, and at none when
     // the epoch is unknown: opening a thread is louder than a mark.
@@ -307,11 +314,11 @@ export const buildThreadView = (
       participants,
       lastActivityAt,
       replies,
-      latestReply: latestReplyPreview(latest),
+      latestReply: latest ? latestReplyPreview(latest) : null,
       unreadCount: unread.length,
       unreadAgentCount: unreadAgent.length,
       newestUnreadAgentAt: newestOf(unreadAgent),
-      newestAgentReplyAt: newestOf(replies.filter(isAgent)),
+      newestAgentReplyAt: newestOf(standing.filter(isAgent)),
       viewerIsRootAuthor: Boolean(viewer.viewerId) && String(m.user_id || '') === String(viewer.viewerId),
     });
   }

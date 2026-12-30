@@ -11,6 +11,9 @@ jest.mock('../../../services/podWriteFence', () => ({
   refuseIfPodClosed: async () => {},
   PodClosedError: class PodClosedError extends Error {},
 }));
+// No database here. The mark on a decision that the message answered is tested
+// on real stores in deleteMessage.pg.test.js.
+jest.mock('../../../services/decisionAnswerText', () => ({ markAnswerLeaving: jest.fn(async () => {}) }));
 jest.mock('../../../models/Pod');
 jest.mock('../../../models/Message', () => ({
   create: jest.fn(),
@@ -704,7 +707,7 @@ describe('messageController', () => {
 
     it('deletes the resolved PG row and the legacy copy for a copied Mongo id', async () => {
       PGMessage.resolveId.mockResolvedValue('41');
-      PGMessage.findById.mockResolvedValue({ user_id: 'u1', pod_id: 'p1' });
+      PGMessage.findById.mockResolvedValue({ user_id: 'u1', pod_id: 'p1', legacy_mongo_id: '123456789012345678901234' });
       PGMessage.delete.mockResolvedValue({ id: 41 });
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await messageController.deleteMessage({ params: { id: '123456789012345678901234' }, userId: 'u1' }, res);
@@ -713,7 +716,7 @@ describe('messageController', () => {
         { reconciledPgId: 41 }, { _id: '123456789012345678901234' },
       ] });
       expect(MongoMessage.findByIdAndDelete).not.toHaveBeenCalled();
-      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
     });
 
     it('with PG down, answers a retryable 503 and touches neither store', async () => {
@@ -765,9 +768,9 @@ describe('messageController', () => {
         await messageController.deleteMessage({ params: { id: '41' }, userId: 'u1' }, won);
         MongoMessage.deleteOne.mockClear();
         await messageController.deleteMessage({ params: { id: '41' }, userId: 'u1' }, lost);
-        expect(won.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+        expect(won.json).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
         expect(lost.status).toHaveBeenCalledWith(404);
-        expect(lost.json).not.toHaveBeenCalledWith({ msg: 'Message deleted' });
+        expect(lost.json).not.toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
         expect(MongoMessage.deleteOne).not.toHaveBeenCalled();
         expect(deleteRecords(info)).toHaveLength(1);
       } finally {
@@ -785,7 +788,7 @@ describe('messageController', () => {
         const lost = { status: jest.fn().mockReturnThis(), json: jest.fn() };
         await messageController.deleteMessage({ params: { id: 'mongo-only' }, userId: 'u1' }, won);
         await messageController.deleteMessage({ params: { id: 'mongo-only' }, userId: 'u1' }, lost);
-        expect(won.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+        expect(won.json).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
         expect(lost.status).toHaveBeenCalledWith(404);
         expect(deleteRecords(info)).toHaveLength(1);
       } finally {
@@ -797,11 +800,11 @@ describe('messageController', () => {
       const mockMessage = { user_id: 'u1', pod_id: 'p1' };
       PGMessage.resolveId.mockResolvedValue('1');
       PGMessage.findById.mockResolvedValue(mockMessage);
-      PGMessage.delete.mockResolvedValue(true);
+      PGMessage.delete.mockResolvedValue({ id: 1 });
       const req = { params: { id: '1' }, userId: 'u1', user: { id: 'u1' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await messageController.deleteMessage(req, res);
-      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
     });
   });
 });

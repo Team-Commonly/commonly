@@ -35,6 +35,12 @@ jest.mock('express-rate-limit', () => {
   const pass = () => (_req, _res, next) => next();
   return Object.assign(pass, actual, { default: pass, rateLimit: pass });
 });
+// These messages are only ids. One that isn't stored would read as deleted, and
+// a held request ends with its message.
+jest.mock('../../services/deletedMessage', () => ({
+  ...jest.requireActual('../../services/deletedMessage'),
+  messageStillThere: async () => true,
+}));
 jest.mock('../../services/outboundUrlGuard', () => ({
   ...jest.requireActual('../../services/outboundUrlGuard'),
   postToPublicAddress: jest.fn(),

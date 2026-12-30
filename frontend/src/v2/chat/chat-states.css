@@ -1216,6 +1216,9 @@
   white-space: pre-wrap;
 }
 
+/* Not a quote: nobody's words are left to quote. */
+.v2-approval__request--deleted { padding-left: 0; border-left: 0; color: var(--v2-text-muted); }
+
 .v2-approval__reach {
   display: flex;
   flex-wrap: wrap;

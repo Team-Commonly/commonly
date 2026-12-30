@@ -26,6 +26,8 @@ export interface HandBackRuling {
   reason: string;
   byUserId: string;
   at: string;
+  /** The reviewer deleted the reply their reason came from. */
+  replyDeleted?: boolean;
 }
 
 export interface HandBackRecord {
@@ -695,11 +697,28 @@ export const attachHandbackDecision = async (
   return rows[0] ? toRecord(rows[0]) : null;
 };
 
+/**
+ * The words of a ruling this record already holds, after its reply was edited
+ * or deleted. The stage doesn't move. An edit that lands after the delete
+ * doesn't bring the words back.
+ */
+export const rewriteRuling = async (
+  id: string, stage: OverdueStage, decisionId: string, ruling: HandBackRuling,
+): Promise<void> => {
+  const [card, copy] = stage === 'plan'
+    ? ['plan_decision_id', 'plan_ruling'] : ['handback_decision_id', 'handback_ruling'];
+  await requirePool().query(
+    `UPDATE hand_backs SET ${copy} = $3 WHERE id = $1 AND ${card} = $2 AND ${copy} IS NOT NULL${
+      ruling.replyDeleted ? '' : ` AND ${copy}->>'replyDeleted' IS NULL`}`,
+    [id, decisionId, JSON.stringify(ruling)],
+  );
+};
+
 export default {
   isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
-  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, rewriteRuling, OPEN_STATUSES,
   fillWorkSnapshots, rewriteWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
   listStoredWorkSnapshots,
 };
@@ -707,7 +726,7 @@ module.exports = {
   isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
-  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, rewriteRuling, OPEN_STATUSES,
   fillWorkSnapshots, rewriteWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
   listStoredWorkSnapshots,
 };

@@ -971,6 +971,22 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // What goes with a deleted message, when the delete was interrupted or a part
+    // of it failed. Safe on several replicas at once.
+    const messageDeletionJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { sweepDeletions } = require('./messageDeletionService');
+          await sweepDeletions();
+        } catch (error) {
+          console.error('[message-delete] sweep failed:', error instanceof Error ? error.message : 'Unknown error');
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     const spawnCredentialReapJob: CronJob = cron.schedule(
       '*/5 * * * *',
       async () => {
@@ -1121,6 +1137,7 @@ class SchedulerService {
       spawnCredentialReapJob,
       accountDeletionUploadJob,
       slackInboundRetryJob,
+      messageDeletionJob,
       spendAlarmJob,
       personRecordJob,
       ...(process.env.SYNTHETIC_ACCOUNT_PURGE === 'true' ? [syntheticAccountPurgeJob] : []),

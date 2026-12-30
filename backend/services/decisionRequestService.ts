@@ -3,6 +3,8 @@ import type { DecisionCardOption, DecisionRelayCard } from './decisionCardRelay'
 import { escapeRegExp } from '../utils/escape';
 import { closerOf, rulerNameOf, rulerNamesFor } from './decisionRulerName';
 import { getDecisionSubject } from './decisionSubjectRegistry';
+import { isDeletedMessage } from './deletedMessage';
+import { settleDecisionAnswer } from './decisionAnswerText';
 import {
   cardOwners, excludedOwners, isApprovalCard, ownerRuleInPod, ownerSnapshot,
 } from './decisionOwnerRule';
@@ -676,7 +678,8 @@ const takeBackRulingReply = async (messageId: string): Promise<boolean> => {
     console.warn('[decision-request] taking back a ruling reply failed:', (error as Error).message);
   }
   try {
-    return !(await PGMessage.findById(messageId));
+    const row = await PGMessage.findById(messageId);
+    return !row || isDeletedMessage(row);
   } catch {
     return false;
   }
@@ -976,6 +979,8 @@ export const chooseDecision = async (
             byUsername: caller.username || 'Human',
             at: ruledAt,
             messageId: rulingReply.messageId,
+            // The reply may have been deleted already. settleDecisionAnswer looks, and the sweep if that fails.
+            replyLeavingSince: ruledAt,
             ...(reason ? { reason } : {}),
             ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
           },
@@ -1063,6 +1068,13 @@ export const chooseDecision = async (
       console.warn('[decision-request] subject on-ruled hook failed:', (error as Error).message);
     }
   }
+  // The agents and the person who answered get what the decision says after that.
+  const settled = await settleDecisionAnswer([rulingReply.messageId], rulingReply.message.content);
+  ruled = settled || ruled;
+  const reply = settled ? {
+    ...rulingReply.message,
+    content: ruled.ruling.reason ? `${ruled.ruling.value}: ${ruled.ruling.reason}` : ruled.ruling.value,
+  } : rulingReply.message;
   try {
     await enqueueRuledDecisionEvent(ruled, subjectExtra);
   } catch (error) {
@@ -1078,7 +1090,7 @@ export const chooseDecision = async (
     await deliverMessageToAgents({
       podId: String(ruled.podId),
       podType: pod?.type,
-      message: rulingReply.message,
+      message: reply,
       userId: callerUserId,
       replyToMessageId: String(ruled.messageId),
     });
@@ -1094,7 +1106,7 @@ export const chooseDecision = async (
     await deliverMessageToAgents({
       podId: String(ruled.podId),
       podType: pod?.type,
-      message: rulingReply.message,
+      message: reply,
       userId: callerUserId,
       replyToMessageId: String(ruled.messageId),
       suppressImplicitReply: true,

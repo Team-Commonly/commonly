@@ -23,6 +23,8 @@ import { messageImageUrl } from '../utils/messageImageUrl';
 import { kernelLineText } from '../utils/kernelLineText';
 import { bareLinkPattern, trimBareLink } from '../utils/bareLinks';
 import { ShellGlyph } from '../icons/glyphs';
+import { isDeletedMessage } from '../utils/deletedMessages';
+import { RULING_STAND_IN } from '../utils/threadView';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
 import {
@@ -44,6 +46,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'run-request-declined': 'runRequestDeclined',
   'request-not-taken': 'requestNotTaken',
   'run-request-ended': 'runRequestEnded',
+  'run-request-deleted': 'runRequestDeleted',
 };
 
 export const MessageMarkdownImage = ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {
@@ -139,6 +142,8 @@ interface V2MessageRowProps {
   // parent resolves an already-threaded message to its existing root before
   // aiming the composer, so this control never asks the server for nesting.
   onThread?: (message: V2Message) => void;
+  // Asks to delete this message. The row offers it on the viewer's own only.
+  onDelete?: (message: V2Message) => void;
   // Notifies the transcript when a quote points at a row hidden behind a
   // thread fold. Repeating that quote after collapsing must be a fresh
   // navigation gesture even though the hash string is unchanged.
@@ -574,7 +579,7 @@ const arrivedJustNow = (message: V2Message): boolean => (
   typeof message.liveArrivedAt === 'number' && Date.now() - message.liveArrivedAt < LIVE_ENTER_WINDOW_MS
 );
 
-const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
+const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onDelete, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
   const { currentUser } = useAuth();
   // Decided at mount and never again, so a re-render or a refetch that drops
   // the flag cannot replay the enter.
@@ -725,13 +730,29 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     );
   }
 
+  // It keeps the row's own grid, so the thread chip and the replies under it
+  // line up as they did when the message stood here.
+  if (isDeletedMessage(message)) {
+    return (
+      <div id={`message-${message.id}`} tabIndex={-1} className="v2-msg v2-message-row v2-msg--deleted">
+        <div className="v2-msg__avatar-ghost" aria-hidden="true" />
+        <div className="v2-msg__body">
+          <span className="v2-msg__deleted">{t('attentionText.messageDeleted')}</span>
+          {time && <time className="v2-msg__time" dateTime={message.created_at}>{time}</time>}
+        </div>
+      </div>
+    );
+  }
+
   // A line the kernel posts for an agent that can't answer. It reads from the
   // action, so it follows the app language, and it wraps: a person has to read it.
   const noticeKey = (message.message_type === 'system' || message.messageType === 'system')
     && message.payload?.kind === 'system-action'
     ? SYSTEM_NOTICE_KEYS[message.payload.action as string] : undefined;
   if (noticeKey) {
-    const actorLabel = overriddenDisplay || message.payload?.actorName || author;
+    const askerDeleted = noticeKey === 'runRequestDeleted' && message.payload?.byAsker === true;
+    const actorLabel = (askerDeleted && message.payload?.requesterName)
+      || overriddenDisplay || message.payload?.actorName || author;
     // F339: the notice ended "Its owner can connect it" for the owner too, with
     // no way to, and new people left on it.
     const ownerConnectLink = noticeKey === 'agentNotConnected' && typeof message.payload?.agentKey === 'string'
@@ -742,6 +763,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     if (noticeKey === 'agentNotConnected' && message.payload?.placed) textKey = 'podChat.podAgentLiveness.notConnected';
     // F837: in an open pod an agent on an API key refuses too, so that line names both.
     if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'podChat.systemActions.requestNotTakenOpen';
+    if (askerDeleted) textKey = 'podChat.systemActions.runRequestDeletedByAsker';
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar
@@ -749,8 +771,8 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           src={message.user?.profile_picture || undefined}
           size="sm"
           tone="flat"
-          // The decline line is the owner's, a person; the others speak for an agent.
-          kind={noticeKey === 'runRequestDeclined' ? 'human' : 'agent'}
+          // Declining and deleting are a person's doing; the others speak for an agent.
+          kind={noticeKey === 'runRequestDeclined' || noticeKey === 'runRequestDeleted' ? 'human' : 'agent'}
           seed={message.user_id || undefined}
         />
         <span className="v2-system-action-line__notice">
@@ -783,6 +805,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     const messageLinks: V2HandBackMessageLinks | undefined = messageForId ? {
       messagePreview: (id) => {
         const target = messageForId(id);
+        if (isDeletedMessage(target)) return { author: '', text: t('attentionText.messageDeleted') };
         const text = target?.content ? quoteTextOf(target.content).trim() : '';
         if (!target || !text) return null;
         const handle = target.user?.username || '';
@@ -933,6 +956,15 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   const renderList: V2RenderedReaction[] = hasLive
     ? liveReactions!
     : reactions.map((r) => ({ emoji: r.emoji, count: r.count, mine: false }));
+  // Your own words, typed by you: never a card, a platform line, or the
+  // stand-in row that shows a decision's answer. The real reply that answered
+  // one is drawn as a ruling too, and is yours to delete.
+  const isOwnMessage = Boolean(currentUser?._id)
+    && String(message.user_id) === String(currentUser?._id)
+    && ['text', 'image'].includes(message.message_type || message.messageType || 'text')
+    && message.author_kind !== 'kernel'
+    && !message.payload?.kind
+    && !String(message.id).startsWith(RULING_STAND_IN);
   const toggleReaction = async (emoji: string, mine: boolean) => {
     if (!canInteract) return;
     try {
@@ -1024,6 +1056,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
         author={author}
         onReply={closeStripAfter(onReply)}
         onThread={closeStripAfter(onThread)}
+        onDelete={isOwnMessage ? closeStripAfter(onDelete) : undefined}
         canInteract={canInteract}
         pickerOpen={pickerOpen}
         reactions={renderList}
@@ -1058,7 +1091,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
         {(() => {
           // Quoted context for replies. POST responses carry a normalized
           // `replyTo` object; list rows may carry raw reply_* columns instead.
-          const rawQuote = message.replyTo?.content ?? message.reply_content;
+          const quoteDeleted = message.replyTo?.deleted === true;
+          const rawQuote = quoteDeleted ? t('attentionText.messageDeleted')
+            : message.replyTo?.content ?? message.reply_content;
           const quoteContent = rawQuote ? quoteTextOf(rawQuote) : rawQuote;
           const quoteAuthor = message.replyTo?.username ?? message.reply_username;
           if (!quoteContent) return null;
@@ -1100,7 +1135,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
               onClick={(event) => { event.stopPropagation(); jump(); }}
               onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); jump(); } }}
             >
-              <span className="v2-msg__quote-author">{quoteAuthor || t('podChat.quote.earlier')}</span>
+              {!quoteDeleted && <span className="v2-msg__quote-author">{quoteAuthor || t('podChat.quote.earlier')}</span>}
               <span className="v2-msg__quote-text">{renderQuoteText(String(quoteContent).slice(0, 240))}</span>
             </div>
           );

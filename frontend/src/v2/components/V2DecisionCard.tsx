@@ -6,6 +6,7 @@ import { useV2Confirm } from '../hooks/useV2Confirm';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import { renderPlainWithMentions } from './V2MentionChip';
 import { nameList } from '../utils/nameList';
+import { answerText, DELETED_CONTENT } from '../utils/deletedMessages';
 import V2LinkifiedText from './V2LinkifiedText';
 
 export interface V2DecisionOption {
@@ -200,7 +201,7 @@ const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMes
       >
         {preview ? (
           <>
-            <span className="v2-msg__quote-author">{preview.author}</span>
+            {preview.author && <span className="v2-msg__quote-author">{preview.author}</span>}
             <span className="v2-msg__quote-text">{preview.text}</span>
           </>
         ) : <span className="v2-msg__quote-author">{t('activity.decision.handBack.openMessage')}</span>}
@@ -444,7 +445,10 @@ const HandBackHistory: React.FC<{ handBack: V2HandBackView; history: V2HandBackA
                   {step.reason ? (
                     <>
                       {' '}
-                      <span className="v2-decision-card__step-reason">{t('activity.decision.handBack.stepReason', { reason: step.reason })}</span>
+                      <span className="v2-decision-card__step-reason">
+                        {step.reason === DELETED_CONTENT ? answerText(step.reason, t)
+                          : t('activity.decision.handBack.stepReason', { reason: step.reason })}
+                      </span>
                     </>
                   ) : null}
                 </li>
@@ -514,10 +518,11 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
   const { t, i18n } = useTranslation();
   const api = useV2Api();
   const [ruling, setRuling] = useState<V2DecisionRuling | null>(decision.ruling || null);
-  // A card the thread learns is ruled (another tab, a later poll) settles too.
+  // A card the thread learns is ruled (another tab, a later poll) settles too,
+  // and one whose reply was deleted since then loses its words.
   useEffect(() => {
-    if (decision.ruling && !ruling) setRuling(decision.ruling);
-  }, [decision.ruling, ruling]);
+    if (decision.ruling) setRuling(decision.ruling);
+  }, [decision.ruling]);
   const [otherOpen, setOtherOpen] = useState(false);
   const [otherValue, setOtherValue] = useState('');
   const [saving, setSaving] = useState(false);
@@ -744,8 +749,10 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
           {/* Never undefined: a formatted placeholder (zh `{{by, gap}}`) prints itself raw
               when its value is undefined, where a plain one printed nothing. */}
           {ruling.reason
-            ? t('activity.decision.ruledWithReason', { by: ruling.byName || ruling.by || '', value: ruling.value, reason: ruling.reason })
-            : t('activity.decision.ruled', { by: ruling.byName || ruling.by || '', value: ruling.value })}
+            ? t('activity.decision.ruledWithReason', {
+              by: ruling.byName || ruling.by || '', value: answerText(ruling.value, t), reason: answerText(ruling.reason, t),
+            })
+            : t('activity.decision.ruled', { by: ruling.byName || ruling.by || '', value: answerText(ruling.value, t) })}
         </p>
       )}
       {!ruling && closed && (

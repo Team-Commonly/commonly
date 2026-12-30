@@ -23,8 +23,7 @@ pg.public.none('CREATE TABLE pods (id VARCHAR(255) PRIMARY KEY, name TEXT, type 
 pg.public.none(`CREATE TABLE messages (
   id SERIAL PRIMARY KEY, legacy_mongo_id VARCHAR(24), pod_id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
   content TEXT, message_type VARCHAR(50) DEFAULT 'text', author_kind VARCHAR(20), summary TEXT, kind VARCHAR(20),
-  -- pg-mem types the model's payload parameter as text, so the column is TEXT here.
-  receipt JSONB, mention_targets JSONB, payload TEXT, reply_to_message_id INTEGER, thread_root_id INTEGER, top_level_answer BOOLEAN,
+  receipt JSONB, mention_targets JSONB, payload JSONB, reply_to_message_id INTEGER, thread_root_id INTEGER, top_level_answer BOOLEAN,
   owner_user_id VARCHAR(24), on_behalf_of_user_id VARCHAR(24),
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 )`);

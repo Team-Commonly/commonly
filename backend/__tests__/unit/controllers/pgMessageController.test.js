@@ -14,6 +14,9 @@ jest.mock('../../../services/podWriteFence', () => ({
   refuseIfPodClosed: async () => {},
   PodClosedError: class PodClosedError extends Error {},
 }));
+// No database here. The mark on a decision that the message answered is tested
+// on real stores in deleteMessage.pg.test.js.
+jest.mock('../../../services/decisionAnswerText', () => ({ markAnswerLeaving: jest.fn(async () => {}) }));
 jest.mock('../../../models/Pod');
 jest.mock('../../../services/agentMentionService');
 jest.mock('../../../models/AgentRegistry');
@@ -278,7 +281,7 @@ describe('pgMessageController', () => {
       return res;
     };
     beforeEach(() => {
-      PGMessage.findById.mockResolvedValue({ id: 42, user_id: 'author', pod_id: 'p1' });
+      PGMessage.findById.mockResolvedValue({ id: '42', pgId: '42', user_id: 'author', pod_id: 'p1' });
       PGMessage.delete.mockResolvedValue({ id: 42 });
     });
 
@@ -296,7 +299,7 @@ describe('pgMessageController', () => {
       const res = await del('real-owner');
       expect(res.status).not.toHaveBeenCalledWith(401);
       expect(PGMessage.delete).toHaveBeenCalledWith('42');
-      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ msg: 'Message deleted', files: [] }));
     });
 
     it('refuses a non-author when Mongo has no such pod, whatever the mirror says', async () => {
@@ -344,7 +347,7 @@ describe('pgMessageController', () => {
   // that confers nothing. No one edits one; an agent never deletes one; a
   // person deletes one only as the pod's owner.
   describe('system lines (F438)', () => {
-    const line = { id: 42, user_id: 'agent-1', pod_id: 'p1', message_type: 'system' };
+    const line = { id: '42', pgId: '42', user_id: 'agent-1', pod_id: 'p1', message_type: 'system' };
     beforeEach(() => {
       PGMessage.findById.mockResolvedValue(line);
       PGMessage.delete.mockResolvedValue({ id: 42 });
@@ -391,7 +394,7 @@ describe('pgMessageController', () => {
   // and the agent's bearer may not delete either.
   describe('platform posts (F440)', () => {
     const card = {
-      id: 43, user_id: 'agent-1', pod_id: 'p1', message_type: 'card', payload: { kind: 'approval' },
+      id: '43', pgId: '43', user_id: 'agent-1', pod_id: 'p1', message_type: 'card', payload: { kind: 'approval' },
     };
     beforeEach(() => {
       PGMessage.delete.mockResolvedValue({ id: 43 });

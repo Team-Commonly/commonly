@@ -2,12 +2,12 @@
  * TASK-503: the one pod-message read. With PG_HOST set it reads PG only; without
  * it, MongoDB only, in the PG row shape, oldest first.
  */
-jest.mock('../../../models/pg/Message', () => ({ findByPodId: jest.fn() }));
+jest.mock('../../../models/pg/Message', () => ({ findByPodId: jest.fn(), deletedAmong: jest.fn() }));
 jest.mock('../../../models/Message', () => ({ find: jest.fn() }));
 
 const PGMessage = require('../../../models/pg/Message');
 const MongoMessage = require('../../../models/Message');
-const { listPodMessages, toPodMessage } = require('../../../repositories/messageRepository');
+const { deletedMessages, listPodMessages, toPodMessage } = require('../../../repositories/messageRepository');
 
 const mongoChain = (docs) => {
   const calls = {};
@@ -144,5 +144,39 @@ describe('toPodMessage', () => {
     const row = toPodMessage({ _id: 'm1', podId: 'p1', userId: 'u1', content: 'hi', reconciledPgId: 42 });
     expect(row.pgId).toBe('42');
     expect(row.id).toBe('m1');
+  });
+});
+
+describe('deletedMessages', () => {
+  const priorPgHost = process.env.PG_HOST;
+  const kept = 'a'.repeat(24);
+  const gone = 'b'.repeat(24);
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.PG_HOST = 'pg.test';
+  });
+  afterEach(() => {
+    if (priorPgHost === undefined) delete process.env.PG_HOST;
+    else process.env.PG_HOST = priorPgHost;
+  });
+
+  it('asks PG alone, and an answer it cannot give is an error', async () => {
+    PGMessage.deletedAmong.mockResolvedValueOnce([{ messageId: '7', message: null }]);
+    await expect(deletedMessages('p1', ['7', '8'])).resolves.toEqual([{ messageId: '7', message: null }]);
+    expect(PGMessage.deletedAmong).toHaveBeenCalledWith('p1', ['7', '8']);
+
+    PGMessage.deletedAmong.mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.9.8.7:5432'));
+    await expect(deletedMessages('p1', ['7'])).rejects.toMatchObject({ code: 'MESSAGE_STORE_UNAVAILABLE' });
+    expect(MongoMessage.find).not.toHaveBeenCalled();
+  });
+
+  it('without PG, says which ids MongoDB no longer has in this pod, and leaves out what is no id', async () => {
+    delete process.env.PG_HOST;
+    const distinct = jest.fn().mockResolvedValue([kept]);
+    MongoMessage.find.mockReturnValue({ distinct });
+    await expect(deletedMessages('p1', [kept, gone, gone, 'temp-1'])).resolves.toEqual([{ messageId: gone, message: null }]);
+    expect(MongoMessage.find).toHaveBeenCalledWith({ _id: { $in: [kept, gone] }, podId: 'p1' });
+    expect(distinct).toHaveBeenCalledWith('_id');
+    expect(PGMessage.deletedAmong).not.toHaveBeenCalled();
   });
 });

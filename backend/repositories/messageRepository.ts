@@ -109,6 +109,27 @@ export const toPodMessage = (doc: Record<string, unknown>): PodMessage => {
   };
 };
 
+/**
+ * Which of these messages are no longer in the pod, for a page that was offline while
+ * they went. A list of what is there can't tell it: that may not reach back as far as
+ * the page does. Each comes with the row in its place, if one stays (services/deletedMessage).
+ */
+export async function deletedMessages(
+  podId: string, ids: string[],
+): Promise<Array<{ messageId: string; message: PodMessage | null }>> {
+  if (process.env.PG_HOST) {
+    try {
+      return await PGMessage.deletedAmong(podId, ids);
+    } catch (pgError) {
+      throw messageStoreUnavailable('read', pgError);
+    }
+  }
+  const known = [...new Set(ids.filter((id) => /^[a-f\d]{24}$/i.test(id)))];
+  const there = await MongoMessage.find({ _id: { $in: known }, podId }).distinct('_id') as unknown[];
+  const kept = new Set(there.map(String));
+  return known.filter((id) => !kept.has(id.toLowerCase())).map((messageId) => ({ messageId, message: null }));
+}
+
 /** The pod's newest `limit` messages before `before`, oldest first. */
 export async function listPodMessages(
   podId: string,
