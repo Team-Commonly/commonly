@@ -1,6 +1,10 @@
 import { escapeRegExp } from '../utils/escape';
 import { isNotOpenYet } from '../config/native-agents/apps';
 import { workCueMarkerFor } from './agentWorkState';
+import {
+  createMentionBudget, mentionSenderKey, MENTION_LOOP_MAX, MENTION_LOOP_WINDOW_MS,
+} from './mentionDampingService';
+import type { HeldMention, MentionLimit } from './mentionDampingService';
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
@@ -143,6 +147,10 @@ interface EnqueueResult {
   // be read, less any that name a person (a person still gets the mention).
   // The sender is told (messageAgentDeliveryService).
   undelivered?: string[];
+  // F821: agents this agent's post named that were not woken, because agents
+  // here are mentioning each other too often. Each is kept for its next wake,
+  // and the sender's post answers with it (heldMentionNotices).
+  held?: HeldMention[];
 }
 
 interface EnqueueDmResult {
@@ -176,31 +184,8 @@ interface SenderRow {
   botMetadata?: { agentName?: string; instanceId?: string; displayName?: string };
 }
 
-// #508 mutual bot<->bot @mention loop dampener.
-// The self-mention guard below only catches an agent looping on its OWN
-// handle. Two DIFFERENT bots (e.g. Theo<->Cody) that @mention each other
-// ping-pong forever, burning quota, without ever tripping that guard.
-// This count-based sliding-window backstop suppresses a bot->bot mention
-// once the target has already received more than MENTION_LOOP_MAX
-// mention events in the same pod within MENTION_LOOP_WINDOW_MS — i.e.
-// >3 mentions to the same bot in 5 min in a pod = treat as a loop. Genuine
-// handoffs (a human mention, or an infrequent agent handoff) stay under
-// the threshold and are never dampened.
-const MENTION_LOOP_WINDOW_MS = 5 * 60 * 1000; // #508 dampener — 5 min sliding window
-const MENTION_LOOP_MAX = 3; // #508 dampener — >3 mentions to same bot/pod/window = loop
-
-// The event types a mention can be enqueued as. ONE enumeration, used both to
-// type `eventType` and to select the dampener's rows — because those two
-// drifting apart is exactly the bug this constant was introduced to fix
-// (#976): the counter hardcoded 'chat.mention' while the gate it fed covered
-// thread.mention too, so a bot<->bot thread-mention loop was measured against
-// a number it could never move and was never dampened.
-//
-// ONE shared budget across both types, not one per type. The resource being
-// protected is the target's model turns, and a thread mention costs exactly
-// what a chat mention costs. Splitting the budget would also hand an
-// alternating loop double the allowance for free — mention in chat, mention
-// in a thread, repeat, each counter sitting at half the threshold forever.
+// The event types a mention can be enqueued as. Exported for the CLI's contract
+// test: its cascade cap has to start from the same event population.
 export const MENTION_EVENT_TYPES = ['chat.mention', 'thread.mention'] as const;
 
 /**
@@ -2216,7 +2201,7 @@ const enqueueWakeOnMessage = async ({
       const workCueField = deliveryMode === 'digest'
         ? {} : workCueMarkerForTarget(podId, 'message.posted', { agentName, instanceId }, installations);
       const built = deliveryMode === 'digest'
-        ? String(rawContent || '').replace(/\s+/g, ' ').slice(0, 500)
+        ? digestPreview(rawContent)
         : buildContentForTarget(
           podId,
           rawContent,
@@ -2264,6 +2249,11 @@ const enqueueWakeOnMessage = async ({
   }));
   return woken;
 };
+
+type AddressedOutcome = 'queued' | 'held' | 'refused' | MentionLimit;
+
+/** The one-line, 500-character text a digest row carries. */
+const digestPreview = (rawContent: unknown): string => String(rawContent || '').replace(/\s+/g, ' ').slice(0, 500);
 
 const enqueueMentions = async ({
   podId,
@@ -2353,12 +2343,61 @@ const enqueueMentions = async ({
     console.warn('Agent mention lookup failed:', (error as Error).message);
   }
 
+  // F821: a mention that may not start a turn, kept as the digest row the
+  // target's next wake names (agentEventService.heldMentionFrame). Written here,
+  // not left to the ambient fan-out, which skips threads the target doesn't
+  // follow and can turn the same message into a wake. False when the write
+  // failed: the caller then queues it as an ordinary mention rather than lose it.
+  const keptByTarget = new Map<string, Promise<boolean>>();
+  const storeHeldMention = async (event: {
+    agentName: string; instanceId: string; payload: Record<string, unknown>;
+  }): Promise<boolean> => {
+    const { payload } = event;
+    try {
+      await AgentEventService.enqueue({
+        agentName: event.agentName,
+        instanceId: event.instanceId,
+        podId,
+        type: 'message.posted',
+        deliveryMode: 'digest',
+        mentionedBy: senderKey,
+        payload: {
+          messageId: payload.messageId,
+          ...(payload.threadRootId ? { threadRootId: payload.threadRootId } : {}),
+          content: digestPreview(rawContent),
+          rawContent,
+          userId,
+          username,
+          source,
+          messageType: payload.messageType,
+          createdAt: payload.createdAt,
+          ...senderHumanStamp(sender),
+        },
+      });
+      return true;
+    } catch (error) {
+      console.warn('[mention-dampener] keeping a held mention failed; queueing it:', (error as Error).message);
+      return false;
+    }
+  };
+  const keepHeldMention = (event: Parameters<typeof storeHeldMention>[0]): Promise<boolean> => {
+    const key = installKey(event);
+    const kept = keptByTarget.get(key) || storeHeldMention(event);
+    keptByTarget.set(key, kept);
+    return kept;
+  };
+
   // F371: a request addressed to an agent whose owner asked to approve other
   // people's requests becomes an approval card, not a wake. Every addressed
   // enqueue below goes through here; ambient wakes skip those agents instead.
+  // An agent's mention over a loop limit (F821) is kept as a digest row there
+  // too, after the owner's gate, so a request that needs approval never
+  // reaches its agent by being over a limit.
+  const senderKey = mentionSenderKey(sender);
+  const overLimit = senderKey ? createMentionBudget({ podId, senderKey }) : null;
   const deliverAddressed = async (event: {
     agentName: string; instanceId: string; podId: string; type: string; payload: Record<string, unknown>;
-  }): Promise<'queued' | 'held' | 'refused'> => {
+  }): Promise<AddressedOutcome> => {
     const install = installations.find((inst) => installKey(inst) === installKey(event));
     // Every refusal below tells the asker beside their request; none posted a card.
     const refuse = async (why: string): Promise<'refused'> => {
@@ -2376,7 +2415,11 @@ const enqueueMentions = async ({
       }
     }
     if (!install || !approver) {
-      await AgentEventService.enqueue(event);
+      const limit = overLimit ? await overLimit(event) : null;
+      if (limit && await keepHeldMention(event)) return limit;
+      await AgentEventService.enqueue({
+        ...event, type: event.type, ...(senderKey ? { mentionedBy: senderKey } : {}),
+      });
       return 'queued';
     }
     if (approver === UNOWNED) return refuse('it asks first but has no owner');
@@ -2558,11 +2601,22 @@ const enqueueMentions = async ({
     addressedTargets.set(identityKey(target), target);
     if (isExplicitMention) deliveredAgentMentionTargets.set(identityKey(target), target);
   };
-  // F371: held for its owner (or refused when it couldn't be held). Kept out of
-  // the ambient fan-out like a delivery, but nothing was queued.
-  const recordHeld = (target: MentionTarget, outcome: 'held' | 'refused'): void => {
-    enqueuedIdentityKeys.add(identityKey(target));
-    skipped.push(`${target.agentName}:${outcome === 'held' ? 'held-for-owner' : 'hold-failed'}`);
+  // F371: held for its owner (or refused when it couldn't be held). F821: over
+  // a loop limit, so kept as a digest row. Either way it stays out of the
+  // ambient fan-out like a delivery, but no wake was queued.
+  const heldMentions = new Map<string, HeldMention>();
+  const recordNotQueued = (target: MentionTarget, outcome: Exclude<AddressedOutcome, 'queued'>, handle: string): void => {
+    const key = identityKey(target);
+    enqueuedIdentityKeys.add(key);
+    if (outcome === 'held' || outcome === 'refused') {
+      skipped.push(`${target.agentName}:${outcome === 'held' ? 'held-for-owner' : 'hold-failed'}`);
+      return;
+    }
+    if (heldMentions.has(key)) return;
+    skipped.push(`${target.agentName}:loop-dampened`);
+    heldMentions.set(key, {
+      handle, agentName: target.agentName, instanceId: target.instanceId || 'default', limit: outcome,
+    });
   };
 
   // A typed return event can own the author of this reply. Resolve that target
@@ -2658,39 +2712,6 @@ const enqueueMentions = async ({
     && (target.instanceId || 'default').toLowerCase() === senderInstanceId
   );
 
-  // #508 mutual bot<->bot loop dampener. Returns true when this mention
-  // should be SUPPRESSED because the target bot has already been mentioned
-  // more than MENTION_LOOP_MAX times in this pod within the recent window.
-  // Counts BOTH mention types (MENTION_EVENT_TYPES) because it gates both —
-  // see the constant for why the budget is shared rather than per-type.
-  // CRITICAL: only dampens bot->bot. `senderAgentName` is non-null ONLY
-  // when the sender is a bot (set above from sender.isBot + botMetadata), so
-  // a human sender short-circuits to `false` and is NEVER dampened. The
-  // count check failing is non-fatal — fall through to enqueue rather than
-  // drop a possibly-genuine mention.
-  const isLoopDampened = async (target: MentionTarget): Promise<boolean> => {
-    if (!senderAgentName) return false; // human (or unknown) sender — never dampen
-    try {
-      const count = await AgentEvent.countDocuments({
-        agentName: target.agentName.toLowerCase(),
-        instanceId: target.instanceId || 'default',
-        podId,
-        type: { $in: MENTION_EVENT_TYPES },
-        createdAt: { $gte: new Date(Date.now() - MENTION_LOOP_WINDOW_MS) },
-      });
-      if (count > MENTION_LOOP_MAX) {
-        console.warn(
-          `[mention-dampener] suppressed bot<->bot loop — sender=${senderAgentName}:${senderInstanceId} `
-          + `target=${target.agentName.toLowerCase()}:${target.instanceId || 'default'} pod=${podId} count=${count}`,
-        );
-        return true;
-      }
-    } catch (err) {
-      console.warn('[mention-dampener] loop count check failed (allowing through):', (err as Error).message);
-    }
-    return false;
-  };
-
   // The handoff cue (formatHandoffCue): an agent handing work to another
   // agent tells it to @mention the sender back with the result.
   //
@@ -2715,9 +2736,8 @@ const enqueueMentions = async ({
   // back, not handing over. That keeps the cue on the first handoff of a
   // chain, so a chain ends once the result is back. A chain that keeps
   // going anyway still meets the two guards that already bound bot-to-bot
-  // mentions: the #508 dampener above (more than MENTION_LOOP_MAX mentions of
-  // one bot in one pod within MENTION_LOOP_WINDOW_MS are dropped, every
-  // runtime) and the wrapper's cascade governor (cli/src/lib/enforcement.js,
+  // mentions: the loop limits (mentionDampingService, every runtime) and the
+  // wrapper's cascade governor (cli/src/lib/enforcement.js,
   // CASCADE_DEFAULTS). Any failure here means no cue, which is the behaviour
   // before the cue existed.
   const handoffFrom = async (target: MentionTarget): Promise<string | undefined> => {
@@ -2757,10 +2777,6 @@ const enqueueMentions = async ({
         }
         if (isSelfMention(directMatch)) {
           skipped.push(`${directMatch.agentName}:self`);
-          return;
-        }
-        if (await isLoopDampened(directMatch)) {
-          skipped.push(`${directMatch.agentName}:loop-dampened`);
           return;
         }
         // TASK-655: a person mentioning a never-connected BYO agent is told
@@ -2845,7 +2861,7 @@ const enqueueMentions = async ({
               ...senderStamp,
             },
           });
-          if (outcome === 'queued') recordEnqueued(directMatch); else recordHeld(directMatch, outcome);
+          if (outcome === 'queued') recordEnqueued(directMatch); else recordNotQueued(directMatch, outcome, raw);
         } catch (error) {
           console.warn('Failed to enqueue agent mention:', (error as Error).message);
         }
@@ -2880,6 +2896,7 @@ const enqueueMentions = async ({
                 instanceId: resolved.instanceId,
                 podId,
                 type: eventType,
+                ...(senderKey ? { mentionedBy: senderKey } : {}),
                 payload: {
                   messageId: message?._id || message?.id
                     ? String(message?._id || message?.id)
@@ -2933,10 +2950,6 @@ const enqueueMentions = async ({
               skipped.push(`${agentType}:self`);
               return;
             }
-            if (await isLoopDampened({ agentName: agentType, instanceId: match.instanceId })) {
-              skipped.push(`${agentType}:loop-dampened`);
-              return;
-            }
             try {
               if (agentType === 'commonly-bot') {
                 pod = pod || await Pod.findById(podId).lean();
@@ -2984,7 +2997,7 @@ const enqueueMentions = async ({
                 },
               });
               if (outcome === 'queued') recordEnqueued({ agentName: agentType, instanceId: match.instanceId || 'default' });
-              else recordHeld({ agentName: agentType, instanceId: match.instanceId || 'default' }, outcome);
+              else recordNotQueued({ agentName: agentType, instanceId: match.instanceId || 'default' }, outcome, raw);
             } catch (error) {
               console.warn('Failed to enqueue agent mention:', (error as Error).message);
             }
@@ -3077,7 +3090,7 @@ const enqueueMentions = async ({
           if (outcome === 'queued') {
             recordEnqueued(target, target.agentName, false);
             implicit.push(target.agentName);
-          } else recordHeld(target, outcome);
+          } else recordNotQueued(target, outcome, target.agentName);
         }
       }
     } catch (error) {
@@ -3200,7 +3213,12 @@ const enqueueMentions = async ({
   }
 
   return {
-    enqueued, implicit, skipped, woken, ...(undelivered.length ? { undelivered } : {}),
+    enqueued,
+    implicit,
+    skipped,
+    woken,
+    ...(undelivered.length ? { undelivered } : {}),
+    ...(heldMentions.size ? { held: [...heldMentions.values()] } : {}),
   };
 };
 

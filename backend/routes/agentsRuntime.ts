@@ -55,6 +55,8 @@ const AgentMessageService = require('../services/agentMessageService');
 const AgentSendFreshness = require('../services/agentSendFreshness');
 const { noteRecapRead } = require('../services/recapCopies');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
+// eslint-disable-next-line global-require
+const { heldMentionNoticesFor } = require('../services/mentionDampingService') as typeof import('../services/mentionDampingService');
 const AgentThreadService = require('../services/agentThreadService');
 const PodContextService = require('../services/podContextService');
 const GlobalModelConfigService = require('../services/globalModelConfigService');
@@ -3251,16 +3253,17 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
     // the nova↔theo smoke); enqueueAgentPost routes that case. The mirror
     // direction (human-side enqueueDmEvent for all three DM types) lives in
     // backend/controllers/messageController.ts.
+    let fanOut: Promise<unknown> = Promise.resolve();
     if (result.success && !result.skipped && result.message) {
       // F639: the agent's machine has answered, unless this pod is an
       // agent-to-agent DM. Fire and forget.
       noteMachinePosted(req.agentUser, { podId });
-      AgentMentionService.enqueueAgentPost({
+      fanOut = AgentMentionService.enqueueAgentPost({
         podId, message: result.message, userId: req.agentUser?._id, username: req.agentUser?.username,
       }).catch((err: any) => console.warn('agent post-message DM/mention enqueue failed:', err.message));
     }
 
-    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD'; handle: string; message: string }> = [];
+    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD' | 'MENTION_HELD'; handle: string; message: string }> = [];
     if (result.success && !result.skipped && result.message) {
       try {
         mentionNotices = await findNonMemberMentionNotices(
@@ -3272,6 +3275,13 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         // tool report a failed send and invite a duplicate retry.
         console.warn('[agent post-message] mention notice lookup failed:', (noticeError as Error).message);
       }
+      // F821: an agent this post named that a loop limit kept from waking.
+      // Told here, in the post's own answer, because a notice that woke the
+      // sender would restart the loop.
+      mentionNotices = [
+        ...mentionNotices,
+        ...await heldMentionNoticesFor((result.message as { content?: string }).content, fanOut),
+      ];
     }
     return res.json({
       // First, so a model reading the JSON top down meets this before `success`.

@@ -1595,10 +1595,9 @@ describe('AgentMentionService', () => {
           agentName: 'openclaw',
           instanceId: 'cody',
           podId: 'pod-loop-1',
-          // Was `type: 'chat.mention'` — this assertion pinned #976 rather
-          // than catching it, because it described the query the code made
-          // instead of the population the gate covers.
-          type: { $in: ['chat.mention', 'thread.mention'] },
+          // F821: this sender's mentions of this target, not everyone's.
+          mentionedBy: 'openclaw:theo',
+          deliveryMode: 'wake',
         }),
       );
       expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
@@ -1625,6 +1624,26 @@ describe('AgentMentionService', () => {
       }));
       expect(res.enqueued).toEqual([]);
       expect(res.skipped).toEqual(['openclaw:loop-dampened']);
+      expect(res.held).toEqual([{
+        handle: 'cody', agentName: 'openclaw', instanceId: 'cody', limit: 'pair',
+      }]);
+    });
+
+    test('a held mention that cannot be stored is delivered instead of lost', async () => {
+      setupTargetAgent();
+      asBotSender();
+      AgentEvent.countDocuments.mockResolvedValue(4);
+      AgentEventService.enqueue.mockRejectedValueOnce(new Error('write failed'));
+
+      const res = await AgentMentionService.enqueueMentions({
+        podId: 'pod-loop-4',
+        message: { content: '@cody and again', id: 'msg-loop-4' },
+        userId: 'agent-theo',
+        username: 'theo',
+      });
+
+      expect(res.enqueued).toEqual(['openclaw']);
+      expect(res.held).toBeUndefined();
     });
 
     test('a digest keeps 500 characters of whitespace-collapsed text, the frame a person\'s mention reads', async () => {
@@ -2119,9 +2138,10 @@ describe('AgentMentionService', () => {
   });
 
   // ------------------------------------------------------------------
-  // #976 — the #508 dampener gates BOTH mention types but used to count
-  // only chat.mention, so a bot<->bot thread-mention loop was measured
-  // against a counter it could never move.
+  // #976: the loop limit covers BOTH mention types, so its count must too. It
+  // counts rows by who mentioned (F821), which every mention row carries, and
+  // names no event type to forget. The count over real rows of both types is
+  // in service/agentMentionDamping.test.js.
   // ------------------------------------------------------------------
   describe('#508 mention dampener — event-type coverage (#976)', () => {
     const setup = () => {
@@ -2150,59 +2170,23 @@ describe('AgentMentionService', () => {
       username: 'other-agent',
     });
 
-    test('the count selects both mention types, not just chat.mention', async () => {
+    test('the counts select by sender and name no event type', async () => {
       setup();
       await mention();
-      const query = AgentEvent.countDocuments.mock.calls[0][0];
-      // The assertion is on the SELECTOR rather than on a suppression,
-      // because the defect was invisible in behaviour: with the old query a
-      // thread-mention loop simply counted zero forever, and "not dampened"
-      // is indistinguishable from "under the threshold".
-      expect(query.type).toEqual({ $in: ['chat.mention', 'thread.mention'] });
+      const queries = AgentEvent.countDocuments.mock.calls.map(([query]) => query);
+      expect(queries).toHaveLength(2);
+      queries.forEach((query) => {
+        expect(query.mentionedBy).toBeDefined();
+        expect(query).not.toHaveProperty('type');
+      });
     });
 
-    // A blanket countDocuments mock cannot express this defect: it returns the
-    // same number whatever the query asks for, so the old selector looks
-    // healthy. These drive a tiny selector-aware store instead — which is the
-    // production failure exactly, a counter reading rows it never selects.
-    const withStore = (rows) => {
-      AgentEvent.countDocuments.mockImplementation(async (query) => {
-        const wanted = query?.type?.$in ?? [query?.type];
-        return rows.filter((r) => wanted.includes(r.type)).length;
-      });
-    };
-
-    test('a thread-mention loop is dampened, where the chat-only counter read zero', async () => {
+    test('a thread mention is stamped with its sender, so it moves the count it is measured by', async () => {
       setup();
-      withStore(Array.from({ length: 4 }, () => ({ type: 'thread.mention' })));
-
-      const res = await mention({
-        source: 'thread',
-        thread: { postId: 'thread-1', postContent: 'parent' },
-      });
-
-      expect(res.enqueued).toEqual([]);
-      expect(AgentEventService.enqueue.mock.calls.map(([args]) => args)
-        .filter((args) => args.deliveryMode !== 'digest')).toHaveLength(0);
-    });
-
-    test('the budget is shared, so alternating surfaces cannot each sit at half of it', async () => {
-      // 2 + 2 is over the threshold of 3 together and under it apart. A
-      // per-type budget would let this loop run forever with both counters
-      // permanently below the line.
-      setup();
-      withStore([
-        { type: 'chat.mention' }, { type: 'chat.mention' },
-        { type: 'thread.mention' }, { type: 'thread.mention' },
-      ]);
-
-      const chat = await mention();
-      const thread = await mention({
-        source: 'thread', thread: { postId: 't-2', postContent: 'p' },
-      });
-
-      expect(chat.enqueued).toEqual([]);
-      expect(thread.enqueued).toEqual([]);
+      await mention({ source: 'thread', thread: { postId: 'thread-1', postContent: 'parent' } });
+      expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'thread.mention', mentionedBy: 'other-agent:default',
+      }));
     });
   });
 });

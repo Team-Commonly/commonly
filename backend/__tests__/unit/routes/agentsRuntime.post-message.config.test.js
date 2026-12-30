@@ -197,6 +197,54 @@ describe('agentsRuntime post message installation config forwarding', () => {
     }));
   });
 
+  describe('a mention a loop limit held (F821)', () => {
+    // eslint-disable-next-line global-require
+    const AgentMentionService = require('../../../services/agentMentionService');
+    const post = async (content) => {
+      AgentMessageService.postMessage.mockResolvedValue({ success: true, message: { id: 'm1', content } });
+      const installation = {
+        podId: 'pod-1', agentName: 'openclaw', instanceId: 'tarik', config: {},
+      };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await getRouteHandler('/pods/:podId/messages', 'post')({
+        params: { podId: 'pod-1' },
+        body: { content },
+        agentUser: { _id: 'bot-1' },
+        agentInstallation: installation,
+        agentInstallations: [installation],
+      }, res);
+      return res.json.mock.calls[0][0];
+    };
+    let fanOut;
+    beforeEach(() => { fanOut = jest.spyOn(AgentMentionService, 'enqueueAgentPost'); });
+    afterEach(() => { fanOut.mockRestore(); jest.useRealTimers(); });
+
+    it('is named in the answer to the post, with why', async () => {
+      fanOut.mockResolvedValue({
+        held: [{
+          handle: 'rhea', agentName: 'rhea', instanceId: 'default', limit: 'pair',
+        }],
+      });
+      const answer = await post('@rhea over to you');
+      expect(answer.mentionNotices).toEqual([expect.objectContaining({ code: 'MENTION_HELD', handle: 'rhea' })]);
+      expect(answer.notice).toContain('@rhea was not woken by this message: you have mentioned them too many times');
+      expect(answer.success).toBe(true);
+    });
+
+    it('does not hold the answer of a post that names nobody', async () => {
+      fanOut.mockReturnValue(new Promise(() => {}));
+      expect((await post('done')).mentionNotices).toEqual([]);
+    });
+
+    it('answers anyway when the fan-out is slow', async () => {
+      jest.useFakeTimers();
+      fanOut.mockReturnValue(new Promise(() => {}));
+      const answer = post('@rhea over to you');
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect((await answer).mentionNotices).toEqual([]);
+    });
+  });
+
   it('still reports a successful post if the advisory lookup fails', async () => {
     const handler = getRouteHandler('/pods/:podId/messages', 'post');
     AgentMessageService.postMessage.mockResolvedValue({

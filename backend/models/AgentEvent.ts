@@ -120,6 +120,11 @@ export interface IAgentEvent extends Document {
   status: AgentEventStatus;
   // Independent of `delivery`, which records the eventual ack outcome.
   deliveryMode: AgentEventDeliveryMode;
+  // F821: `agentName:instanceId` of the agent whose @mention made this row.
+  // Absent on a person's mention and on every other event. A wake row counts
+  // towards the loop limits; a digest row is a mention held by one of them
+  // (mentionDampingService).
+  mentionedBy?: string;
   attempts: number;
   deliveredAt?: Date;
   expiredAt?: Date;
@@ -183,6 +188,7 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     unansweredToldMessages: { type: [String], default: undefined },
     releasedAt: { type: Date, default: null },
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
+    mentionedBy: { type: String, default: undefined },
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
     error: String,
@@ -238,6 +244,23 @@ AgentEventSchema.index(
 AgentEventSchema.index(
   { createdAt: 1 },
   { partialFilterExpression: { status: 'pending', inProcessQueued: true }, name: 'in_process_queue' },
+);
+
+// F821's two loop counts: a pod's agent mentions in the last five minutes, and
+// one pair's among them. The pod ceiling keeps that range to about a dozen
+// rows. The pair needs no index of its own: this one or the seat's digest index
+// serves it, whichever the planner picks. Partial, so only an agent's
+// mention writes to it.
+AgentEventSchema.index(
+  { podId: 1, createdAt: -1 },
+  { partialFilterExpression: { mentionedBy: { $exists: true } }, name: 'agent_mentions_per_pod' },
+);
+
+// The held mentions a seat's next wake names, read on wakes that carry a
+// digest. Without it that read walks the seat's whole unread backlog.
+AgentEventSchema.index(
+  { agentName: 1, instanceId: 1, podId: 1, createdAt: -1 },
+  { partialFilterExpression: { deliveryMode: 'digest', mentionedBy: { $exists: true } }, name: 'held_mentions_per_seat' },
 );
 
 export const AgentEvent: Model<IAgentEvent> = mongoose.model<IAgentEvent>(
