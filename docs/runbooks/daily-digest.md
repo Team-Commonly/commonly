@@ -34,6 +34,9 @@ message each such line is from and who wrote it (`metadata.quotes`,
   each quoted message is still there and unchanged. If one isn't, or it can't
   tell, the line goes. If the line can't be taken out, the digest is removed
   unsent, and the next hourly run makes it again if the person is still due.
+  If it can't be removed either, the log says
+  `unchecked digest <id> could not be removed`. It then stays in the app with
+  its lines, unsent, and the person gets no other digest that day.
 - **An account is deleted:** the person's own digests go, and the lines quoting
   them in other people's.
 - **Emails already sent** can't be taken back.
