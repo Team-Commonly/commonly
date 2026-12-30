@@ -152,6 +152,17 @@ d('clearing chat messages that are still in MongoDB', () => {
     expect(await left()).toEqual(['one', 'two']);
   });
 
+  it.each([[99, 0], [101, 0], [98, 98], [102, 102]])(
+    'asked for 100, with %i there, leaves %i', async (there, stay) => {
+      const podId = await newPod();
+      await Message.insertMany(Array.from({ length: there }, (_, i) => (
+        { content: `old ${i}`, userId: id(), podId, createdAt: ago(40) })));
+      const ran = run(['--delete=100']);
+      await (stay ? expect(ran).rejects.toThrow(`found ${there}: nothing deleted`) : ran);
+      expect(await left()).toHaveLength(stay);
+    },
+  );
+
   it('leaves a message that is copied between the count and the delete', async () => {
     const pod = await newPod();
     const [, copied] = await Promise.all([say(pod, 'one', 40), say(pod, 'two', 40)]);

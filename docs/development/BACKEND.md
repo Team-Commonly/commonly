@@ -137,7 +137,7 @@ External social feeds (X/Instagram) are stored as `Post` records with `source.ty
 
 - `GET /api/activity/feed` supports `mode=updates|actions` plus `filter`.
 - On a server with PostgreSQL, the feed, a pod's feed and the unread count answer 503 (`MESSAGE_STORE_UNAVAILABLE`) when chat can't be read, never a shorter list. Without PostgreSQL, a failed MongoDB read is logged and chat is left out.
-- Both feeds page with `limit` and `before`. A `limit` that doesn't start with a number of at least 1 is a 400, and so is a `before` that isn't an ISO-8601 date or a timestamp with a zone. An empty `before` counts as none.
+- Both feeds page with `limit` and `before`. A `limit` that `parseInt` doesn't read as a safe integer of at least 1 is a 400, and so is a `before` that isn't an ISO-8601 date or a timestamp with a zone. An empty `before` counts as none.
 - Feed payload includes `quick` section with social counters, recent pods, and followed-thread preview updates.
 - `GET /api/activity/unread-count` returns unread count for the current view mode/filter.
 - `POST /api/activity/mark-read` supports `{activityId}` or `{all:true}` to clear unread state.
