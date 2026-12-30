@@ -12,9 +12,15 @@ const DecisionRequest = require('../models/DecisionRequest');
 
 /** The model's own limit for each of the two. */
 const TEXT_MAX = 2000;
-/** Longer than any delete takes, so the sweep never works on a reply that one is still deleting. */
+/** How long the sweep leaves a delete to finish by itself. */
 const SETTLE_MS = 2 * 60 * 1000;
-const SWEEP_LIMIT = 200;
+/**
+ * A reply still there after this long stays: its delete failed. Before that, the delete
+ * may only be slow. Less than a day, the shortest limit on old messages, so the reply of
+ * a new ruling can't expire meanwhile. An older one whose delete failed can, and then its
+ * words go, as the person had asked.
+ */
+const GIVE_UP_MS = 12 * 60 * 60 * 1000;
 
 interface Ruling { value: string; reason?: string; messageId: string; replyLeavingSince?: Date }
 interface Ruled {
@@ -118,23 +124,22 @@ export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<Ruled[]
 );
 
 /**
- * Every minute: looks once at the reply behind each new ruling and each delete, and
- * takes the words that a deleted one left behind when something failed.
+ * Every minute: looks at the reply behind each recent ruling and each delete, and
+ * takes the words that a deleted one left behind when something failed. A store that
+ * is away ends it until the next minute.
  */
 export const sweepLeavingAnswers = async (): Promise<void> => {
-  const rows: Ruled[] = await DecisionRequest
+  const rows: Array<Ruled & { ruling: { replyLeavingSince: Date } }> = await DecisionRequest
     .find({ 'ruling.replyLeavingSince': { $lt: new Date(Date.now() - SETTLE_MS) } })
-    .select('ruling').limit(SWEEP_LIMIT).lean();
+    .select('ruling.messageId ruling.replyLeavingSince').lean();
   for (const row of rows) {
-    try {
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- one at a time, there are hardly ever any
-      const reply = await require('../models/pg/Message').findById(row.ruling.messageId);
-      // A reply that is still there kept its place when its delete failed.
-      // eslint-disable-next-line no-await-in-loop
-      await (!reply || isDeletedMessage(reply) ? dropDecisionAnswer([row.ruling.messageId]) : unmark(row));
-    } catch (error) {
-      console.warn('[decision-request] an answer still has the words of its reply:', (error as Error).message);
-    }
+    const { messageId, replyLeavingSince } = row.ruling;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- one at a time, there are only a few
+    const reply = await require('../models/pg/Message').findById(messageId);
+    // eslint-disable-next-line no-await-in-loop
+    if (!reply || isDeletedMessage(reply)) await dropDecisionAnswer([messageId]);
+    // eslint-disable-next-line no-await-in-loop
+    else if (replyLeavingSince.getTime() < Date.now() - GIVE_UP_MS) await unmark(row);
   }
 };
 

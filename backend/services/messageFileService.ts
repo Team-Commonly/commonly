@@ -23,13 +23,19 @@ const { getObjectStore } = require('./objectStore');
 /** Why a file stays: something else uses it, that couldn't be told, or it was uploaded long before the message. */
 type Stays = 'used' | 'unknown' | 'earlier';
 export type FileOutcome = 'deleted' | 'retrying' | Stays;
-interface OwnFile { _id: Types.ObjectId; fileName: string; originalName: string }
+interface OwnFile { _id: Types.ObjectId; fileName: string; originalName: string; leavingSince?: Date }
 interface FileMessage {
   id: unknown; pod_id: unknown; user_id: unknown; created_at?: unknown; content?: unknown; payload?: unknown;
 }
 
-/** Longer than any delete request takes, so the sweep never works on a file one is still settling. */
+/** How long the sweep leaves a delete to finish by itself. */
 const SETTLE_MS = 2 * 60 * 1000;
+/**
+ * A file still in use after this long stays. Before that, its message may be the use, and
+ * the delete only slow. If the delete failed and the message expires meanwhile, the file
+ * goes, as the person had asked.
+ */
+const GIVE_UP_MS = 12 * 60 * 60 * 1000;
 const SWEEP_LIMIT = 200;
 /**
  * How long an upload can wait in an unsent message and still count as uploaded with it.
@@ -162,13 +168,24 @@ export const previewFiles = async (
 export const markLeaving = async (message: FileMessage, deletedBy: string): Promise<Array<OwnFile & { came: boolean }>> => {
   const files = await ownFiles(message, deletedBy);
   const leaving = files.filter((file) => file.came).map((file) => file._id);
-  if (leaving.length) await File.updateMany({ _id: { $in: leaving } }, { $set: { leavingSince: new Date() } });
-  return files;
+  const leavingSince = new Date();
+  if (leaving.length) await File.updateMany({ _id: { $in: leaving } }, { $set: { leavingSince } });
+  return files.map((file) => ({ ...file, leavingSince }));
 };
 
-const keep = (file: OwnFile): Promise<unknown> => (
-  File.updateOne({ _id: file._id }, { $unset: { leavingSince: '', removedAt: '' } })
-);
+const unhide = (file: OwnFile): Promise<unknown> => File.updateOne({ _id: file._id }, { $unset: { removedAt: '' } });
+
+/** The delete that marked it is over, and it stays. The mark of another delete since then does too. */
+const keep = async (file: OwnFile): Promise<void> => {
+  await unhide(file);
+  await File.updateOne({ _id: file._id, leavingSince: file.leavingSince }, { $unset: { leavingSince: '' } });
+};
+
+/** What the sweep does instead: it can't tell a delete that stopped from one that is only slow. */
+const keepForNow = async (file: OwnFile, stays: Stays): Promise<void> => {
+  const over = stays === 'used' && Number(file.leavingSince) < Date.now() - GIVE_UP_MS;
+  await (over ? keep(file) : unhide(file));
+};
 
 // Bytes first: the row is what a later attempt finds them by.
 const removeFile = async (file: OwnFile): Promise<void> => {
@@ -176,16 +193,17 @@ const removeFile = async (file: OwnFile): Promise<void> => {
   await File.deleteOne({ _id: file._id });
 };
 
-const settle = async (file: OwnFile): Promise<FileOutcome> => {
+const settle = async (file: OwnFile, spare: typeof keepForNow): Promise<FileOutcome> => {
   try {
     // The first look spares a file that is in use from being hidden at all.
     let stays = await useOf(file);
     if (!stays) {
-      await File.updateOne({ _id: file._id }, { $set: { removedAt: new Date() } });
+      // Marked again: another delete of the same file may have replaced the mark and taken it off.
+      await File.updateOne({ _id: file._id }, { $set: { removedAt: new Date(), leavingSince: file.leavingSince } });
       stays = await useOf(file);
     }
     if (stays) {
-      await keep(file);
+      await spare(file, stays);
       return stays;
     }
     await removeFile(file);
@@ -199,12 +217,12 @@ const settle = async (file: OwnFile): Promise<FileOutcome> => {
 
 /** Once the message is gone: of several messages with one file, the last to go takes it. */
 export const settleFiles = async (
-  files: Array<OwnFile & { came?: boolean }>,
+  files: Array<OwnFile & { came?: boolean }>, spare: typeof keepForNow = keep,
 ): Promise<Array<{ name: string; outcome: FileOutcome }>> => {
   const settled = [];
   for (const file of files) {
     // eslint-disable-next-line no-await-in-loop
-    settled.push({ name: file.originalName, outcome: file.came === false ? 'earlier' as const : await settle(file) });
+    settled.push({ name: file.originalName, outcome: file.came === false ? 'earlier' as const : await settle(file, spare) });
   }
   return settled;
 };
@@ -213,19 +231,19 @@ export const settleFiles = async (
 export const sweepLeavingFiles = async (): Promise<void> => {
   const due = { leavingSince: { $lt: new Date(Date.now() - SETTLE_MS) } };
   const hidden: OwnFile[] = await File.find({ ...due, removedAt: { $ne: null } })
-    .select('_id fileName originalName').limit(SWEEP_LIMIT).lean();
+    .select('_id fileName originalName leavingSince').limit(SWEEP_LIMIT).lean();
   for (const file of hidden) {
     try {
       // Hidden, but maybe never looked up again: the server can have stopped in between.
       // eslint-disable-next-line no-await-in-loop
       const stays = await useOf(file);
       // eslint-disable-next-line no-await-in-loop
-      if (stays !== 'unknown') await (stays ? keep(file) : removeFile(file));
+      if (stays !== 'unknown') await (stays ? keepForNow(file, stays) : removeFile(file));
     } catch (error) {
       console.warn('[message-files] a removed file still has its bytes:', (error as Error).message);
     }
   }
-  await settleFiles(await File.find(due).select('_id fileName originalName').limit(SWEEP_LIMIT).lean());
+  await settleFiles(await File.find(due).select('_id fileName originalName leavingSince').limit(SWEEP_LIMIT).lean(), keepForNow);
 };
 
 export default { previewFiles, markLeaving, settleFiles, sweepLeavingFiles };
