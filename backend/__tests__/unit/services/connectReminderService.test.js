@@ -99,9 +99,23 @@ test.each([[1.9, 0], [2, 1], [23.9, 1], [24, 0]])('a key made %p hours ago gets 
 
 test('one per person ever: not for a second agent, a new key, or a second pass at the same time', async () => {
   const { owner, pod, installation } = await setup();
-  await install(owner, pod, { name: 'claude', hours: 3 });
-  const both = await Promise.all([sweep(), sweep()]);
+  const later = await install(owner, pod, { name: 'claude', hours: 3 });
+  // Both passes reach the claim before either writes it, at two different times,
+  // so only the claim's own condition can keep the second from sending.
+  const updateOne = User.updateOne.bind(User);
+  const claims = [];
+  const spy = jest.spyOn(User, 'updateOne').mockImplementation(async (...args) => {
+    await new Promise((resolve) => { claims.push(resolve); if (claims.length >= 2) claims.forEach((go) => go()); });
+    return updateOne(...args);
+  });
+  // The second agent's episode is left for the passes below.
+  await StalledConnectEpisode.updateOne({ _id: later.episode._id }, { $set: { status: 'resolved' } });
+  const both = await Promise.all([sweep(), sweep(new Date(NOW.getTime() + 1000))]);
+  spy.mockRestore();
+  await StalledConnectEpisode.updateOne({ _id: later.episode._id }, { $set: { status: 'open' } });
+  expect(claims.length).toBeGreaterThanOrEqual(2);
   expect(both[0].sent + both[1].sent).toBe(1);
+  expect((await sweep()).sent).toBe(0);
   await StalledConnectEpisode.create({
     installationId: installation._id, podId: String(pod._id), installedBy: owner._id, agentName: 'codex',
     instanceId: 'mk', tokenIssuedAt: NOW, nudgedAt: NOW,
@@ -126,6 +140,7 @@ test('a new key starts its own two hours, before it has an episode and after', a
 test.each([
   ['listened', { runtimeTokens: [key(5000, { lastListenedAt: ago(1) })] }],
   ['called from an MCP client', { runtimeTokens: [key(5000, { lastMcpSeenAt: ago(4000) })] }],
+  ['a key that was used, from before keys had a ledger', { runtimeTokens: [key(5000, { lastUsedAt: ago(4000) })] }],
   ['listened, and was removed since', { status: 'uninstalled', runtimeTokens: [key(5000, { lastListenedAt: ago(4000) })] }],
   ['listened on a computer it was placed on', { runtimeTokens: [key(5000, { lastListenedAt: ago(1) })], config: { runtime: { runtimeType: 'wrapper' } } }],
   ['answers at a web address', { runtimeTokens: [], config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://agent.example/hook' } } }],
@@ -164,6 +179,33 @@ test('an agent of ours, or a room with someone else\'s, isn\'t one they connecte
     name: 'claude', hours: 100, row: { config: { ...BYO, autoJoinSource: 'agent-room-create' }, runtimeTokens: listened },
   });
   expect((await sweep()).sent).toBe(1);
+});
+
+test('a key of ours on an agent they run by now isn\'t one they used', async () => {
+  const { owner } = await setup();
+  await install(owner, await podOf(owner), {
+    name: 'claude', hours: 100, row: { runtimeTokens: [key(100, { label: 'Hosted runtime', lastUsedAt: ago(90) })] },
+  });
+  expect((await sweep()).sent).toBe(1);
+});
+
+test('sends nothing about an agent bound to a computer, which starts it itself', async () => {
+  const { owner } = await setup();
+  await person({ isBot: true, botMetadata: { agentName: 'codex', instanceId: 'mk', machineId: 'mac-1' } });
+  expect(await sweep()).toMatchObject({ scanned: 1, sent: 0 });
+  expect(await reminded(owner)).toBeUndefined();
+});
+
+test('a send whose digest mark fails still counts as sent, and is not sent again', async () => {
+  const { owner, pod } = await setup();
+  const mark = jest.spyOn(StalledConnectEpisode, 'updateOne').mockImplementationOnce(() => { throw new Error('write failed'); });
+  expect(await sweep()).toMatchObject({ sent: 1, failed: 0 });
+  expect(mark).toHaveBeenCalledTimes(1);
+  mark.mockRestore();
+  expect(await reminded(owner)).toEqual(NOW);
+  expect((await sweep()).sent).toBe(0);
+  expect(mockSendEmail).toHaveBeenCalledTimes(1);
+  expect((await DailyDigestService.stalledLines(owner._id, [pod], new Date(NOW.getTime() + 24 * HOUR))).lines).toHaveLength(1);
 });
 
 test('takes the place of the digest\'s first line, and leaves the one a week on', async () => {

@@ -127,7 +127,9 @@ export const resolveTokenEpisode = (
   return { issuedAt, source };
 };
 
-type BotTokens = Array<{ lastListenedAt?: Date; lastMcpSeenAt?: Date; lastUsedAt?: Date; createdAt?: Date }>;
+type BotTokens = Array<{
+  label?: string; lastListenedAt?: Date; lastMcpSeenAt?: Date; lastUsedAt?: Date; createdAt?: Date;
+}>;
 
 /**
  * The latest MCP-client call, at or after `since`, on a token issued at or
@@ -197,7 +199,8 @@ const botTokensForMany = async (
     })),
   }).select(
     'botMetadata.agentName botMetadata.instanceId botMetadata.machineId agentRuntimeTokens.lastListenedAt '
-      + 'agentRuntimeTokens.lastMcpSeenAt agentRuntimeTokens.lastUsedAt agentRuntimeTokens.createdAt',
+      + 'agentRuntimeTokens.lastMcpSeenAt agentRuntimeTokens.lastUsedAt agentRuntimeTokens.createdAt '
+      + 'agentRuntimeTokens.label',
   ).lean() as Array<{
     _id?: unknown;
     botMetadata?: { agentName?: string; instanceId?: string; machineId?: unknown };
@@ -235,15 +238,16 @@ const PERSON_RUN = [
 /**
  * The keys behind the agents this person runs, read now, for the one reminder
  * (connectReminderService).
- * - `connected`: one of those agents has listened or called from an MCP client,
- *   or answers at a web address they gave, or a key since replaced was used.
+ * - `connected`: a key of one of those agents was used, a key since replaced
+ *   included, or one answers at a web address they gave.
  *   Read from the keys because the account's own mark began on 2026-10-22 and
  *   is not written again if lost. Replacing a key drops it from both token
  *   stores but keeps its ledger row. A key we made to host the agent is ours.
  *   An agent placed on a computer counts here, as it does for that mark.
  * - `issuedAt`: when `installationId`'s newest key was made, or null when that
- *   install is no longer one they run, has no key, or is placed on a computer:
- *   the reminder names a command, and that computer starts the agent itself.
+ *   install is no longer one they run, has no key, or is placed on or bound to
+ *   a computer: the reminder names a command, and that computer starts the
+ *   agent itself.
  * Rows for a room someone opened with another person's agent don't count.
  */
 export const readOwnKeys = async (
@@ -264,21 +268,24 @@ export const readOwnKeys = async (
     agentName: String(row.agentName || '').toLowerCase(), instanceId: String(row.instanceId || 'default'),
   });
   const botIds = new Map<string, unknown>();
-  const bots = await botTokensForMany(rows.map(seat), undefined, botIds);
+  const machines = new Map<string, unknown>();
+  const bots = await botTokensForMany(rows.map(seat), machines, botIds);
   const keysOf = (row: Record<string, any>): BotTokens[] => [
     row.runtimeTokens || [], bots.get(botKey(seat(row).agentName, seat(row).instanceId)) || [],
   ];
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AgentCredential = require('../models/AgentCredential');
   const connected = rows.some((row) => row.config?.runtime?.webhookUrl
-    || keysOf(row).some((list) => list.some((key) => key?.lastListenedAt || key?.lastMcpSeenAt)))
+    || keysOf(row).some((list) => list.some((key) => key?.lastListenedAt || key?.lastMcpSeenAt
+      || (key?.lastUsedAt && key.label !== 'Hosted runtime'))))
     || Boolean(await AgentCredential.exists({
       ownerUserId: userId, kind: 'runtime', agentUserId: { $in: [...botIds.values()] },
       label: { $ne: 'Hosted runtime' }, lastUsedAt: { $ne: null },
     }));
   const own = rows.find((row) => String(row._id) === String(installationId)
     && row.status === 'active' && row.config?.runtime?.listens !== false
-    && row.config?.runtime?.runtimeType !== 'wrapper');
+    && row.config?.runtime?.runtimeType !== 'wrapper'
+    && !machines.get(botKey(seat(row).agentName, seat(row).instanceId)));
   return { connected, issuedAt: own ? resolveTokenEpisode(...(keysOf(own) as [BotTokens, BotTokens])).issuedAt : null };
 };
 
