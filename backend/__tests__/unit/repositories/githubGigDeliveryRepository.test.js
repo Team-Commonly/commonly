@@ -29,6 +29,7 @@ const crypto = require('crypto');
 const GithubGigDelivery = require('../../../models/GithubGigDelivery');
 const {
   githubGigDeliveryStore, claimGithubGigDelivery, releaseGithubGigDelivery,
+  finishGithubGigDelivery, noteGithubGigTasksDone, takeUnfinishedGithubGigDelivery,
 } = require('../../../repositories/githubGigDeliveryRepository');
 const { setupMongoDb, closeMongoDb } = require('../../utils/testUtils');
 const { fakePg } = require('../../utils/fakePgAdapter');
@@ -42,6 +43,14 @@ const fakeDelivery = () => {
 };
 const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const fakeHash = () => hashOf(`body-${fakeDelivery()}`);
+const START = new Date('2026-05-04T03:00:00Z');
+const minutesOn = (minutes) => new Date(+START + minutes * 60 * 1000);
+const fakeWork = (startedAt = START) => ({
+  podId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+  eventType: 'issues', payload: { action: 'opened' },
+  location: { installationId: '123', owner: 'example-org', repo: 'example-repo', number: '7' },
+  receivedAt: START, startedAt, tries: 0,
+});
 
 describe('github gig delivery repository (ADR-034 step 2, tombstone deletes)', () => {
   beforeAll(async () => {
@@ -110,9 +119,10 @@ describe('github gig delivery repository (ADR-034 step 2, tombstone deletes)', (
       const findOneAndUpdate = jest.spyOn(GithubGigDelivery, 'findOneAndUpdate');
       const deliveryId = fakeDelivery();
       const bodyHash = fakeHash();
+      const work = fakeWork();
 
-      expect(await claimGithubGigDelivery(deliveryId, bodyHash)).toBe(true);
-      expect(createArgs).toEqual([[{ deliveryId, bodyHash }]]);
+      expect(await claimGithubGigDelivery(deliveryId, bodyHash, work)).toBe(true);
+      expect(createArgs).toEqual([[{ deliveryId, bodyHash, work }]]);
       const doc = await raw(deliveryId);
       expect(doc).toMatchObject({ deliveryId, bodyHash });
       expect(doc.pgVersion).toBeUndefined();
@@ -135,6 +145,64 @@ describe('github gig delivery repository (ADR-034 step 2, tombstone deletes)', (
       jest.spyOn(GithubGigDelivery, 'create').mockRejectedValueOnce(new Error('mongo down'));
       await expect(claimGithubGigDelivery(fakeDelivery(), fakeHash())).rejects.toThrow('mongo down');
     });
+  });
+
+  describe.each(['mongo', 'dual', 'pg-read'])('what an event asks for, in %s', (mode) => {
+    beforeEach(() => { process.env[ENV] = mode; });
+
+    it('is kept with the receipt until it is done, and stays out of Postgres', async () => {
+      const deliveryId = fakeDelivery();
+      await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork());
+      expect((await raw(deliveryId)).work).toEqual(fakeWork());
+      await finishGithubGigDelivery(deliveryId);
+      expect(await raw(deliveryId)).not.toHaveProperty('work');
+      expect(await takeUnfinishedGithubGigDelivery(minutesOn(60), minutesOn(60))).toBeNull();
+      // The receipt itself stays.
+      expect(await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork())).toBe(false);
+      expect(JSON.stringify([...mockPg.current.rows.values()])).not.toContain('example-repo');
+      if (mode !== 'mongo') {
+        expect(await githubGigDeliveryStore().verify()).toMatchObject({ missing: 0, differs: 0, extra: 0 });
+      }
+    });
+
+    it('says when its tasks are finished, to the next run and not to Postgres', async () => {
+      const deliveryId = fakeDelivery();
+      await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork());
+      await noteGithubGigTasksDone(deliveryId);
+      expect(await takeUnfinishedGithubGigDelivery(minutesOn(1), minutesOn(3)))
+        .toMatchObject({ deliveryId, work: { tasksDone: true, tries: 1 } });
+      expect(JSON.stringify([...mockPg.current.rows.values()])).not.toContain('tasksDone');
+      // A run that another one overtook doesn't give a done event work again.
+      await finishGithubGigDelivery(deliveryId);
+      await noteGithubGigTasksDone(deliveryId);
+      expect(await raw(deliveryId)).not.toHaveProperty('work');
+      if (mode !== 'mongo') {
+        expect(await githubGigDeliveryStore().verify()).toMatchObject({ missing: 0, differs: 0, extra: 0 });
+      }
+    });
+
+    it('is taken by one of many, the longest waiting first, and by none before its time', async () => {
+      const newer = fakeDelivery();
+      const older = fakeDelivery();
+      await claimGithubGigDelivery(newer, fakeHash(), fakeWork(minutesOn(1)));
+      await claimGithubGigDelivery(older, fakeHash(), fakeWork());
+      const take = (at) => takeUnfinishedGithubGigDelivery(minutesOn(at - 2), minutesOn(at));
+      expect(await take(2)).toBeNull();
+      expect(await take(3)).toMatchObject({ deliveryId: older, work: { ...fakeWork(), startedAt: minutesOn(3), tries: 1 } });
+      const taken = await Promise.all([take(4), take(4), take(4)]);
+      expect(taken.filter(Boolean)).toEqual([expect.objectContaining({ deliveryId: newer })]);
+      expect(await take(6)).toMatchObject({ deliveryId: older, work: { receivedAt: START, tries: 2 } });
+    });
+  });
+
+  it("isn't taken from a released receipt that waits for its tombstone", async () => {
+    process.env[ENV] = 'dual';
+    const deliveryId = fakeDelivery();
+    await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork());
+    mockPg.current.failNext('remove');
+    await releaseGithubGigDelivery(deliveryId);
+    expect(await GithubGigDelivery.countDocuments({ pgDeleted: true })).toBe(1);
+    expect(await takeUnfinishedGithubGigDelivery(minutesOn(60), minutesOn(60))).toBeNull();
   });
 
   describe.each(['dual', 'pg-read'])('%s', (mode) => {

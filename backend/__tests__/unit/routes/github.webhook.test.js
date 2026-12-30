@@ -4,7 +4,7 @@ const request = require('supertest');
 
 const mockBinding = jest.fn();
 const mockCreateReceipt = jest.fn();
-const mockDeleteReceipt = jest.fn();
+const mockUpdateReceipt = jest.fn();
 const mockHandle = jest.fn();
 jest.mock('../../../services/githubGigService', () => ({
   githubLocation: jest.requireActual('../../../services/githubGigService').githubLocation,
@@ -12,7 +12,7 @@ jest.mock('../../../services/githubGigService', () => ({
 }));
 jest.mock('../../../models/GithubGigDelivery', () => ({
   create: (...args) => mockCreateReceipt(...args),
-  deleteOne: (...args) => mockDeleteReceipt(...args),
+  updateOne: (...args) => mockUpdateReceipt(...args),
 }));
 jest.mock('../../../services/installable/eventHandlers', () => ({
   eventHandlers: { 'github.gig': (...args) => mockHandle(...args) },
@@ -46,7 +46,7 @@ beforeEach(() => {
   process.env.GITHUB_GIG_ENABLED = 'true';
   mockBinding.mockReset().mockResolvedValue(null);
   mockCreateReceipt.mockReset().mockResolvedValue({});
-  mockDeleteReceipt.mockReset().mockResolvedValue({});
+  mockUpdateReceipt.mockReset().mockResolvedValue({});
   mockHandle.mockReset().mockResolvedValue(undefined);
 });
 afterAll(() => {
@@ -120,19 +120,35 @@ test('a bound delivery is claimed once and replay does not post twice', async ()
   expect(mockHandle).toHaveBeenCalledTimes(1);
 });
 
-test('a handler failure releases the receipt and returns 503 for retry', async () => {
+test('the receipt keeps what the event asks for, and nothing its author wrote, until that is done', async () => {
   mockBinding.mockResolvedValue('aaaaaaaaaaaaaaaaaaaaaaaa');
-  mockHandle.mockRejectedValueOnce(new Error('outsider payload secret')).mockResolvedValueOnce(undefined);
+  mockHandle.mockImplementation(async () => { expect(mockUpdateReceipt).not.toHaveBeenCalled(); });
+  const body = JSON.stringify({
+    ...payload, action: 'submitted', review: { state: 'approved', body: 'outsider' },
+    pull_request: { ...payload.pull_request, merged: true },
+  });
+  expect((await deliver(body, { 'X-GitHub-Event': 'pull_request_review' })).status).toBe(204);
+  const { work } = mockCreateReceipt.mock.calls[0][0];
+  expect(work).toEqual({
+    podId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+    eventType: 'pull_request_review',
+    payload: { action: 'submitted', pull_request: { merged: true }, review: { state: 'approved' } },
+    location: { installationId: '123', owner: 'Team-Commonly', repo: 'commonly', number: '42' },
+    receivedAt: expect.any(Date), startedAt: work.receivedAt, tries: 0,
+  });
+  expect(mockUpdateReceipt.mock.calls).toEqual([[{ deliveryId: '123e4567-e89b-12d3-a456-426614174000' }, { $unset: { work: 1 } }]]);
+});
+
+test('a handler failure keeps the receipt and its work, and says 202', async () => {
+  mockBinding.mockResolvedValue('aaaaaaaaaaaaaaaaaaaaaaaa');
+  mockHandle.mockRejectedValueOnce(new Error('outsider payload secret'));
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
   try {
-    const first = await deliver(JSON.stringify(payload));
-    expect(first.status).toBe(503);
-    expect(first.text).toBe('');
-    expect(mockDeleteReceipt).toHaveBeenCalledWith({ deliveryId: '123e4567-e89b-12d3-a456-426614174000' });
+    const response = await deliver(JSON.stringify(payload));
+    expect(response.status).toBe(202);
+    expect(response.text).toBe('');
+    expect(mockUpdateReceipt).not.toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).not.toContain('outsider payload secret');
-    const retry = await deliver(JSON.stringify(payload));
-    expect(retry.status).toBe(204);
-    expect(mockHandle).toHaveBeenCalledTimes(2);
   } finally { warn.mockRestore(); }
 });
 

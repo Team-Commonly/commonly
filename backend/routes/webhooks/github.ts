@@ -5,8 +5,8 @@ import type { Store } from 'express-rate-limit';
 const rateLimit = require('express-rate-limit');
 const { SharedRateLimitStore } = require('../../middleware/sharedRateLimitStore');
 import { boundPodForGithubEvent, githubLocation } from '../../services/githubGigService';
-import { claimGithubGigDelivery, releaseGithubGigDelivery } from '../../repositories/githubGigDeliveryRepository';
-import { eventHandlers } from '../../services/installable/eventHandlers';
+import { claimGithubGigDelivery } from '../../repositories/githubGigDeliveryRepository';
+import { githubDeliveryWork, runGithubDelivery } from '../../services/githubDeliveryService';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 
 const router = express.Router();
@@ -75,26 +75,18 @@ router.post('/', githubGigRateLimit, (req, res, next) => {
   // The delivery header is outside the HMAC; a replay with a new id must
   // still meet the same permanent receipt. The digest is of signed raw bytes.
   const bodyHash = createHash('sha256').update(req.body as Buffer).digest('hex');
+  const work = githubDeliveryWork(podId, eventType, payload, location);
   let claimed: boolean;
   try {
-    claimed = await claimGithubGigDelivery(deliveryId, bodyHash);
+    claimed = await claimGithubGigDelivery(deliveryId, bodyHash, work);
   } catch {
     return res.status(503).end();
   }
   // A duplicate delivery id or signed body: already claimed, so not processed again.
   if (!claimed) return res.status(204).end();
-  try {
-    // Finish before acknowledging. On failure, release the receipt so GitHub
-    // can retry; only completed work keeps the permanent replay key.
-    await eventHandlers['github.gig']({ eventType, payload, podId, location } as any);
-    return res.status(204).end();
-  } catch {
-    console.warn('[github-gig] bound delivery processing failed', { deliveryId, eventType, podId });
-    try { await releaseGithubGigDelivery(deliveryId); } catch {
-      console.warn('[github-gig] receipt release failed', { deliveryId, eventType, podId });
-    }
-    return res.status(503).end();
-  }
+  // From here the event is ours: GitHub doesn't send it again, so when this run
+  // fails, sweepGithubDeliveries does it.
+  return res.status(await runGithubDelivery(deliveryId, work) ? 204 : 202).end();
 });
 
 export default router;

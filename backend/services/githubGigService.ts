@@ -1,10 +1,12 @@
 /** GitHub App activity projected into an explicitly bound pod. */
 import { Types } from 'mongoose';
-import { oweWake, saveTask } from './taskWriteService';
+import { oweWake, saveTask, stampTasks } from './taskWriteService';
 import { sendOwedWake } from './taskOwedWakes';
 import { onTaskClosed } from './roomGrantService';
 import { findGithubGigBinding } from '../repositories/githubGigBindingRepository';
+import { noteGithubGigTasksDone, type GithubDeliveryWork } from '../repositories/githubGigDeliveryRepository';
 import { MERGE_EVIDENCE_TEXT } from './initiativeStatus';
+import { MESSAGE_ALREADY_POSTED } from './messageStoreError';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
@@ -83,7 +85,32 @@ export const buildGithubGigCard = (eventType: string, payload: any, location: No
   return card;
 };
 
-export const completeTaskForMergedPull = async (podId: string, href: string): Promise<void> => {
+const pullHref = ({ owner, repo, number }: NonNullable<ReturnType<typeof githubLocation>>) => `https://github.com/${owner}/${repo}/pull/${number}`;
+
+const isMerge = (eventType: string, payload: any): boolean => (
+  eventType === 'pull_request' && payload.action === 'closed' && payload.pull_request?.merged === true
+);
+
+export const MERGE_NOT_RECORDED_TEXT = "The linked pull request was merged, but the server couldn't finish this task. "
+  + 'It tried for a day and has stopped, so somebody has to close the task by hand.';
+
+/** For an event that was given up: a task that still waits on its merge says so, once. */
+export const sayMergeNotRecorded = async ({
+  podId, eventType, payload, location, tasksDone,
+}: GithubDeliveryWork): Promise<void> => {
+  if (!isMerge(eventType, payload) || tasksDone) return;
+  await stampTasks(
+    {
+      podId: new Types.ObjectId(podId), prUrl: pullHref(location), status: { $in: ['pending', 'claimed'] }, 'updates.text': { $ne: MERGE_NOT_RECORDED_TEXT },
+    },
+    { $push: { updates: { text: MERGE_NOT_RECORDED_TEXT, author: 'system', authorId: null, createdAt: new Date() } } },
+  );
+};
+
+/** `receivedAt` is when the merge was, for a run that isn't its first. */
+export const completeTaskForMergedPull = async (
+  podId: string, href: string, receivedAt = new Date(),
+): Promise<void> => {
   const at = new Date();
   const closed: Array<{ task: Record<string, unknown>; owed: ReturnType<typeof oweWake> }> = [];
   // Every open task linked to the PR gets its own merge record: initiative
@@ -96,7 +123,13 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
       const owed = oweWake('updated', null, { status: 'claimed' }, true);
       // eslint-disable-next-line no-await-in-loop
       const task = await saveTask(
-        { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
+        {
+          podId: new Types.ObjectId(podId),
+          prUrl: href,
+          status: { $in: ['pending', 'claimed'] },
+          // One that this merge finished, and somebody reopened since, stays open.
+          updates: { $not: { $elemMatch: { text: MERGE_EVIDENCE_TEXT, createdAt: { $gte: receivedAt } } } },
+        },
         { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
           text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
         } } },
@@ -119,28 +152,44 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
   }
 };
 
-export const handleGithubGig = async ({ eventType, payload, podId, location }: {
+export const handleGithubGig = async ({
+  eventType, payload, podId, location, deliveryId, receivedAt, tasksDone,
+}: {
   eventType: string; payload: any; podId: string; location: NonNullable<ReturnType<typeof githubLocation>>;
+  deliveryId: string; receivedAt: Date; tasksDone?: boolean;
 }): Promise<void> => {
   if (!location || !podId) return;
   const card = buildGithubGigCard(eventType, payload, location);
   if (!card) return;
-  if (eventType === 'pull_request' && payload.action === 'closed' && payload.pull_request?.merged === true) {
+  if (isMerge(eventType, payload) && !tasksDone) {
     // Complete first: the update is idempotent on status, so a later card
     // failure can be retried without re-completing the task.
-    await completeTaskForMergedPull(podId, `https://github.com/${location.owner}/${location.repo}/pull/${location.number}`);
+    await completeTaskForMergedPull(podId, pullHref(location), receivedAt);
+    // Said on the receipt, because a card can fail for a day and the board moves on:
+    // a run that late must not close a task somebody reopened, or a new one for the
+    // same pull request. A server that stops, or stalls, before this line leaves one
+    // case: such a task without this merge's own line is closed by the next run.
+    await noteGithubGigTasksDone(deliveryId);
   }
   const bot = await AgentIdentityService.getOrCreateAgentUser('commonly-bot');
   // `_postToTarget` is the system-card path: public agent posting applies a
   // consecutive-run cap and may suppress a stream of provider events. The
   // content deliberately contains no outsider-controlled title/body; agent
   // context reads content, whereas humans render the literal card payload.
-  await AgentMessageService._postToTarget({
-    agentName: 'commonly-bot', agentUser: bot, podId,
-    displayName: 'GitHub', messageType: 'card', payload: card,
-    content: '[GitHub activity]', metadata: { source: 'github-gig' },
-    skipSummaryPersistence: true, noOutboundRelay: true,
-  });
+  try {
+    await AgentMessageService._postToTarget({
+      agentName: 'commonly-bot', agentUser: bot, podId,
+      displayName: 'GitHub', messageType: 'card', payload: { ...card, deliveryId },
+      content: '[GitHub activity]', metadata: { source: 'github-gig' },
+      skipSummaryPersistence: true, noOutboundRelay: true,
+      once: { deliveryId, receivedAt },
+    });
+  } catch (error) {
+    // Another run of this event posted it, and stopped or stalled before it could say
+    // so. Or the pod is deleted, and there is no chat left to post in; one that is only
+    // closing may open again, so its card is still owed.
+    if (![MESSAGE_ALREADY_POSTED, 'pod_gone'].includes((error as { code?: string })?.code || '')) throw error;
+  }
 };
 
 export default { githubLocation, boundPodForGithubEvent, buildGithubGigCard, completeTaskForMergedPull, handleGithubGig };
