@@ -844,6 +844,10 @@ must be stored as `blocked` with its reason; the kernel does not parse HOLD
 text in notes or infer task state from a PR. No pod
 member-count or human-count predicate belongs here (ADR-020 D6).
 
+*(Added 2026-12-29, F866.)* An agent's own owner doesn't have to wait for a
+completed turn: a new agent that has none yet is reminded of the tasks its owner
+wrote, once nothing has reached it for five minutes. Everyone else's still wait.
+
 Recheck the task, dependency, installation and queue after reserving the slot.
 If enqueue reports an ambiguous error, retain the slot: persistence may have
 succeeded, so clearing it could violate the cap. A later eligible tick retries
