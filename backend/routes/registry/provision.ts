@@ -34,7 +34,9 @@ const {
   revokeRuntimeTokenEverywhere,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
+  InProcessAgentTokenRefused,
   MintAuthorityLost,
+  runsInProcess,
 } = require('./tokens');
 const { UNKNOWN_TOKEN_SCOPES, tokenScopesFor } = require('../../services/agentTokenScopes');
 const { hash: hashToken } = require('../../utils/secret');
@@ -235,6 +237,8 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     await AgentIdentityService.ensureAgentInPod(agentUser, podId);
 
     if (force) {
+      // Refused before anything is revoked: the key there may be our worker's.
+      if (await runsInProcess(agentUser, installation)) throw new InProcessAgentTokenRefused();
       // A rotation revokes the keys there are: not for a caller whose right to
       // them ended since the check above, and only the keys there were before
       // that check, so a key the new owner made after a handover stays (F659).

@@ -6,7 +6,7 @@
  * owner's own chat, and the other person keeps their messages.
  */
 import type { Types } from 'mongoose';
-import Pod from '../models/Pod';
+import Pod, { type PodType } from '../models/Pod';
 import User from '../models/User';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { endDirectChatRows, leaveDirectChats, splitDirectChats } from './agentDirectChats';
@@ -14,12 +14,15 @@ import AgentEventService from './agentEventService';
 import AgentIdentityService from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { isPlatformAgent } from './agentNames';
-import { RUN_HERE_FILTER } from './hostedEngine';
+import { configRunsHere, RUN_HERE_FILTER } from './hostedEngine';
 import { PERSONAL_POD_TYPES } from './podTypePolicyService';
 import { goneInstallers, willSolelyInstallRuntimeIdentity } from './runtimeIdentityOwnership';
 
 type Bot = { _id: Types.ObjectId; botMetadata?: { ownerUserId?: unknown } };
-type Row = { _id: unknown; podId: unknown; agentName: string; instanceId?: string };
+type Row = {
+  _id: Types.ObjectId; podId: Types.ObjectId; agentName: string; instanceId?: string;
+  status?: string; installGeneration?: number; config?: unknown;
+};
 
 const rowsOf = (agentName: string, instanceId: string) => (
   installationIdentityFilterForNames(AgentIdentityService.identityNames(agentName.toLowerCase()), instanceId || 'default')
@@ -62,11 +65,24 @@ const isLeavingHosting = async (identity: Record<string, unknown>): Promise<bool
   }).collation(IDENTITY_COLLATION),
 );
 
-/** Only once every chat was left, and only on ended rows: one still standing can gain chats yet. */
-const recordLeft = (identity: Record<string, unknown>) => AgentInstallation.updateMany(
-  { $and: [identity, RUN_HERE_FILTER], status: 'uninstalled', hostedChatsLeftAt: { $exists: false } },
-  { $set: { hostedChatsLeftAt: new Date() } },
-).collation(IDENTITY_COLLATION);
+/**
+ * Only once every chat was left, and only on the rows Commonly ran that had
+ * ended when this run read them, or that it ended itself (which raises their
+ * install generation by one). A row that came back and ended meanwhile can have
+ * gained chats this run never saw, so it keeps no mark and the next run looks.
+ */
+const recordLeft = async (rows: Row[], endedHere: Row[]): Promise<void> => {
+  const ended = new Set(endedHere);
+  const done = rows.filter((row) => configRunsHere(row.config) && (ended.has(row) || row.status === 'uninstalled'));
+  if (!done.length) return;
+  await AgentInstallation.updateMany({
+    status: 'uninstalled',
+    $or: done.map((row) => ({
+      _id: row._id,
+      installGeneration: ((row.installGeneration || 0) + (ended.has(row) ? 1 : 0)) || { $in: [null, 0] },
+    })),
+  }, { $set: { hostedChatsLeftAt: new Date() } });
+};
 
 /**
  * Run before a key, a webhook address or a runtime of the owner's own is
@@ -91,15 +107,15 @@ export const leaveChatsBeforeSelfRun = async (
   const stays = recorded && !(await goneInstallers([recorded])).size ? recorded : ownerId;
 
   const rows = await AgentInstallation.find(identity).collation(IDENTITY_COLLATION)
-    .select('_id podId agentName instanceId').lean() as Row[];
+    .select('_id podId agentName instanceId status installGeneration config').lean() as Row[];
   const chats = await Pod.find({
-    type: { $in: [...PERSONAL_POD_TYPES] },
+    type: { $in: [...PERSONAL_POD_TYPES] as PodType[] },
     $or: [{ _id: { $in: rows.map((row) => row.podId) } }, ...(bot ? [{ members: bot._id }] : [])],
   }).select('_id type members').lean() as Array<{ _id: unknown; type?: string; members?: unknown[] }>;
   const inChat = new Set(chats.map((chat) => String(chat._id)));
   const { endedRows, left } = splitDirectChats(chats, rows.filter((row) => inChat.has(String(row.podId))), stays);
   if (!left.length) {
-    await recordLeft(identity);
+    await recordLeft(rows, []);
     return;
   }
 
@@ -116,7 +132,7 @@ export const leaveChatsBeforeSelfRun = async (
     await AgentEventService.expireWaitingInPod(row.podId, { only: waiting });
   }
   if (bot) await leaveDirectChats(bot._id, left);
-  await recordLeft(identity);
+  await recordLeft(rows, endedRows);
 };
 
 /** The same, before an install: only for a caller who would be the agent's only installer. */

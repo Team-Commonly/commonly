@@ -17,6 +17,7 @@
  * that Talk to hands back and nothing answers in, but nobody's conversation is
  * readable by the agent's runtime. The other order would fail the other way.
  */
+import type { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { recheckDirectChatViewers } from './sessionSocketService';
@@ -45,7 +46,8 @@ export const splitDirectChats = <Row extends { podId?: unknown }>(chats: Chat[],
 
 export const endDirectChatRows = async (rows: Array<{ _id: unknown }>): Promise<number> => (rows.length
   ? (await AgentInstallation.updateMany(
-    { _id: { $in: rows.map((row) => row._id) } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
+    { _id: { $in: rows.map((row) => row._id as Types.ObjectId) } },
+    { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount
   : 0);
 
@@ -69,7 +71,9 @@ export const mirrorLeave = async (agentUserId: unknown, podIds: unknown[]): Prom
  * left by membership. Returns how many it left.
  */
 export const leaveDirectChats = async (agentUserId: unknown, left: Chat[]): Promise<number> => {
-  const leftIds = left.map((chat) => chat._id);
+  const agentId = agentUserId as Types.ObjectId;
+  const idsOf = (chats: Chat[]) => chats.map((chat) => chat._id as Types.ObjectId);
+  const leftIds = idsOf(left);
   // The mirror goes first: once Mongo drops the agent, a run that carries on
   // after a failure no longer finds these pods by membership.
   await mirrorLeave(agentUserId, leftIds);
@@ -79,18 +83,18 @@ export const leaveDirectChats = async (agentUserId: unknown, left: Chat[]): Prom
   // write only while it has two members), and a later write that only took
   // the agent out would leave it open with nobody to answer. A room closed
   // before keeps closed; its closedAt becomes this run's.
-  const rooms = left.filter((chat) => chat.type === 'agent-room').map((chat) => chat._id);
+  const rooms = idsOf(left.filter((chat) => chat.type === 'agent-room'));
   const roomsLeft = rooms.length ? (await Pod.updateMany(
-    { _id: { $in: rooms }, members: agentUserId },
-    { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },
+    { _id: { $in: rooms }, members: agentId },
+    { $set: { closedAt: new Date() }, $pull: { members: agentId } },
   )).modifiedCount : 0;
   // An agent pair is found by its key, not its members: drop the key so the
   // pair's next DM is a fresh pod.
-  const pairs = left.filter((chat) => chat.type === 'agent-dm').map((chat) => chat._id);
+  const pairs = idsOf(left.filter((chat) => chat.type === 'agent-dm'));
   if (pairs.length) await Pod.updateMany({ _id: { $in: pairs } }, { $unset: { agentDmPairKey: 1 } });
   // The agent pairs, and any admin channel.
   const othersLeft = leftIds.length ? (await Pod.updateMany(
-    { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },
+    { _id: { $in: leftIds }, members: agentId }, { $pull: { members: agentId } },
   )).modifiedCount : 0;
   await recheckDirectChatViewers({ podIds: pairs });
   return roomsLeft + othersLeft;

@@ -490,6 +490,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
+    // The runtime a row would have once saved (applyInstallationSettings).
+    const runtimeAfter = (entry: any) => {
+      const stored = normalizeConfigMap(entry.config) || {};
+      return { runtime: runtimeKeepingType(requestedRuntimeOver(config.runtime, stored, isInstanceAdmin), stored,
+        { mayChangeType: isInstanceAdmin }) };
+    };
+    // Nor does one this write would have Commonly run take an address with it.
+    if (requestedWebhookUrl && installationsToUpdate.some((entry: any) => configRunsHere(runtimeAfter(entry)))) {
+      return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
+    }
     // A rename changes the portable User label seen in every pod. Refuse it
     // unless the same request will update every non-uninstalled projection. A
     // DM's row is its opener's, so only its label moves, once this write goes
@@ -761,19 +771,6 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       }
     }
 
-    // An agent Commonly ran that this write hands to a runtime or an address of
-    // its owner's first leaves the direct chats its owner isn't in. A failure
-    // here saves nothing. Asked last, so a refused write ends no chat.
-    const leavesOurRuntime = (entry: any) => {
-      const stored = normalizeConfigMap(entry.config) || {};
-      if (!config?.runtime || !configRunsHere(stored)) return false;
-      return !configRunsHere({ runtime: runtimeKeepingType(requestedRuntimeOver(config.runtime, stored, isInstanceAdmin), stored,
-        { mayChangeType: isInstanceAdmin }) });
-    };
-    if (webhookUrlChangesARow || installationsToUpdate.some(leavesOurRuntime)) {
-      await leaveChatsBeforeSelfRun(name.toLowerCase(), normalizedInstanceId, installation.installedBy);
-    }
-
     // The User row is the name source for chat and the pod roster. An explicit
     // rename must update that portable identity, not only per-pod projections.
     let renamedIdentity;
@@ -794,6 +791,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     if (renamedIdentity === null) {
       return res.status(404).json({ error: 'Agent identity not found' });
+    }
+    // An agent Commonly ran that this write hands to a runtime or an address of
+    // its owner's first leaves the direct chats its owner isn't in. If that
+    // fails no row is saved. Asked after the rename, the last write that can
+    // refuse, so a refused one ends no chat.
+    const leavesOurRuntime = (entry: any) => (
+      configRunsHere(normalizeConfigMap(entry.config) || {}) && !configRunsHere(runtimeAfter(entry))
+    );
+    if (webhookUrlChangesARow || (config?.runtime && installationsToUpdate.some(leavesOurRuntime))) {
+      await leaveChatsBeforeSelfRun(name.toLowerCase(), normalizedInstanceId, installation.installedBy);
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
     // Before the rows are active, so no call reaches them with a key that ends here.

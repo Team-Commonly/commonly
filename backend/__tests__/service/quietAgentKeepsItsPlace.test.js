@@ -61,9 +61,11 @@ const joinPod = async (extra = {}, { member = true } = {}) => {
     displayName: 'Maya Claude', version: '1.0.0', ...extra,
   });
 };
-const issueKey = async (installation) => (
-  await tokens.issueRuntimeTokenForAgent(agentUser, 'CLI key', installation, { ownerUserId: maya })
+const issueKey = async (installation, issuer = {}) => (
+  await tokens.issueRuntimeTokenForAgent(agentUser, 'CLI key', installation, { ownerUserId: maya, ...issuer })
 ).token;
+// A hosted agent's one key is our own worker's.
+const issueWorkerKey = (installation) => issueKey(installation, { forOurWorker: true });
 const markStale = (...rows) => AgentInstallation.updateMany(
   { _id: { $in: rows.map((row) => row._id) } },
   { $set: { status: 'stale', staleSince: new Date(Date.now() - 13 * DAY) } },
@@ -205,7 +207,7 @@ describe('a quiet agent keeps its key and its place', () => {
     const runtime = { runtimeType: 'hosted' };
     const home = await joinPod({ config: { runtime } });
     const room = await joinPod({ config: { runtime, autoJoinSource: hostedRuntime.AGENT_ROOM_AUTO_JOIN_SOURCE } });
-    const token = await issueKey(home);
+    const token = await issueWorkerKey(home);
     await markStale(room);
     await AgentInstallation.uninstall(AGENT, home.podId, 'default');
     expect(await hostedRuntime.retireHostedRoomRows(AGENT, 'default', maya)).toBe(1);
@@ -1196,7 +1198,7 @@ describe('a quiet agent keeps its key and its place', () => {
 
   test('a hosted agent past its owner\'s cap stays quiet', async () => {
     const row = await joinPod({ config: { runtime: { runtimeType: 'hosted' } } });
-    const token = await issueKey(row);
+    const token = await issueWorkerKey(row);
     await markStale(row);
     const cap = jest.spyOn(hostedRuntime, 'resumeCapRefusal').mockResolvedValue({ code: 'hosted_agent_cap' });
 

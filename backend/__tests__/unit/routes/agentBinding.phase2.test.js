@@ -989,6 +989,16 @@ describe('runtime-token mint', () => {
     expect(res.body.code).toBe('token_exists');
   });
 
+  it('a rotation refused because Commonly runs the agent leaves its key working', async () => {
+    await adopt(DAEMON_A);
+    const first = await mint(DAEMON_A);
+    await AgentInstallation.updateOne({ agentName: 'wren-test' }, { $set: { config: { runtime: { runtimeType: 'hosted' } } } });
+    const res = await mint(DAEMON_A, { rotate: true });
+    expect([res.status, res.body.code]).toEqual([409, 'in_process_agent_no_token']);
+    expect((await AgentCredential.findOne({ tokenHash: hash(first.body.token) }).lean()).status).toBe('active');
+    expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(1);
+  });
+
   it('rotate:true revokes the ledger row and clears both legacy stores', async () => {
     await adopt(DAEMON_A);
     const first = await mint(DAEMON_A);

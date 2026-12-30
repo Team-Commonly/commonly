@@ -17,6 +17,7 @@ const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry
 const AgentEventService = require('../../services/agentEventService');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { leaveChatsBeforeSelfRun } = require('../../services/hostedAgentChats');
+const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const { postToPublicAddress } = require('../../services/outboundUrlGuard');
 
@@ -242,13 +243,106 @@ describe('an agent Commonly runs', () => {
     expect([res.status, res.body.code]).toEqual([409, 'webhook_agent_not_hosted']);
   });
 
-  it('leaves again if Commonly ran it once more in between', async () => {
+  it.each([
+    ['an install', () => AgentInstallation.install(NAME, home._id, {
+      version: '1.0.0', config: HOSTED, scopes: [], installedBy: owner._id, instanceId: 'default', displayName: 'Maya helper',
+    })],
+    ['a status write', () => AgentInstallation.updateOne({ podId: home._id }, { $set: { status: 'active' } })],
+  ])('leaves again if %s had Commonly run it once more in between', async (_how, bringBack) => {
     await endHosting();
     expect((await mint(mine)).status).toBe(200);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).hostedChatsLeftAt).toBeTruthy();
+    await bringBack();
     const later = await pod([friend, bot], { type: 'agent-room' });
-    await row(await pod([owner, bot]), owner, { status: 'uninstalled' });
+    await endHosting();
     await leaveChatsBeforeSelfRun(NAME, 'default', owner._id);
     expect(await holds(later)).toBe(false);
+  });
+
+  it('leaves again if it came back and ended while it was leaving', async () => {
+    await endHosting();
+    let later;
+    const real = Pod.updateMany.bind(Pod);
+    jest.spyOn(Pod, 'updateMany').mockImplementationOnce(async (...args) => {
+      await AgentInstallation.updateOne({ podId: home._id }, { $set: { status: 'active' } });
+      later = await pod([friend, bot], { type: 'agent-room' });
+      await endHosting();
+      return real(...args);
+    }).mockImplementation(real);
+    await leaveChatsBeforeSelfRun(NAME, 'default', owner._id);
+    expect(await holds(later)).toBe(true);
+    await leaveChatsBeforeSelfRun(NAME, 'default', owner._id);
+    expect(await holds(later)).toBe(false);
+  });
+
+  it('keeps its chats when the same save is refused for its name', async () => {
+    await endHosting();
+    await AgentIdentityService.getOrCreateAgentUser('taken-helper', { instanceId: 'default', displayName: 'Taken' });
+    const own = await pod([owner, bot]);
+    await row(own, owner, { config: OWN });
+    const save = (displayName) => send('patch', `/pods/${own._id}/agents/${NAME}`, {
+      displayName, config: { runtime: { webhookUrl: HOOK } },
+    });
+    const res = await save('Taken');
+    expect([res.status, res.body.code]).toEqual([409, 'agent_display_name_taken']);
+    await expectStayed();
+    expect(await AgentInstallation.countDocuments({ 'config.runtime.webhookUrl': HOOK })).toBe(0);
+    expect((await save('Maya two')).status).toBe(200);
+    await expectLeft();
+  });
+
+  it('takes no address in the save that has Commonly run it', async () => {
+    await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
+    await AgentInstallation.updateOne({ podId: home._id }, { $set: { config: OWN } });
+    const res = await send('patch', `/pods/${home._id}/agents/${NAME}`, {
+      config: { runtime: { runtimeType: 'hosted', webhookUrl: HOOK } },
+    });
+    expect([res.status, res.body.code]).toEqual([409, 'hosted_agent_no_webhook']);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).config.runtime).toEqual(OWN.runtime);
+  });
+
+  it('gives no session key when it can\'t leave, and a second try finishes', async () => {
+    await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
+    const session = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
+      instanceId: 'maya-mac', ownerUserId: String(owner._id),
+    });
+    const at = { agentName: 'claude-code', instanceId: 'maya-mac' };
+    const ran = await pod([owner, session]);
+    const own = await pod([owner, session], { type: 'agent-room' });
+    const guest = await pod([friend, session], { type: 'agent-room' });
+    await row(ran, owner, { ...at, status: 'uninstalled' });
+    await row(own, owner, { ...at, config: { autoJoinSource: 'agent-room-create' } });
+    await row(guest, friend, { ...at, config: { autoJoinSource: 'agent-room-create' } });
+    const target = await pod([owner]);
+    const attach = () => send('post', '/admin/agents/claude-code/session-token', { podId: String(target._id), instanceId: 'maya-mac' });
+    const inChat = async (chat) => (await Pod.findById(chat._id).lean()).members.map(String).includes(String(session._id));
+
+    const real = Pod.updateMany.bind(Pod);
+    jest.spyOn(Pod, 'updateMany').mockImplementationOnce(() => { throw new Error('store down'); }).mockImplementation(real);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await attach()).status).toBe(500);
+    expect((await User.findById(session._id).lean()).agentRuntimeTokens || []).toHaveLength(0);
+    expect(await AgentInstallation.exists({ podId: target._id })).toBeNull();
+
+    const res = await attach();
+    expect(res.status).toBe(200);
+    expect(res.body.token).toMatch(/^cm_agent_/);
+    expect([await inChat(own), await inChat(guest)]).toEqual([true, false]);
+  });
+
+  it('keeps its worker\'s key when its owner asks for a new one', async () => {
+    await AgentInstallation.updateOne({ podId: home._id }, { $set: { config: WORKER } });
+    const issued = await issueRuntimeTokenForAgent(
+      await User.findById(bot._id), 'worker', await AgentInstallation.findOne({ podId: home._id }),
+      { ownerUserId: owner._id, forOurWorker: true },
+    );
+    expect(issued.token).toMatch(/^cm_agent_/);
+    const keys = async () => (await User.findById(bot._id).lean()).agentRuntimeTokens.map((key) => key.tokenHash);
+    const before = await keys();
+    const res = await mint(home, { label: 'x', force: true });
+    expect([res.status, res.body.code]).toEqual([409, 'in_process_agent_no_token']);
+    expect(before).toHaveLength(1);
+    expect(await keys()).toEqual(before);
   });
 
   it('does nothing to an agent Commonly never ran', async () => {

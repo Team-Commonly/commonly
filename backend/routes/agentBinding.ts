@@ -33,6 +33,7 @@ const AgentCredential = require('../models/AgentCredential');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   getRuntimeTokenHashesForAgent,
+  InProcessAgentTokenRefused,
   readRuntimeTokens,
   revokeRuntimeTokensRead,
   runsInProcess,
@@ -539,6 +540,8 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
     const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
       && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
     if (hasToken) {
+      // Refused before anything is revoked: the key there may be our worker's.
+      if (await runsInProcess(agentUser, null)) throw new InProcessAgentTokenRefused();
       // The keys this rotation may end are the ones there before its last
       // check. A rotation that stalls after the check ends only those, so a
       // key the new owner made after a handover stays (F659).

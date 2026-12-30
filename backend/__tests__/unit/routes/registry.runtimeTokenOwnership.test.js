@@ -83,6 +83,7 @@ jest.mock('../../../routes/registry/helpers', () => ({
 const mockRevoke = jest.fn().mockResolvedValue([]);
 const mockRevokeOne = jest.fn().mockResolvedValue(undefined);
 const mockIssue = jest.fn().mockResolvedValue({ token: 'cm_agent_new' });
+const mockRunsHere = jest.fn().mockResolvedValue(false);
 const mockIssueUser = jest.fn().mockResolvedValue({ token: 'cm_user_existing', scopes: [], existing: true });
 jest.mock('../../../routes/registry/tokens', () => ({
   normalizeScopes: jest.fn((s) => s || []),
@@ -96,6 +97,8 @@ jest.mock('../../../routes/registry/tokens', () => ({
   revokeRuntimeTokenEverywhere: (...args) => mockRevokeOne(...args),
   issueRuntimeTokenForAgent: (...args) => mockIssue(...args),
   issueUserTokenForInstallation: (...args) => mockIssueUser(...args),
+  runsInProcess: (...args) => mockRunsHere(...args),
+  InProcessAgentTokenRefused: class extends Error { code = 'in_process_agent_no_token'; },
 }));
 
 const Pod = require('../../../models/Pod');
@@ -160,6 +163,15 @@ describe('minting a runtime token needs the sole-installer rule, not pod members
     expect(res.status).toBe(200);
     expect(mockRevoke).toHaveBeenCalledTimes(1);
     expect(mockIssue).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['runtime-tokens', 'provision'])('a rotation through %s refused because Commonly runs the agent revokes nothing', async (path) => {
+    mockInstalls = [install('user-a', 'pod-a')];
+    mockRunsHere.mockResolvedValueOnce(true);
+    const res = await request(server).post(`/api/registry/pods/pod-a/agents/quire/${path}`).send({ force: true });
+    expect([res.status, res.body.code]).toEqual([409, 'in_process_agent_no_token']);
+    expect(mockRevoke).not.toHaveBeenCalled();
+    expect(mockIssue).not.toHaveBeenCalled();
   });
 
   test('minting labels the identity with the pod in view (F730)', async () => {

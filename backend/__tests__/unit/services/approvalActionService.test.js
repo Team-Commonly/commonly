@@ -11,12 +11,13 @@
 const mockApprovalFindById = jest.fn();
 const mockApprovalFindOneAndUpdate = jest.fn();
 const mockApprovalCreate = jest.fn();
+const mockLeaveChats = jest.fn(async () => undefined);
 // Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
 jest.mock('../../../services/hostedAgentChats', () => ({
   commonlyRunsAgent: jest.fn(async () => false),
   hasWebhookAddress: jest.fn(async () => false),
   leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
-  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: (...args) => mockLeaveChats(...args),
   HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
 }));
 jest.mock('../../../models/ApprovalAction', () => ({
@@ -422,9 +423,28 @@ describe('approved connect_local_agent execution — the seat, never the token',
     // F722: the owner goes in the installer ledger before the install write.
     expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER, 'pod-1');
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
+    // And the agent has left the direct chats its owner isn't in.
+    expect(mockLeaveChats).toHaveBeenCalledWith('sams-claude', 'default', OWNER);
+    expect(mockLeaveChats.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     // D1: the executor never mints or returns a credential — the token step
     // stays a human-in-browser act on the connect page.
     expect(JSON.stringify(resolved.executionResult)).not.toMatch(/token/i);
+  });
+
+  test('an agent that can\'t leave its direct chats is not installed, and the card says it failed', async () => {
+    mockApprovalFindById.mockResolvedValue(seatRow());
+    const resolved = seatRow({ status: 'resolved', decision: 'approved' });
+    mockApprovalFindOneAndUpdate.mockResolvedValue(resolved);
+    mockInstallFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mockRegistryGetByName.mockResolvedValue(null);
+    mockRegistryCreate.mockResolvedValue({ latestVersion: '1.0.0' });
+    mockLeaveChats.mockRejectedValueOnce(new Error('store down'));
+
+    const res = await resolveApproval({ approvalId: 'appr-1', callerUserId: OWNER, decision: 'approved' });
+
+    expect(res.status).toBe(200);
+    expect(resolved.executionError).toContain('store down');
+    expect(mockInstallUpsert).not.toHaveBeenCalled();
   });
 
   test('a ledger write that fails installs nothing and reports the failure on the card', async () => {
