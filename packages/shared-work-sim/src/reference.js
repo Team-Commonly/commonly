@@ -20,6 +20,17 @@
  *   personClears  a person who writes clears the count of the agents' wakes
  *   byDelivery    a claim is kept by renewing the very delivery it was made under, and not
  *                 by the turn that gets the same event after it went back
+ *   putsBack      an agent may release a task that it has finished, and the board then shows
+ *                 the notes from before the finish. The random runs leave this out: a
+ *                 release that is sent again looks the same to this server
+ *   leavesTaken   an event doesn't say that a task can start if somebody has claimed that
+ *                 task by the time the event is handed out
+ *   releases      once a person writes to anyone or makes a task, all that it kept back goes
+ *                 out, also what a scheduled turn has read that still runs. With
+ *                 timerReads 'returns' that turn's event has it no longer
+ *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
+ *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
+ *                 again when that turn fails; 'never': a scheduled turn isn't given any
  *
  * A call takes a moment to arrive and to be answered. A restart cuts off the open
  * calls of its server, each before it took effect or after.
@@ -34,7 +45,8 @@ const LIMITS = {
 
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
-  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false,
+  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
+  putsBack = false, leavesTaken = false, releases = false, redeliverMs = LIMITS.redeliverMs,
 } = {}) {
   let now = 0;
   let random;
@@ -100,10 +112,31 @@ function createReference({
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
-  const personWrites = (who) => { if (personClears && who === 'person') woke.length = 0; };
+  const without = (event, news) => { for (const [key, list] of Object.entries(news)) event[key] = event[key].filter((one) => !list.includes(one)); };
+  const personWrites = (who) => {
+    if (who !== 'person') return;
+    if (personClears) woke.length = 0;
+    if (!releases) return;
+    for (const event of events) {
+      if (!event.timer || !event.along || event.state !== 'delivered') continue;
+      keep(event.to, event.along);
+      if (timerReads === 'returns') without(event, event.along);
+      event.along = null;
+    }
+    for (const [to, news] of kept) wake(to, news);
+    kept.clear();
+  };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
+  /** Its turn failed. What it had kept back and read along may not stay with the event. */
+  const goesBack = (event) => {
+    event.state = 'waiting';
+    if (!event.along || !(broken === 'heldLost' || (timerReads === 'returns' && event.timer))) return;
+    without(event, event.along);
+    if (broken !== 'heldLost') keep(event.to, event.along);
+    event.along = null;
+  };
   const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
   /** A careless server only looks whether somebody else holds the task now. */
   const lostBefore = (who, task) => broken === 'lateWrites' && !live(task) && task.state !== 'done'
@@ -150,12 +183,15 @@ function createReference({
     release: async (who, { task: id }) => {
       const task = tasks.get(id);
       const raced = broken === 'releaseRace' && await lastHeldBy(who, task);
-      const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed');
+      const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed')
+        || (putsBack && task.state === 'done' && task.finisher === who);
       if ((!live(task) || task.holder !== who) && !free && !raced && !lostBefore(who, task)) {
         const isOpen = task.state === 'open' || (task.state === 'claimed' && !live(task));
         return (already && isOpen) || broken === 'saysYes' ? { ok: true, held: [] } : no('not held', { heldBy: task.holder });
       }
-      Object.assign(task, { state: 'open', holder: null, until: 0 });
+      Object.assign(task, {
+        state: 'open', holder: null, until: 0, ...(putsBack && task.state === 'done' ? { notesBy: task.olderNotes } : {}),
+      });
       return { ok: true, held: tellMaker(who, task, 'open') };
     },
     block: (who, { task: id }) => {
@@ -179,7 +215,7 @@ function createReference({
       if (task.state === 'done' && broken !== 'finishTwice') return no('done');
       const may = task.by === who || raced || (live(task) && task.holder === who);
       if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
-      Object.assign(task, { state: 'done', holder: null, notesBy: who, finisher: who });
+      Object.assign(task, { state: 'done', holder: null, olderNotes: task.notesBy, notesBy: who, finisher: who });
       for (const next of tasks.values()) {
         if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
         if (next.state === 'claimed' && next.override) continue;
@@ -192,14 +228,18 @@ function createReference({
     poll: async (who) => {
       const page = events.filter((event) => event.to === who && event.state === 'waiting');
       if (broken === 'pollRace') await gap();
-      const fresh = page.find((event) => !event.count);
+      // Somebody's event before the timer's own, when that may not keep what it reads.
+      const fresh = page.find((event) => !event.count && !(timerReads && event.timer))
+        || (timerReads !== 'never' && page.find((event) => !event.count));
       if (fresh && broken !== 'keepsHeld') {
+        fresh.along = kept.get(who);
         for (const [key, list] of Object.entries(kept.get(who) || {})) fresh[key].push(...list);
         kept.delete(who);
       }
       return {
         ok: true,
         events: page.map((event) => {
+          if (leavesTaken && !event.count) event.finished = event.finished.filter((one) => !['claimed', 'done'].includes(tasks.get(one.task).state));
           Object.assign(event, { state: 'delivered', delivery: newId('d'), count: event.count + 1, at: now });
           return {
             event: event.id,
@@ -234,7 +274,7 @@ function createReference({
     },
     handBack: (who, { deliveries }) => {
       const held = deliveries.map((one) => mine(who, one, 'staleHandBack')).filter(Boolean);
-      for (const event of held) event.state = 'waiting';
+      held.forEach(goesBack);
       return { ok: true, returned: held.map((event) => event.id) };
     },
     post: (who, { to, replyTo }) => {
@@ -257,6 +297,7 @@ function createReference({
     schedule: (who, { to }) => {
       if (broken === 'timerIsPerson') woke.length = 0;
       wake(to, {});
+      events.at(-1).timer = true;
       return { ok: true };
     },
     tick: () => {
@@ -268,8 +309,8 @@ function createReference({
         if (task.state === 'claimed' && !live(task) && broken !== 'stuck') Object.assign(task, { state: 'open', holder: null });
       }
       for (const event of events) {
-        if (event.state !== 'delivered' || now - event.at < LIMITS.redeliverMs || givenUp(event)) continue;
-        if (broken !== 'noRedelivery') event.state = 'waiting';
+        if (event.state !== 'delivered' || now - event.at < redeliverMs || givenUp(event)) continue;
+        if (broken !== 'noRedelivery') goesBack(event);
       }
       return { ok: true };
     },
@@ -277,7 +318,7 @@ function createReference({
 
   return {
     limits: {
-      ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
+      ...LIMITS, redeliverMs, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
     },
     start: async ({ seed }) => {
       random = createRandom(seed);

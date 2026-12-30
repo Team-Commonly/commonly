@@ -28,9 +28,8 @@ async function shrink(plan, stillBroken) {
     }
     for (let n = best.steps.length - 1; n >= 0; n -= 1) {
       for (let k = best.steps[n].acts.length - 1; k >= 0; k -= 1) {
-        if (best.steps[n].acts.length > 1) {
-          await attempt(best.steps.map((step, i) => (i === n ? { ...step, acts: step.acts.filter((_, j) => j !== k) } : step)));
-        }
+        // The last one may go too: sometimes only the time that the step takes matters.
+        await attempt(best.steps.map((step, i) => (i === n ? { ...step, acts: step.acts.filter((_, j) => j !== k) } : step)));
       }
     }
   } while (JSON.stringify(best) !== before);

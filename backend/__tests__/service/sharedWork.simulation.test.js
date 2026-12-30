@@ -110,7 +110,9 @@ describe('shared work under faults', () => {
     return rest.map((one) => `${one.rule} round ${one.step}: ${shown(one)}`);
   };
 
-  test.each(seeds)('seed %i', async (seed) => {
+  // A plan from a file runs alone.
+  const random = process.env.SHARED_WORK_PLAN ? test.skip : test;
+  random.each(seeds)('seed %i', async (seed) => {
     const plan = makePlan({
       seed, agents: 2 + (seed % 4), steps, restarts: restartsIn(seed), agentTasks,
     });
@@ -118,12 +120,12 @@ describe('shared work under faults', () => {
   });
 
   // Every agent that is woken for a new task makes one for whoever made it, or for the next agent.
-  (agentTasks ? test : test.skip).each([['back', 2], ['on', 4]])('agents that keep making tasks for each other: %s, %i agents', async (taskLoop, agents) => {
+  (agentTasks ? random : test.skip).each([['back', 2], ['on', 4]])('agents that keep making tasks for each other: %s, %i agents', async (taskLoop, agents) => {
     expect(await run(makePlan({ seed: seeds[0], agents, steps: 0, taskLoop }))).toEqual([]);
   });
 
   // Every agent answers every message, or a few write far too often.
-  test.each([['answers', 2], ['burst', 5]])('agents that keep writing to each other: %s, %i agents', async (talk, agents) => {
+  random.each([['answers', 2], ['burst', 5]])('agents that keep writing to each other: %s, %i agents', async (talk, agents) => {
     expect(await run(makePlan({ seed: seeds[0], agents, steps: 0, talk }))).toEqual([]);
   });
 

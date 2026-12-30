@@ -99,7 +99,8 @@ const HIT_BY_RESTART = { claim: 1, complete: 1, renew: 1, ack: 1, poll: 1 };
  * the agent that made it ('back') or for the next agent ('on'). A reminder of an
  * old task isn't such a wake. `talk` adds one of
  * messages: every agent answers every message ('answers'), or, with no answers, one
- * agent writes to another again and again, and later all write in a ring ('burst').
+ * agent writes to another again and again, a turn that may have read what was kept
+ * back for that one fails, and later all write in a ring ('burst').
  */
 function makePlan({
   seed, agents, steps, restarts = false, alwaysAnswer = false, posts = true,
@@ -225,8 +226,9 @@ const newMemory = () => ({
 
 async function runPlan(plan, server) {
   const agents = Array.from({ length: plan.agents }, (_, n) => ({
-    // `old` is what a process that was replaced still remembers: it may act late.
-    id: `a${n}`, ...newMemory(), old: newMemory(), asleepUntil: 0, onWake: [],
+    // `now` is what its process remembers, and `old` what a process that was replaced
+    // still does: it may act late. An answer goes to the one that asked.
+    id: `a${n}`, now: newMemory(), old: newMemory(), asleepUntil: 0, onWake: [],
   }));
   const history = [];
   const tasks = [];
@@ -287,37 +289,37 @@ async function runPlan(plan, server) {
   const waitsOn = (act) => (tasks.length && act.pick % 3 ? tasks[tasks.length - 1 - (act.pick % Math.min(3, tasks.length))].id : null);
 
   const agentOps = {
-    async createTask(agent, act) {
+    async createTask(agent, act, memory = agent.now) {
       if (tooManyOpen() && !act.anyway) return;
       const others = agents.filter((one) => one !== agent);
       const to = act.to % 6 ? pickFrom(others, { pick: act.to }).id : null;
       // Some come from a source, which can lead to more than one task. A create that is
       // sent again is the same one, with the same title.
       const from = act.pick % 2 ? { source: `s${act.pick % 5}`, title: `errand ${sequence}` } : {};
-      await send(act, 'createTask', agent, agent, { after: waitsOn(act), to, ...from }, () => {});
+      await send(act, 'createTask', agent, memory, { after: waitsOn(act), to, ...from }, () => {});
     },
     /** Closes a task it made, whoever holds it. */
-    async closeOwn(agent, act) {
-      const own = tasks.filter((task) => task.by === agent.id && !agent.done.has(task.id));
+    async closeOwn(agent, act, memory = agent.now) {
+      const own = tasks.filter((task) => task.by === agent.id && !memory.done.has(task.id));
       if (!own.length) return;
       const task = pickFrom(own, act).id;
-      await send(act, 'complete', agent, agent, { task }, (answer) => {
-        if (answer.ok || answer.reason === 'done') isDone(agent, task);
+      await send(act, 'complete', agent, memory, { task }, (answer) => {
+        if (answer.ok || answer.reason === 'done') isDone(memory, task);
       });
     },
-    async poll(agent, act) {
-      await send(act, 'poll', agent, agent, {}, (answer) => {
+    async poll(agent, act, memory = agent.now) {
+      await send(act, 'poll', agent, memory, {}, (answer) => {
         for (const event of answer.events || []) {
-          agent.events.set(event.event, event.delivery);
-          agent.handoffs.push(...event.handoffs);
+          memory.events.set(event.event, event.delivery);
+          memory.handoffs.push(...event.handoffs);
         }
       });
     },
-    async renew(agent, act, memory = agent) {
+    async renew(agent, act, memory = agent.now) {
       const deliveries = heldBy(memory);
       if (deliveries.length) await send(act, 'renew', agent, memory, { deliveries }, () => {});
     },
-    async claim(agent, act, memory = agent, only = null) {
+    async claim(agent, act, memory = agent.now, only = null) {
       // Mostly work that is still open, sometimes a task it doesn't know is done.
       const open = tasks.filter((task) => !memory.done.has(task.id) && (!task.known || act.pick % 5 === 0));
       if (!open.length) return;
@@ -329,16 +331,16 @@ async function runPlan(plan, server) {
       });
     },
     /** Claims a task it believes it has, as a turn does to keep it. */
-    async reclaim(agent, act, memory = agent) {
+    async reclaim(agent, act, memory = agent.now) {
       if (memory.tasks.size) await agentOps.claim(agent, act, memory, pickFrom([...memory.tasks], act));
     },
-    async note(agent, act, memory = agent) {
+    async note(agent, act, memory = agent.now) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       // Told it no longer holds the task, the agent stops working on it.
       await send(act, 'note', agent, memory, { task }, (answer) => { if (!answer.held) memory.tasks.delete(task); });
     },
-    async complete(agent, act, memory = agent) {
+    async complete(agent, act, memory = agent.now) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       await send(act, 'complete', agent, memory, { task }, (answer) => {
@@ -346,30 +348,30 @@ async function runPlan(plan, server) {
         if (answer.ok || answer.reason === 'done') isDone(memory, task);
       });
     },
-    async release(agent, act, memory = agent) {
+    async release(agent, act, memory = agent.now) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       await send(act, 'release', agent, memory, { task }, () => { memory.tasks.delete(task); });
     },
-    async block(agent, act, memory = agent) {
+    async block(agent, act, memory = agent.now) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       await send(act, 'block', agent, memory, { task }, () => { memory.tasks.delete(task); });
     },
     /** Claims the last task that `from` made, and releases or blocks it at once. */
-    async giveUp(agent, act) {
+    async giveUp(agent, act, memory = agent.now) {
       const task = tasks.filter((one) => one.by === agents[act.from % agents.length].id && !one.known).at(-1);
       if (!task || task.by === agent.id) return;
-      await agentOps.claim(agent, act, agent, task.id);
-      const pick = [...agent.tasks].indexOf(task.id);
-      if (pick >= 0) await agentOps[act.what](agent, { ...act, pick });
+      await agentOps.claim(agent, act, memory, task.id);
+      const pick = [...memory.tasks].indexOf(task.id);
+      if (pick >= 0) await agentOps[act.what](agent, { ...act, pick }, memory);
     },
-    async setNotes(agent, act, memory = agent) {
+    async setNotes(agent, act, memory = agent.now) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       await send(act, 'setNotes', agent, memory, { task }, (answer) => { if (!answer.ok) memory.tasks.delete(task); });
     },
-    async ack(agent, act, memory = agent) {
+    async ack(agent, act, memory = agent.now) {
       const held = heldBy(memory);
       if (!held.length) return;
       const one = pickFrom(held, act);
@@ -378,54 +380,53 @@ async function runPlan(plan, server) {
         if (!act.checkpoint && memory.events.get(one.event) === one.delivery) memory.events.delete(one.event);
       });
     },
-    async checkpointAll(agent, act) {
-      for (const one of heldBy(agent)) await send(act, 'ack', agent, agent, { ...one, checkpoint: true }, () => {});
+    async checkpointAll(agent, act, memory = agent.now) {
+      for (const one of heldBy(memory)) await send(act, 'ack', agent, memory, { ...one, checkpoint: true }, () => {});
     },
-    async handBack(agent, act, memory = agent) {
+    async handBack(agent, act, memory = agent.now) {
       const deliveries = heldBy(memory);
       if (!deliveries.length) return;
       memory.events.clear();
       await send(act, 'handBack', agent, memory, { deliveries }, () => {});
     },
-    async post(agent, act) {
+    async post(agent, act, memory = agent.now) {
       const others = agents.filter((one) => one !== agent);
-      await send(act, 'post', agent, agent, { to: pickFrom(others, { pick: act.to }).id, replyTo: null }, () => {});
+      await send(act, 'post', agent, memory, { to: pickFrom(others, { pick: act.to }).id, replyTo: null }, () => {});
     },
-    async answer(agent, act) {
-      const handoff = agent.handoffs.shift();
+    async answer(agent, act, memory = agent.now) {
+      const handoff = memory.handoffs.shift();
       if (!handoff || handoff.from === 'person') return;
-      await send(act, 'post', agent, agent, { to: handoff.from, replyTo: handoff.message }, () => {});
+      await send(act, 'post', agent, memory, { to: handoff.from, replyTo: handoff.message }, () => {});
     },
     /** Sends again a request that got no answer, after whatever has happened since. */
-    async retry(agent, act) {
-      if (!agent.unsure.length) return;
-      const [one] = agent.unsure.splice(act.pick % agent.unsure.length, 1);
-      await send(act, one.op, agent, agent, one.args, one.hear, one.request);
+    async retry(agent, act, memory = agent.now) {
+      if (!memory.unsure.length) return;
+      const [one] = memory.unsure.splice(act.pick % memory.unsure.length, 1);
+      await send(act, one.op, agent, memory, one.args, one.hear, one.request);
     },
     /** Looks at the board while others are writing to it. */
     async look(agent, act) {
       await record(act.server, 'board', agent.id, {});
     },
     /** Its hold ran out: it still writes, while another agent claims the task. */
-    async meet(agent, act) {
-      if (!agent.tasks.size) return;
+    async meet(agent, act, memory = agent.now) {
+      if (!memory.tasks.size) return;
       const other = pickFrom(agents.filter((one) => one !== agent), { pick: act.with });
-      const last = { ...act, pick: agent.tasks.size - 1 };
-      const id = [...agent.tasks].at(-1);
+      const last = { ...act, pick: memory.tasks.size - 1 };
+      const id = [...memory.tasks].at(-1);
       const after = async (turns, work) => {
         for (let n = 0; n < turns; n += 1) await null;
         await work();
       };
       await Promise.all([
-        after(act.delays[0], () => agentOps[act.late](agent, last, agent, id)),
-        after(act.delays[1], () => agentOps.claim(other, { ...act, server: 1 - act.server }, other, id)),
+        after(act.delays[0], () => agentOps[act.late](agent, last, memory, id)),
+        after(act.delays[1], () => agentOps.claim(other, { ...act, server: 1 - act.server }, other.now, id)),
       ]);
     },
     /** The process dies and a new one starts with nothing. The old one may still be running. */
     async restart(agent) {
-      const { events, tasks: held, done, unsure } = agent;
-      agent.old = { events, handoffs: [], tasks: held, done, unsure };
-      Object.assign(agent, newMemory());
+      agent.old = agent.now;
+      agent.now = newMemory();
     },
     /** The replaced process, or a turn that ran far too long, finishes its last act. */
     async late(agent, act) {
@@ -437,7 +438,7 @@ async function runPlan(plan, server) {
      * memory, before it polls: that is `onWake`, in order.
      */
     async sleep(agent, act) {
-      if (!agent.tasks.size && !agent.events.size) return;
+      if (!agent.now.tasks.size && !agent.now.events.size) return;
       agent.asleepUntil = time + act.ms;
       agent.onWake = act.onWake;
     },
@@ -513,7 +514,7 @@ async function runPlan(plan, server) {
             seen.add(task.id);
             await record(0, 'claim', agent.id, { task: task.id, override: false });
             const done = await record(0, 'complete', agent.id, { task: task.id });
-            if (done.ok) isDone(agent, task.id);
+            if (done.ok) isDone(agent.now, task.id);
             const to = plan.taskLoop === 'back' ? task.by : agents[(at + 1) % agents.length].id;
             await record(0, 'createTask', agent.id, { after: null, to });
           }
@@ -554,6 +555,15 @@ async function runPlan(plan, server) {
       // more than all may wake each other, with no pair over its own limit.
       // The server's timer wakes the last agent in the middle: that is no person.
       for (let n = 0; n < 7; n += 1) await turn(LOOP.turn, [[0, 1]], n === 4 && agents.at(-1));
+      // It wakes the second agent too, which may read what was kept back for it. That
+      // turn fails: it hands everything back, or it goes silent for good.
+      await runStep(LOOP.turn, async () => {
+        await record(0, 'schedule', 'server', { to: agents[1].id });
+        const { events = [] } = await record(0, 'poll', agents[1].id, {});
+        const deliveries = events.map(({ event, delivery }) => ({ event, delivery }));
+        if (deliveries.length && plan.seed % 2) await record(0, 'handBack', agents[1].id, { deliveries });
+      });
+      await runStep(11 * MINUTE, () => record(0, 'tick', 'server', {}));
       const ring = agents.map((_, from) => [from, (from + 1) % agents.length]);
       for (let n = 0; n < 4; n += 1) await turn(n ? LOOP.turn : 6 * MINUTE, ring);
       for (let n = 0; n < LOOP.quiet; n += 1) await turn(LOOP.turn, []);
@@ -574,20 +584,30 @@ async function runPlan(plan, server) {
     faults = false;
     history.push({ step, time, op: 'calm', who: 'world', args: {}, start: sequence += 1, end: sequence += 1, answer: { ok: true } });
     const calm = { server: 0, delay: 0, net: 'ok', pick: 0 };
-    const rounds = 30 + tasks.length + (plan.alwaysAnswer ? 60 : 0);
+    // Quiet has to last longer than anything the server may still be waiting for: a
+    // delivery that nobody answered, or a claim that has to run out.
+    const { redeliverMs = 0, leaseMs = 0 } = server.limits || {};
+    const enough = Math.max(4, 1 + Math.ceil(Math.max(redeliverMs, leaseMs) / (11 * MINUTE)));
+    const rounds = 30 + 3 * (enough - 4) + tasks.length + (plan.alwaysAnswer ? 60 : 0);
     let quiet = 0;
     let written = false;
-    for (let n = 0; n < rounds && quiet < 4; n += 1) {
+    for (let n = 0; n < rounds && quiet < enough; n += 1) {
       const before = history.length;
+      // The board says what is left to do: an agent may have put a task back that it had
+      // finished. The last requests that can do so are sent in the first of these rounds.
+      if (n < 2) {
+        const { tasks: rows = [] } = history.findLast(({ op, who }) => op === 'board' && who === 'person')?.answer || {};
+        for (const task of tasks) if (rows.some((row) => row.task === task.id && row.state !== 'done')) task.known = false;
+      }
       // Once it is quiet, a person writes to every agent. Whatever a server held
       // back until somebody writes has to arrive after this.
-      const write = quiet === 3 && !written && plan.posts !== false;
+      const write = quiet === enough - 1 && !written && plan.posts !== false;
       await runStep(11 * MINUTE, async () => {
         await record(0, 'tick', 'server', {});
         if (n === 0) {
           for (const agent of agents) {
             await wakeUp(agent, calm);
-            for (let left = agent.unsure.length; left; left -= 1) await agentOps.retry(agent, calm);
+            for (let left = agent.now.unsure.length; left; left -= 1) await agentOps.retry(agent, calm);
           }
         }
         if (write) {
@@ -598,21 +618,21 @@ async function runPlan(plan, server) {
           await agentOps.poll(agent, calm);
           for (const task of tasks.filter((one) => !one.known)) {
             const answer = await record(0, 'claim', agent.id, { task: task.id, override: false });
-            if (answer.ok) agent.tasks.add(task.id);
-            if (answer.reason === 'done') isDone(agent, task.id);
+            if (answer.ok) agent.now.tasks.add(task.id);
+            if (answer.reason === 'done') isDone(agent.now, task.id);
           }
-          for (let tries = agent.tasks.size; tries && agent.tasks.size; tries -= 1) await agentOps.complete(agent, calm);
-          if (plan.alwaysAnswer) while (agent.handoffs.length) await agentOps.answer(agent, calm);
-          for (const event of [...agent.events.keys()]) {
-            await record(0, 'ack', agent.id, { event, delivery: agent.events.get(event), checkpoint: false });
-            agent.events.delete(event);
+          for (let tries = agent.now.tasks.size; tries && agent.now.tasks.size; tries -= 1) await agentOps.complete(agent, calm);
+          if (plan.alwaysAnswer) while (agent.now.handoffs.length) await agentOps.answer(agent, calm);
+          for (const [event, delivery] of [...agent.now.events]) {
+            await record(0, 'ack', agent.id, { event, delivery, checkpoint: false });
+            agent.now.events.delete(event);
           }
         }
       });
       const busy = history.slice(before).some(({ op, answer }) => (op === 'poll' && answer.events?.length) || (op === 'complete' && answer.ok));
       quiet = busy ? 0 : quiet + 1;
     }
-    history.push({ step, time, op: 'end', who: 'world', args: { quiet: quiet >= 4 }, start: sequence += 1, end: sequence += 1, answer: { ok: true } });
+    history.push({ step, time, op: 'end', who: 'world', args: { quiet: quiet >= enough }, start: sequence += 1, end: sequence += 1, answer: { ok: true } });
   } finally {
     await server.stop();
   }

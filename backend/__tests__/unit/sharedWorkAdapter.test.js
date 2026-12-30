@@ -15,6 +15,13 @@ describe('which tasks a text says are new, for the shared-work simulation', () =
     expect(newTasksIn(moved('claimed'))).toEqual([]);
   });
 
+  it('finds the task that was made also above an offer of other work', () => {
+    const offer = '[The kernel found unclaimed work in this pod — 1 pending, unassigned:]\n\n- TASK-001 — [P2] errand';
+    expect(newTasksIn(offer)).toEqual([]);
+    expect(newTasksIn(`[The board moved in this pod — TASK-002 was created: errand.]\n\n${offer}`)).toEqual(['TASK-002']);
+    expect(newTasksIn(`[The board moved in this pod — 3 changes since your last wake, most recent: TASK-002 created.]\n\n${offer}`)).toBeUndefined();
+  });
+
   it('says nothing when the text covers several changes', () => {
     expect(newTasksIn('[The board moved in this pod — 3 changes since your last wake, most recent: TASK-002 created.]')).toBeUndefined();
   });

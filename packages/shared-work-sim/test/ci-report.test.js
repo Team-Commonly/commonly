@@ -1,5 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { report } = require('../ci-report');
 
 const plants = { type: 'plants', names: ['one', 'fix'], rules: ['C1', 'D3'], unproven: ['D3'], every: true };
@@ -75,4 +79,24 @@ test('a plant that waits for its code is a problem once its bug is no longer see
   assert.deepEqual(problems(20, 'never told'), []);
   assert.match(problems(20, 'told twice')[0], /^one is not planted, yet D3 .* under another name/);
   assert.deepEqual(problems(5, 'told twice'), []);
+});
+
+test('the command reads the results of every part, and fails when there is a problem', (t) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sim-report-'));
+  t.after(() => fs.rmSync(folder, { recursive: true }));
+  const put = (part, lines) => {
+    fs.mkdirSync(path.join(folder, part), { recursive: true });
+    fs.writeFileSync(path.join(folder, part, 'results.ndjson'), lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  };
+  const command = () => {
+    const { GITHUB_STEP_SUMMARY, ...env } = process.env;
+    return spawnSync(process.execPath, [path.join(__dirname, '..', 'ci-report.js'), folder], { env, encoding: 'utf8' });
+  };
+  put('plants-1/deep', [plants, one, fix]);
+  put('seeds', [runs, run]);
+  const good = command();
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(good.stdout, report([plants, one, fix, runs, run]).page);
+  put('plants-1/deep', [plants, { ...one, ok: false }, fix]);
+  assert.equal(command().status, 1);
 });

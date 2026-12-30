@@ -15,8 +15,9 @@ const CORRECT = [
   {}, { reminds: true }, { reminds: 3 }, { finishAgain: true }, { heldUnsaid: true }, { personClears: true },
   { folds: true }, { folds: 'newest' }, { folds: true, reminds: 3 },
   { closesLate: true }, { already: true }, { claimOnce: true }, { sameCreate: true }, { byDelivery: true },
+  { timerReads: 'never' }, { timerReads: 'returns' }, { leavesTaken: true }, { releases: true }, { releases: true, timerReads: 'returns' },
   {
-    reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest', closesLate: true, already: true, claimOnce: true, sameCreate: true, byDelivery: true,
+    reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest', closesLate: true, already: true, claimOnce: true, sameCreate: true, byDelivery: true, timerReads: 'returns', leavesTaken: true, releases: true,
   },
 ];
 const LOOPS = [[2, { taskLoop: 'back' }], [4, { taskLoop: 'on' }], [5, { taskLoop: 'on' }],
@@ -67,6 +68,15 @@ test('E1 and E2 catch agents that answer each other without a limit', async () =
   assert.deepEqual(burst, ['E2 a_ woke a_ _ times in _ ms by messages alone', 'E2 agents woke each other _ times in _ ms by messages alone']);
   // A scheduled run clears no count, whoever it is for.
   for (const agents of [2, 5]) assert.deepEqual(await rulesFor(agents, 'burst', 'timerIsPerson'), ['E2 a_ woke a_ _ times in _ ms by messages alone'], `${agents} agents`);
+});
+
+test('H1 catches held news that is lost because the scheduled turn that read it failed', async () => {
+  for (let seed = 1; seed <= 10; seed += 1) {
+    const plan = makePlan({ seed, agents: 2 + (seed % 4), steps: 0, talk: 'burst' });
+    const { broken } = await simulate(plan, () => createReference({ broken: 'heldLost' }));
+    assert.deepEqual([...new Set(broken.map((one) => one.rule))], ['H1'], `seed ${seed}`);
+    assert.match(broken[0].text, /was lost with a turn that failed/);
+  }
 });
 
 for (const [agents, taskLoop] of [[2, 'back'], [5, 'on']]) {

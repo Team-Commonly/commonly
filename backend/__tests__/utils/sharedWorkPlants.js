@@ -26,6 +26,19 @@ const PARKED = 'services/parkedMentionService.ts';
 
 const LEASE_CHECK = "const lease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });";
 const NO_REFUSAL = '{ refusal: null, overridesHolder: null }';
+/** For `newTaskTwice`. */
+const ENQUEUE_TWICE = [WAKES, '        await AgentEventService.enqueue({\n          agentName,\n          instanceId,\n          podId: normalizedPodId,\n          type: eventType,', `        for (let n = ${on('newTaskTwice')} && kind === 'created' ? 2 : 1; n; n -= 1) await AgentEventService.enqueue({
+          agentName,
+          instanceId,
+          podId: normalizedPodId,
+          type: eventType,`];
+/** For `taskLimit`: counts a wake for a new task before it joins a waiting one, which starts at `join`. */
+const countNewTasks = (join) => [
+  [WAKES, join, `        const wokenBy = ${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')} && kind === 'created' && actorKey ? actorKey : null;
+        if (wokenBy && await overLimit(agentName, instanceId)) return true;
+${join}`, 0],
+  [WAKES, '            // See choice 3: an unknown actor is priced as an agent.', '            ...(wokenBy ? { wokenBy } : {}),\n            // See choice 3: an unknown actor is priced as an agent.'],
+];
 
 /**
  * name -> {
@@ -40,7 +53,8 @@ const NO_REFUSAL = '{ refusal: null, overridesHolder: null }';
  *   over   the stand-in that this bug is planted in
  *   needs  [file, words in it]: the code this plant is about. Without it there is
  *          nothing to plant a bug in, so the plant waits until the code is here
- *   versions  [{ needs, edits }], where the same code may be in one place or another
+ *   versions  [{ needs, edits }], where the same code may be in one place or another. The
+ *          last one may leave `needs` out: then its text has to be found if no other is here
  *   until  [promise, words of its report]: what the simulation reports for as long as
  *          the code isn't here. Once it no longer does, the code has probably come
  *          under another name, and ci-report.js fails until `needs` says which
@@ -123,6 +137,11 @@ const PLANTS = {
       [RENEWAL, 'row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,', `${on('renewalCap')} ? Infinity : row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,`],
     ],
   },
+  renewalAny: {
+    says: 'renewing any delivery renews every claim of the agent',
+    rules: ['C2'],
+    edits: [[RENEWAL, '    claimDeliveries: {\n      $in:', `    claimDeliveries: ${on('renewalAny')} ? { $nin: [] } : {\n      $in:`]],
+  },
   renewalNone: {
     says: "renewing a delivery doesn't renew the claim",
     rules: ['C2'],
@@ -141,7 +160,12 @@ const PLANTS = {
   renewDelivery: {
     says: 'renewing no longer checks which delivery it is for',
     rules: ['H4'],
-    edits: [[EVENTS, "      deliveryNonce: deliveryId,\n    }, { $set: { deliveredAt: new Date() } });", `      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),\n    }, { $set: { deliveredAt: new Date() } });`]],
+    versions: [{
+      needs: [EVENTS, "status: { $in: ['pending', 'delivered'] },\n      deliveryNonce: deliveryId,"],
+      edits: [[EVENTS, "      status: { $in: ['pending', 'delivered'] },\n      deliveryNonce: deliveryId,", `      status: { $in: ['pending', 'delivered'] },\n      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),`]],
+    }, {
+      edits: [[EVENTS, "      deliveryNonce: deliveryId,\n    }, { $set: { deliveredAt: new Date() } });", `      ...(${on('renewDelivery')} ? {} : { deliveryNonce: deliveryId }),\n    }, { $set: { deliveredAt: new Date() } });`]],
+    }],
   },
   handBackDelivery: {
     says: 'handing back no longer checks which delivery it is for',
@@ -166,7 +190,7 @@ const PLANTS = {
   pollRace: {
     says: 'two polls at once can both take an event',
     rules: ['H3'],
-    edits: [[EVENTS, "{ _id: safeId, status: 'pending', inProcessQueued: { $ne: true } },", `{ _id: safeId, ...(${on('pollRace')} ? {} : { status: 'pending' }), inProcessQueued: { $ne: true } },`]],
+    edits: [[EVENTS, "_id: safeId, status: 'pending', inProcessQueued: { $ne: true }", `_id: safeId, ...(${on('pollRace')} ? {} : { status: 'pending' }), inProcessQueued: { $ne: true }`]],
   },
   joinLost: {
     says: 'a message that joins a waiting one is dropped',
@@ -182,11 +206,13 @@ const PLANTS = {
     says: 'the wake for a new task is sent twice',
     rules: ['H2'],
     like: /was told of the new task/,
-    edits: [[WAKES, '        await AgentEventService.enqueue({\n          agentName,\n          instanceId,\n          podId: normalizedPodId,\n          type: eventType,', `        for (let n = ${on('newTaskTwice')} && kind === 'created' ? 2 : 1; n; n -= 1) await AgentEventService.enqueue({
-          agentName,
-          instanceId,
-          podId: normalizedPodId,
-          type: eventType,`]],
+    versions: [{
+      // There a wake carries a key, and the second one with the same key is refused.
+      needs: [WAKES, '          type: eventType,\n          owedKey,'],
+      edits: [ENQUEUE_TWICE, [WAKES, '          type: eventType,\n          owedKey,', '          type: eventType,\n          owedKey: n > 1 ? undefined : owedKey,']],
+    }, {
+      edits: [ENQUEUE_TWICE],
+    }],
   },
   yesAnyway: {
     says: 'an agent that lost its task gets a plain yes to a release, a block or new notes, and nothing is changed',
@@ -219,7 +245,12 @@ const PLANTS = {
   blockedStuck: {
     says: 'nobody can take up a blocked task again',
     rules: ['E3'],
-    edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, update);", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, update);`]],
+    versions: [{
+      needs: [TASKS, "        { status: 'blocked' },\n      ],\n    }, update, options);"],
+      edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, update, options);", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, update, options);`]],
+    }, {
+      edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, update);", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, update);`]],
+    }],
   },
   claimFails: {
     says: 'a claim that loses is answered with a server error',
@@ -258,7 +289,20 @@ const PLANTS = {
         }
       }
     }
-    const outcomes = await Promise.all(installs.map(`, 0]],
+    const outcomes = await Promise.all(installs.map(`, 0],
+    // Nobody waits for these wakes, so two of them would count at the same moment, and both go out.
+    // Only for runs without restarts: a server that is stopped would keep its place in this line.
+    [WAKES, 'export async function notifyPodAgents(', `export async function notifyPodAgents(...args: any[]): Promise<any> {
+  const now = notifyPodAgentsNow as any;
+  if (!${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')}) return now(...args);
+  const before = (global as any).sharedWorkLine;
+  let next: any;
+  (global as any).sharedWorkLine = new Promise((resolve) => { next = resolve; });
+  await before;
+  try { return await now(...args); } finally { next(); }
+}
+
+async function notifyPodAgentsNow(`]],
   },
   tellMakerTwice: {
     says: 'the agent that made a task is told twice',
@@ -279,12 +323,12 @@ const PLANTS = {
     keeps: ['E1', 'E2'],
     rules: [],
     plan: ['back', 'on'],
-    edits: [
-      [WAKES, '        const folded = await AgentEvent.findOneAndUpdate(', `        const wokenBy = ${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')} && kind === 'created' && actorKey ? actorKey : null;
-        if (wokenBy && await overLimit(agentName, instanceId)) return true;
-        const folded = await AgentEvent.findOneAndUpdate(`, 0],
-      [WAKES, '            // See choice 3: an unknown actor is priced as an agent.', '            ...(wokenBy ? { wokenBy } : {}),\n            // See choice 3: an unknown actor is priced as an agent.'],
-    ],
+    versions: [{
+      needs: [WAKES, 'attempt < FOLD_TRIES'],
+      edits: countNewTasks('        for (let attempt = 0; attempt < FOLD_TRIES; attempt += 1) {'),
+    }, {
+      edits: countNewTasks('        const folded = await AgentEvent.findOneAndUpdate('),
+    }],
   },
   taskPairLimit: {
     says: "new tasks count toward the pod's limit, and not the pair's",

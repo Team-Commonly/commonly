@@ -61,13 +61,15 @@ const tasksIn = (content) => [...new Set(String(content || '').match(/TASK-\d+/g
 /**
  * The tasks that a text says are new. A change to the board says what it was about.
  * The rows listed under it, the timer's reminder and a task that was only claimed or
- * changed are not new. Several changes in one text name just the last, so nothing is
- * said here. Other lines may stand above the reminder: once the agent has finished a
+ * changed are not new, and neither is work that nobody has taken yet, which can stand
+ * alone or below the change. Several changes in one text name just the last, so nothing
+ * is said here. Other lines may stand above the reminder: once the agent has finished a
  * task, one about its memory does.
  */
 const newTasksIn = (content) => {
   const text = String(content || '');
-  if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/m.test(text)) return [];
+  const offers = /^\[The kernel found unclaimed work /m.test(text) && !/^\[The board moved in this pod — /m.test(text);
+  if (offers || /^\[Your assigned work is still open\]/m.test(text)) return [];
   const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
   return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
 };

@@ -36,6 +36,7 @@ const never = () => new Promise(() => {});
 const LIMITS = {
   leaseMs: 30 * MINUTE,
   claimCapMs: 120 * MINUTE,
+  // 3 for a client that says its silence means it has stopped (F846). This adapter never says it.
   redeliverMs: 10 * MINUTE,
   maxDeliveries: 3,
   maxAnswers: null,
@@ -201,7 +202,7 @@ const DAY = 24 * 60 * MINUTE;
  * gets its own pod, board and stretch of the (faked) calendar.
  */
 async function createCommonly() {
-  /* eslint-disable global-require */
+  /* eslint-disable global-require, import/no-unresolved */
   const User = require('../../models/User');
   const Pod = require('../../models/Pod');
   const Task = require('../../models/Task');
@@ -214,7 +215,12 @@ async function createCommonly() {
   const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
   const tasksApi = require('../../routes/tasksApi');
   const agentsRuntime = require('../../routes/agentsRuntime');
-  /* eslint-enable global-require */
+  // F846: sends the wakes that a saved change still owes, once that is in the server.
+  // Until then the file isn't there, and the linter can't see that its extension is fine.
+  const { sendDueWakes } = fs.existsSync(path.join(__dirname, '../../services/taskOwedWakes.ts'))
+    // eslint-disable-next-line import/extensions
+    ? require('../../services/taskOwedWakes') : { sendDueWakes: async () => {} };
+  /* eslint-enable global-require, import/no-unresolved */
 
   const person = await User.create({
     username: 'sim-person', email: 'sim-person@test.com', password: 'Password123!', verified: true,
@@ -233,7 +239,8 @@ async function createCommonly() {
       agentName: name, instanceId: 'default', displayName: name, ownerUserId: String(owners[n]._id),
     },
   })));
-  await Task.init();
+  // The indexes that let one of two writers in have to be there first.
+  await Promise.all([Task, AgentEvent].map((model) => model.init()));
   const queue = createQueue();
   let runs = 0;
   // There is no Postgres here. The one thing read from it is whether a held
@@ -405,8 +412,9 @@ async function createCommonly() {
         });
         return { ok: true };
       },
-      // The three jobs schedulerService runs every ten minutes or less.
+      // The jobs schedulerService runs every ten minutes or less.
       tick: async () => {
+        await sendDueWakes();
         await AgentEventService.garbageCollect();
         await KernelWorkSweepService.sweep();
         await dispatchAssignedTaskWakes();
