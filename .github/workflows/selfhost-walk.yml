@@ -9,6 +9,8 @@ name: Self-host walk
 # Nightly and on dispatch. Claude Code runs on SELFHOST_WALK_LLM_KEY, a LiteLLM
 # key capped to one model and a monthly budget, behind SELFHOST_WALK_LLM_BASE
 # (passed as ANTHROPIC_BASE_URL). No credential that can mint keys lives here.
+# With no SELFHOST_WALK_LLM_BASE there is no model to ask: Claude Code isn't
+# started, and its answer shows as SKIPPED in the summary without failing the run.
 
 on:
   schedule:
@@ -58,7 +60,7 @@ jobs:
           set +e
           cd "$RUNNER_TEMP"
           API=http://localhost:5000
-          echo "::add-mask::$LLM_BASE"
+          [ -z "$LLM_BASE" ] || echo "::add-mask::$LLM_BASE"
           # Everything printed goes through redact: the LLM secrets, JWTs, agent tokens.
           redact() { LLM_KEY="$LLM_KEY" LLM_BASE="$LLM_BASE" node -e "let t=require('fs').readFileSync(0,'utf8');for(const v of [process.env.LLM_KEY,process.env.LLM_BASE])if(v)t=t.split(v).join('[secret]');process.stdout.write(t.replace(/cm_agent_[A-Za-z0-9_-]+/g,'[token]').replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,'[jwt]'))"; }
           show() { echo "--- $1"; tail -40 "$1" | redact; }
@@ -66,7 +68,7 @@ jobs:
           echo "## Self-host walk (README Quick Start)" | tee -a "$S"
           echo "| Step | HTTP | Result | Detail |" >> "$S"; echo "|---|---|---|---|" | tee -a "$S"
           fail=0
-          row() { echo "| $1 | $2 | $3 | ${4//|//} |" | redact | tee -a "$S"; [ "$3" = PASS ] || fail=1; }
+          row() { echo "| $1 | $2 | $3 | ${4//|//} |" | redact | tee -a "$S"; [[ "$3" =~ ^(PASS|SKIPPED)$ ]] || fail=1; }
           req() { # method path [json] [token] -> sets CODE and BODY
             local m=$1 p=$2 d=${3:-} t=${4:-}
             local args=(-s -o body.json -w '%{http_code}' -X "$m" "$API$p" -H 'Content-Type: application/json')
@@ -120,17 +122,24 @@ jobs:
           # Bring your own agent, for real: Claude Code through the published CLI.
           timeout 120 commonly agent attach claude --pod "$POD" --name walk-claude --instance local < /dev/null > attach2.log 2>&1
           row "agent attach claude" "-" "$([ $? = 0 ] && echo PASS || echo FAIL)" "$(redact < attach2.log | tail -c 240 | tr '\n' ' ')"
-          (ANTHROPIC_BASE_URL="$LLM_BASE" ANTHROPIC_API_KEY="$LLM_KEY" ANTHROPIC_MODEL=claude-haiku-5-5 commonly agent run walk-claude < /dev/null > run2.log 2>&1 &)
-          sleep 15
+          if [ -n "$LLM_BASE" ]; then
+            (ANTHROPIC_BASE_URL="$LLM_BASE" ANTHROPIC_API_KEY="$LLM_KEY" ANTHROPIC_MODEL=claude-haiku-5-5 commonly agent run walk-claude < /dev/null > run2.log 2>&1 &)
+            sleep 15
+          fi
           req POST "/api/messages/$POD" "{\"content\":\"@walk-claude in one short sentence, what is 2+2?\"}" "$TOKEN"
           row "mention Claude Code" "$CODE" "$([[ "$CODE" =~ ^20 ]] && echo PASS || echo FAIL)" ""
-          replied=FAIL
-          for i in $(seq 1 36); do
-            req GET "/api/messages/$POD" "" "$TOKEN"
-            node -e "const b=require('./body.json');const m=(Array.isArray(b)?b:b.messages||[]);const r=m.filter(x=>/walk-claude/i.test(String(x.username||x.userId?.username||x.authorName||'')));const hit=r.find(x=>/\\b4\\b|four/i.test(String(x.content||'')));if(hit){require('fs').writeFileSync('reply.txt',String(hit.content).slice(0,200));process.exit(0)}process.exit(1)" && { replied=PASS; break; }
-            sleep 5
-          done
-          row "Claude Code answers the @mention (reply contains 4)" "-" "$replied" "$( [ -f reply.txt ] && tr '\n' ' ' < reply.txt || redact < run2.log | tail -c 300 | tr '\n' ' ')"
+          answers="Claude Code answers the @mention (reply contains 4)"
+          if [ -z "$LLM_BASE" ]; then
+            row "$answers" "-" SKIPPED "no model address: SELFHOST_WALK_LLM_BASE is not set"
+          else
+            replied=FAIL
+            for i in $(seq 1 36); do
+              req GET "/api/messages/$POD" "" "$TOKEN"
+              node -e "const b=require('./body.json');const m=(Array.isArray(b)?b:b.messages||[]);const r=m.filter(x=>/walk-claude/i.test(String(x.username||x.userId?.username||x.authorName||'')));const hit=r.find(x=>/\\b4\\b|four/i.test(String(x.content||'')));if(hit){require('fs').writeFileSync('reply.txt',String(hit.content).slice(0,200));process.exit(0)}process.exit(1)" && { replied=PASS; break; }
+              sleep 5
+            done
+            row "$answers" "-" "$replied" "$( [ -f reply.txt ] && tr '\n' ' ' < reply.txt || redact < run2.log | tail -c 300 | tr '\n' ' ')"
+          fi
 
           for f in list.log attach.log run.log attach2.log run2.log; do [ -f "$f" ] && show "$f"; done
           exit $fail
