@@ -65,7 +65,7 @@ const describeUnblocked = (row: UnblockedRow): string[] => [
   '',
 ];
 
-function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
+export function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
   if (!assignee) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
@@ -95,7 +95,7 @@ async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
  * The same for a wake: asked once more on a failure, and each on its own, because
  * one that can't be read must not cost the others their wake. That one is undefined.
  */
-const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
+export const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
   .catch(() => claimHolderKey(claimedBy))
   .catch((err: Error): undefined => {
     console.warn('[task-event] holder lookup failed:', err.message);
@@ -108,7 +108,7 @@ const isAlreadyTold = (err: unknown): boolean => {
   return duplicate.code === 11000 && Boolean(duplicate.message?.includes('owed_wake_once'));
 };
 
-function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
+export function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
   if (!holderKey) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
@@ -589,6 +589,8 @@ export async function notifyPodAgents(
           // After a few tries the ordinary wake below still tells the seat.
         }
       }
+      // Every task this wakes the agent for. The text names only some of them.
+      const taskIds = [taskId, ...ready.map((row) => String(row.taskId))];
       const unblocked: UnblockedRow[] = ready
         .slice(0, MAX_UNBLOCKED_ROWS)
         .map((row) => ({
@@ -703,6 +705,8 @@ export async function notifyPodAgents(
                 ...(unblocked.length ? { 'payload.unblocked': news.unblocked } : {}),
               },
               ...(owedKey ? { $push: { owedKeys: owedKey } } : {}),
+              // Only on a list that was complete from the start.
+              ...(payload.taskIds ? { $addToSet: { 'payload.taskIds': { $each: taskIds } } } : {}),
             },
           );
           if (joined.matchedCount) return true;
@@ -724,6 +728,7 @@ export async function notifyPodAgents(
             boardChanges: 0,
             wakeReason,
             taskId,
+            taskIds,
             taskKind: kind,
             ...(reopened.length ? { reopened } : {}),
             ...(unblocked.length ? { unblocked } : {}),
