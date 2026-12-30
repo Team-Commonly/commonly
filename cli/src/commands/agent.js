@@ -106,6 +106,7 @@ import {
 } from '../lib/default-environment.js';
 import { mergeGrantBrokers, withholdGrantBroker } from '../lib/grant-broker-guard.js';
 import { withPublicSeatMcpFlag } from '../lib/public-seat-mcp-flag.js';
+import { COPY_ID_ENV, RUNNING_COPY, withRunningCopy } from '../lib/running-copy.js';
 import { UNCONFINED_TURN_REFUSAL, seatRunsUnconfined, unconfinedPodRefusalReason } from '../lib/unconfined-seat-guard.js';
 import { sandboxOptionRefusal } from '../lib/sandbox-option-refusal.js';
 import {
@@ -3999,13 +4000,13 @@ export const performRun = ({
         sessionId,
         cwd: placement.cwd,
         skillMountDir: scratchCwd,
-        env: commitAttribution?.env || process.env,
+        env: { ...(commitAttribution?.env || process.env), [COPY_ID_ENV]: RUNNING_COPY },
         commitAttributionEnv: commitAttribution?.sandboxEnv || null,
         memoryLongTerm,
         memoryWithheld,
         // A public seat's Commonly server writes nothing once Commonly is
         // unreachable in its process (lib/public-seat-mcp-flag.js).
-        environment: publicSeat ? withPublicSeatMcpFlag(placement.environment) : placement.environment,
+        environment: withRunningCopy(publicSeat ? withPublicSeatMcpFlag(placement.environment) : placement.environment),
         // Only when set, so every other spawn context stays as it was. A Codex
         // run its person opted out with every pod confirmed private keeps
         // Codex's own policy, never the permission profile (F387): the adapter

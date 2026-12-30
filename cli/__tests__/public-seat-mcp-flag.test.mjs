@@ -27,6 +27,7 @@ await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
 const { createClient } = await import('../src/lib/api.js');
 const { performRun, updateAgentConfiguration } = await import('../src/commands/agent.js');
 const { PUBLIC_SEAT_MCP_ENV, withPublicSeatMcpFlag } = await import('../src/lib/public-seat-mcp-flag.js');
+const { COPY_ID_ENV, RUNNING_COPY } = await import('../src/lib/running-copy.js');
 const { ANSWERABLE_API_STATUSES } = await import('../src/lib/public-tool-error.js');
 const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 
@@ -89,7 +90,7 @@ const drain = async () => {
 // only while all are confirmed private (lib/unconfined-seat-guard.js).
 const PRIVATE_POD = { podId: 'pod-abc', publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
 let delivery = 0;
-const spawnedEnvironment = async (environment, installations = [PRIVATE_POD]) => {
+const spawnedWith = async (environment, installations = [PRIVATE_POD]) => {
   delivery += 1;
   let served = false;
   const mockGet = jest.fn(async (url) => {
@@ -128,8 +129,9 @@ const spawnedEnvironment = async (environment, installations = [PRIVATE_POD]) =>
   await drain();
   handle.stop?.();
   expect(spawn).toHaveBeenCalledTimes(1);
-  return spawn.mock.calls[0][1].environment;
+  return spawn.mock.calls[0][1];
 };
+const spawnedEnvironment = async (...args) => (await spawnedWith(...args)).environment;
 
 describe('the spawn', () => {
   beforeEach(() => {
@@ -186,7 +188,17 @@ describe('the spawn', () => {
   test('an unconfined seat is not flagged', async () => {
     const environment = { model: 'm', mcp: [COMMONLY] };
     const spawned = await spawnedEnvironment(environment);
-    expect(spawned).toBe(environment);
     expect(spawned.mcp[0].env[PUBLIC_SEAT_MCP_ENV]).toBeUndefined();
+  });
+
+  // F848: the server finds this copy's claim numbers by the id, and a shell's
+  // `commonly task` by the same one. The record never holds it.
+  test('every seat gets the id of the running copy, for its server and for its shell', async () => {
+    for (const environment of [{ model: 'm', mcp: [COMMONLY] }, { model: 'm', sandbox: { trust: 'public' }, mcp: [COMMONLY] }]) {
+      const { env, environment: spawned } = await spawnedWith(environment);
+      expect(spawned.mcp[0].env[COPY_ID_ENV]).toBe(RUNNING_COPY);
+      expect(env[COPY_ID_ENV]).toBe(RUNNING_COPY);
+      expect(environment.mcp[0].env[COPY_ID_ENV]).toBeUndefined();
+    }
   });
 });

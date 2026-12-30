@@ -23,7 +23,9 @@ const fakeApi = (handler = () => ({ json: {} })) => {
   const fetchImpl = async (url, init) => {
     const { pathname, search } = new URL(url);
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
-    calls.push({ method: init.method, path: pathname, search, body, auth: init.headers.Authorization });
+    calls.push({
+      method: init.method, path: pathname, search, body, auth: init.headers.Authorization, copy: init.headers['X-Commonly-Copy'],
+    });
     const { status = 200, json = {} } = handler(init.method, pathname, body) || {};
     return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(json) };
   };
@@ -363,6 +365,183 @@ describe('close', () => {
   });
 });
 
+// F848: a claim has a number, and each change that the holder makes carries it.
+describe('claim numbers', () => {
+  const COPY = '3f0c8a52-7d53-4d0c-8f1a-2e1d3f4b5c6d';
+  const NUMBERS = '/api/v1/tasks/claim-numbers';
+  const PATH = `/api/v1/tasks/${POD}/TASK-669`;
+  const URL_ = 'https://github.com/o/r/pull/1';
+
+  // `claims` is what the server says this copy won, or the status it answers with.
+  const run = async (command, opts, { claims = [], copy = COPY, answer = {} } = {}) => {
+    const api = fakeApi((method, path) => {
+      if (path !== NUMBERS) return { json: { task: row(answer) } };
+      return Array.isArray(claims) ? { json: { claims } } : { status: claims.status, json: { error: claims.error } };
+    });
+    const out = sink();
+    const env = copy ? { ...ENV, COMMONLY_COPY_ID: copy } : ENV;
+    const code = await command('669', { pod: POD, ...opts }, { ...depsFor(api.fetchImpl, out), env });
+    return { code, out, calls: api.calls, writes: api.calls.filter((call) => call.path !== NUMBERS) };
+  };
+  const held = [{ podId: 'b'.repeat(24), taskId: 'TASK-669', claimNumber: 9 }, { podId: POD, taskId: 'TASK-669', claimNumber: 4 }];
+  const over = [{ podId: POD, taskId: 'TASK-669', claimNumber: 4, over: 'own' }];
+
+  test('a claim says which copy it is and that this copy sends its number', async () => {
+    const { calls, writes } = await run(runTaskClaim, {});
+    expect(calls.map((call) => [call.method, call.path, call.copy])).toEqual([['GET', NUMBERS, COPY], ['POST', `${PATH}/claim`, COPY]]);
+    expect(writes[0].body).toEqual({ claimNumbers: true });
+  });
+
+  test('a claim made again sends the number this copy already has', async () => {
+    const { writes } = await run(runTaskClaim, {}, { claims: held });
+    expect(writes[0].body).toEqual({ claimNumbers: true, claimNumber: 4 });
+  });
+
+  test('the pod id may be in upper case', async () => {
+    const { writes } = await run(runTaskClose, { pod: POD.toUpperCase() }, { claims: held });
+    expect(writes[0].body).toEqual({ claimNumber: 4 });
+  });
+
+  test('outside a wrapper nothing is asked and nothing is promised', async () => {
+    for (const command of [runTaskClaim, runTaskClose]) {
+      const { calls } = await run(command, {}, { copy: null });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].copy).toBeUndefined();
+      expect(calls[0].body).toEqual({});
+    }
+  });
+
+  test('--claim-number is sent as it was given, without asking', async () => {
+    for (const copy of [null, COPY]) {
+      const { calls } = await run(runTaskClose, { claimNumber: '7' }, { copy, claims: held });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].body).toEqual({ claimNumber: 7 });
+    }
+  });
+
+  test.each(['0', '-1', '1.5', 'four', ''])('--claim-number %j is refused before any request', async (claimNumber) => {
+    const { code, calls, out } = await run(runTaskClose, { claimNumber });
+    expect(code).not.toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(out.errors.join(' ')).toMatch(/--claim-number must be the number/);
+  });
+
+  test.each([
+    ['close', runTaskClose, { pr: URL_ }, { prUrl: URL_, claimNumber: 4 }],
+    ['a status change', runTaskUpdate, { status: 'blocked' }, { status: 'blocked', claimNumber: 4 }],
+    ['handing the row on', runTaskUpdate, { assignee: 'nova' }, { assignee: 'nova', claimNumber: 4 }],
+    ['a note', runTaskUpdate, { note: 'half done' }, { text: 'half done', claimNumber: 4 }],
+  ])('%s carries the number this copy holds', async (_, command, opts, body) => {
+    const { code, writes } = await run(command, opts, { claims: held });
+    expect(code).toBe(0);
+    expect(writes.map((call) => call.body)).toEqual([body]);
+  });
+
+  test('a change that anybody may make asks for no number', async () => {
+    const { calls } = await run(runTaskUpdate, { title: 'Clearer title' }, { claims: held });
+    expect(calls.map((call) => call.body)).toEqual([{ title: 'Clearer title' }]);
+  });
+
+  test('after the claim is over, only the changes that need one still carry the number', async () => {
+    const sent = async (command, opts) => (await run(command, opts, { claims: over })).writes.map((call) => call.body);
+    expect(await sent(runTaskUpdate, { note: 'one more thing' })).toEqual([{ text: 'one more thing' }]);
+    expect(await sent(runTaskUpdate, { assignee: 'nova' })).toEqual([{ assignee: 'nova' }]);
+    expect(await sent(runTaskUpdate, { status: 'pending', reopen: 'the fix broke' })).toEqual([{ status: 'pending', reopenReason: 'the fix broke' }]);
+    expect(await sent(runTaskUpdate, { status: 'blocked' })).toEqual([{ status: 'blocked', claimNumber: 4 }]);
+    expect(await sent(runTaskClose, {})).toEqual([{ claimNumber: 4 }]);
+  });
+
+  // The newer copy of the agent may have finished the row: this must not write over that.
+  test('after somebody else had the row, only a reopen that says why goes without the number', async () => {
+    const claims = [{ ...over[0], over: 'later' }];
+    const sent = async (opts) => (await run(runTaskUpdate, opts, { claims })).writes.map((call) => call.body);
+    expect(await sent({ note: 'one more thing' })).toEqual([{ text: 'one more thing', claimNumber: 4 }]);
+    expect(await sent({ assignee: 'nova' })).toEqual([{ assignee: 'nova', claimNumber: 4 }]);
+    expect(await sent({ status: 'blocked' })).toEqual([{ status: 'blocked', claimNumber: 4 }]);
+    expect(await sent({ status: 'pending', reopen: 'the fix broke' })).toEqual([{ status: 'pending', reopenReason: 'the fix broke' }]);
+  });
+
+  test('a note after the row was given back goes without the number', async () => {
+    const back = await run(runTaskUpdate, { status: 'pending', note: 'waiting for the key' }, { claims: held });
+    expect(back.writes.map((call) => call.body)).toEqual([{ status: 'pending', claimNumber: 4 }, { text: 'waiting for the key' }]);
+    const handed = await run(runTaskUpdate, { assignee: 'nova', note: 'yours now' }, { claims: held, answer: { status: 'pending' } });
+    expect(handed.writes.map((call) => call.body)).toEqual([{ assignee: 'nova', claimNumber: 4 }, { text: 'yours now' }]);
+  });
+
+  test('--as-creator is a choice of its own: no number, and none is looked up', async () => {
+    const closed = await run(runTaskClose, { asCreator: true }, { claims: held });
+    expect(closed.calls.map((call) => call.body)).toEqual([{}]);
+    const blocked = await run(runTaskUpdate, { status: 'blocked', asCreator: true }, { claims: held });
+    expect(blocked.calls.map((call) => call.body)).toEqual([{ status: 'blocked' }]);
+  });
+
+  test('a refused number is never dropped for a second try', async () => {
+    const text = 'TASK-669 has a newer claim. Stop working on it.';
+    const api = fakeApi((method, path) => (path === NUMBERS ? { json: { claims: held } } : { status: 409, json: { error: text, code: 'claim_superseded' } }));
+    const out = sink();
+    const code = await runTaskClose('669', { pod: POD }, { ...depsFor(api.fetchImpl, out), env: { ...ENV, COMMONLY_COPY_ID: COPY } });
+    expect(code).not.toBe(0);
+    expect(api.calls.filter((call) => call.path !== NUMBERS)).toHaveLength(1);
+    expect(out.errors.join(' ')).toContain(text);
+  });
+
+  test.each([
+    [400, 'podId must be a pod id'], [404, 'Not found'], [500, 'Failed to list tasks'],
+  ])('an older server, which answers the lookup with %i %s, still gets the change', async (status, error) => {
+    const { code, writes } = await run(runTaskClose, {}, { claims: { status, error } });
+    expect(code).toBe(0);
+    expect(writes.map((call) => call.body)).toEqual([{}]);
+  });
+
+  // Without the number the server might take the change as the creator's or the assignee's.
+  describe.each([[401, 'no such token'], [429, 'slow down'], [500, 'Failed to find the claim numbers']])('a lookup that failed with %i', (status, error) => {
+    const claims = { status, error };
+
+    test.each([
+      ['close', runTaskClose, {}],
+      ['a status change', runTaskUpdate, { status: 'blocked' }],
+      ['handing the row on', runTaskUpdate, { assignee: 'nova', note: 'yours now' }],
+    ])('stops %s, and says to try again', async (_, command, opts) => {
+      const { code, writes, out } = await run(command, opts, { claims });
+      expect(code).not.toBe(0);
+      expect(writes).toEqual([]);
+      expect(out.errors.join(' ')).toContain(`Nothing was changed: the server couldn't say whether TASK-669 is still yours (${error}). Try again.`);
+    });
+
+    test('lets a claim and a note through', async () => {
+      const claimed = await run(runTaskClaim, {}, { claims });
+      expect([claimed.code, claimed.writes[0].body]).toEqual([0, { claimNumbers: true }]);
+      const noted = await run(runTaskUpdate, { note: 'half done' }, { claims });
+      expect([noted.code, noted.writes[0].body]).toEqual([0, { text: 'half done' }]);
+    });
+  });
+
+  test('a lookup that never got an answer stops the change', async () => {
+    const urls = [];
+    const fetchImpl = async (url) => { urls.push(new URL(url).pathname); throw new Error('socket hang up'); };
+    const out = sink();
+    const code = await runTaskClose('669', { pod: POD }, { ...depsFor(fetchImpl, out), env: { ...ENV, COMMONLY_COPY_ID: COPY } });
+    expect(code).not.toBe(0);
+    expect(new Set(urls)).toEqual(new Set([NUMBERS]));
+  });
+
+  test('a change that is refused because the claim is over still leaves the note', async () => {
+    const text = 'Your claim on TASK-669 is over.';
+    const api = fakeApi((method, path) => {
+      if (path === NUMBERS) return { json: { claims: held } };
+      return method === 'PATCH' ? { status: 409, json: { error: text, code: 'claim_superseded' } } : { json: { task: row(), message: `Your note was saved, but your claim on TASK-669 is over.` } };
+    });
+    const out = sink();
+    const code = await runTaskUpdate('669', { pod: POD, status: 'blocked', note: 'half done' }, { ...depsFor(api.fetchImpl, out), env: { ...ENV, COMMONLY_COPY_ID: COPY } });
+    expect(code).not.toBe(0);
+    expect(api.calls.slice(1).map((call) => [call.method, call.body])).toEqual([
+      ['PATCH', { status: 'blocked', claimNumber: 4 }], ['POST', { text: 'half done', claimNumber: 4 }],
+    ]);
+    expect(out.errors.join(' ')).toContain('Your note was saved, but');
+    expect(out.errors.join(' ')).toContain(`Failed (HTTP 409): ${text}`);
+  });
+});
+
 describe('registration', () => {
   test('wires the five subcommands, each with a required --pod', () => {
     const program = new Command();
@@ -382,5 +561,14 @@ describe('registration', () => {
     const claim = program.commands.find((c) => c.name() === 'task').commands.find((c) => c.name() === 'claim');
     claim.parseOptions(['--ignore-dependency']);
     expect(claim.opts().ignoreDependency).toBe(true);
+  });
+
+  test.each(['claim', 'update', 'close'])('%s takes --claim-number (F848)', (name) => {
+    const program = new Command();
+    registerTask(program);
+    const sub = program.commands.find((c) => c.name() === 'task').commands.find((c) => c.name() === name);
+    sub.parseOptions(['--claim-number', '4', ...(name === 'claim' ? [] : ['--as-creator'])]);
+    expect(sub.opts().claimNumber).toBe('4');
+    expect(sub.opts().asCreator).toBe(name === 'claim' ? undefined : true);
   });
 });

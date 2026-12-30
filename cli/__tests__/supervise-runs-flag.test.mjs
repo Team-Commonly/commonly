@@ -18,6 +18,7 @@ import { jest } from '@jest/globals';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { isDeepStrictEqual } from 'util';
 
 // Outside the temp folder: on Linux the real codex adapter refuses a Codex home
 // inside it (F186), as Codex itself would. Removed in afterAll below.
@@ -44,6 +45,7 @@ await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
 
 const { createClient } = await import('../src/lib/api.js');
 const { performRun, superviseRunsByDefault } = await import('../src/commands/agent.js');
+const { COPY_ID_ENV, RUNNING_COPY } = await import('../src/lib/running-copy.js');
 const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 
 const drain = async (depth = 40) => {
@@ -134,7 +136,11 @@ const harness = ({ events, adapter, env = {}, extra = {} }) => {
 const ctxShape = (ctx) => Object.fromEntries(Object.keys(ctx).sort().map((key) => {
   const value = ctx[key];
   if (typeof value === 'function') return [key, '[function]'];
-  if (key === 'env') return [key, value === process.env ? '<process.env>' : '<other env>'];
+  // Every turn gets this process's settings and the id of this running copy (F848).
+  if (key === 'env') {
+    const own = isDeepStrictEqual(value, { ...process.env, [COPY_ID_ENV]: RUNNING_COPY });
+    return [key, own ? '<process.env>' : '<other env>'];
+  }
   if (key === 'metadata') return [key, { event: value?.event?._id ?? null }];
   return [key, value === undefined ? '<undefined>' : value];
 }));

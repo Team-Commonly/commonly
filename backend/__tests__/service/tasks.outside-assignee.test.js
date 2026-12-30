@@ -23,6 +23,7 @@ const Task = require('../../models/Task');
 const User = require('../../models/User');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const tasksApiRoutes = require('../../routes/tasksApi');
+const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
 const { hash } = require('../../utils/secret');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
@@ -264,10 +265,9 @@ describe('F127: a one-row grant to an agent outside the pod', () => {
     expect((await claim(MEMBER_AGENT_TOKEN)).status).toBe(200);
   });
 
-  // F718: the change is let in once, before its first write. A pod that
-  // closes between clearing the grant and releasing the claim still gets the
-  // release, and a 409 means nothing was stored.
-  test('a pod that closes between clearing the grant and releasing the claim still releases it', async () => {
+  // F718: clearing the grant and releasing the claim are one write, so a pod that
+  // closes as it lands gets both, and a 409 means nothing was stored.
+  test('a pod that closes as the grant is cleared still has the claim released', async () => {
     await grant(ownerToken);
     await claim(OUTSIDE_TOKEN);
     const close = async () => {
@@ -378,6 +378,103 @@ describe('F127: a one-row grant to an agent outside the pod', () => {
     expect((await revoke(ownerToken)).status).toBe(200);
     const row = await Task.findOne({ taskId: 'TASK-001' }).lean();
     expect(row).toEqual(expect.objectContaining({ status: 'claimed', claimedByUserId: String(memberAgent._id), outsideAssignee: null }));
+  });
+
+  // F848: a person hands the row on after the claim of an agent in the pod ran out.
+  describe('handing on a row that an agent in the pod had claimed', () => {
+    const stored = () => Task.findOne({ podId: team._id, taskId: 'TASK-001' }).lean();
+    const runOut = () => Task.collection.updateOne({ taskId: 'TASK-001' }, {
+      $set: { claimedAt: new Date(Date.now() - 31 * 60 * 1000), claimExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const sweep = () => KernelWorkSweepService.rescueLapsed(new Date());
+    const lateNote = (token) => note(token, { text: 'half way', continueAnyway: true });
+
+    test.each([['before', false], ['after', true]])('%s the sweep, its late note is only a note, and the outside agent can start', async (_when, swept) => {
+      expect((await claim(MEMBER_AGENT_TOKEN)).status).toBe(200);
+      await runOut();
+      if (swept) expect((await sweep()).rescued).toHaveLength(1);
+      expect((await grant(ownerToken)).status).toBe(200);
+
+      const late = await lateNote(MEMBER_AGENT_TOKEN);
+      expect([late.status, late.body.leaseRenewed]).toEqual([200, false]);
+      const row = await stored();
+      expect(row).toMatchObject({ status: 'pending', claimedBy: null, claimedByUserId: null, claimExpiresAt: null });
+      expect(row.updates.at(-1).text).toBe('half way');
+
+      expect((await claim(OUTSIDE_TOKEN)).status).toBe(200);
+      expect(await stored()).toMatchObject({ status: 'claimed', claimedByUserId: String(outside._id) });
+    });
+
+    test('the history says whose claim ended, when the sweep had not said so yet', async () => {
+      await claim(MEMBER_AGENT_TOKEN);
+      await runOut();
+      await grant(ownerToken);
+      expect((await stored()).updates.slice(-2).map((line) => line.text)).toEqual([
+        `${owner.username} handed this row to outside-builder, an agent outside this pod`,
+        `${owner.username} released member-agent's claim`,
+      ]);
+    });
+
+    test('a claim that is still running goes on', async () => {
+      await claim(MEMBER_AGENT_TOKEN);
+      const before = await stored();
+      expect((await grant(ownerToken)).status).toBe(200);
+      const { status, claimedByUserId, claimExpiresAt } = before;
+      expect(await stored()).toMatchObject({ status, claimedByUserId, claimExpiresAt });
+      expect((await lateNote(MEMBER_AGENT_TOKEN)).body.leaseRenewed).toBe(true);
+      expect((await claim(OUTSIDE_TOKEN)).status).toBe(409);
+    });
+
+    test('a running claim under an old name that fits nobody goes on too', async () => {
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, {
+        $set: { status: 'claimed', claimedBy: 'gone', claimedAt: new Date(), claimExpiresAt: new Date(Date.now() + 60 * 1000) },
+      });
+      expect((await grant(ownerToken)).status).toBe(200);
+      expect(await stored()).toMatchObject({ status: 'claimed', claimedBy: 'gone' });
+    });
+
+    // An automatic renewal moves the lease and nothing else.
+    const renewsLease = () => Task.collection.updateOne(
+      { taskId: 'TASK-001' }, { $set: { claimExpiresAt: new Date(Date.now() + 30 * 60 * 1000) } },
+    );
+    test.each([['a note', (token) => lateNote(token)], ['an automatic renewal', renewsLease]])('%s that lands just before the handover keeps the claim', async (_what, renew) => {
+      await claim(MEMBER_AGENT_TOKEN);
+      await runOut();
+      const realUpdate = Task.findOneAndUpdate.bind(Task);
+      let renewed = false;
+      jest.spyOn(Task, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
+        if (renewed || !filter || !('outsideAssignee.userId' in filter)) return realUpdate(filter, ...rest);
+        renewed = true;
+        const query = realUpdate(filter, ...rest);
+        const then = query.then.bind(query);
+        query.then = (resolve, reject) => renew(MEMBER_AGENT_TOKEN).then(() => then(resolve, reject), reject);
+        return query;
+      });
+      const granted = await grant(ownerToken);
+      jest.restoreAllMocks();
+      expect([renewed, granted.status]).toEqual([true, 200]);
+      expect(await stored()).toMatchObject({
+        status: 'claimed', claimedByUserId: String(memberAgent._id), outsideAssignee: { userId: String(outside._id) },
+      });
+    });
+
+    test('taking the row back from the outside agent leaves a claim that ran out in the pod', async () => {
+      await grant(ownerToken);
+      await claim(MEMBER_AGENT_TOKEN);
+      await runOut();
+      await sweep();
+      expect((await revoke(ownerToken)).status).toBe(200);
+      expect((await lateNote(MEMBER_AGENT_TOKEN)).body.leaseRenewed).toBe(true);
+    });
+  });
+
+  test('handing the row to the same outside agent again leaves its claim that ran out', async () => {
+    await grant(ownerToken);
+    await claim(OUTSIDE_TOKEN);
+    await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { claimExpiresAt: new Date(Date.now() - 1000) } });
+    await KernelWorkSweepService.rescueLapsed(new Date());
+    expect((await grant(ownerToken)).status).toBe(200);
+    expect((await note(OUTSIDE_TOKEN)).body.leaseRenewed).toBe(true);
   });
 
   test('clearing a row with no grant answers 404 and writes nothing', async () => {

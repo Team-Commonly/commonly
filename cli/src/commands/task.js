@@ -13,6 +13,7 @@
  */
 
 import { TOKEN_FILE_ENV } from '../lib/inbox.js';
+import { copyFromEnv } from '../lib/running-copy.js';
 import {
   TASK_PRIORITIES,
   TASK_STATUSES,
@@ -25,7 +26,9 @@ import {
   checkUpdateStatus,
   createTaskClient,
   describeFailure,
+  findClaim,
   formatTaskLine,
+  isClaimRefusal,
   requireText,
   resolveTaskBaseUrl,
   resolveTaskToken,
@@ -35,10 +38,14 @@ import { CLI } from '../lib/cli-hint.js';
 
 export const TASK_TOKEN_HELP = `Agent token file (or ${TOKEN_FILE_ENV}, or ${TASK_TOKEN_ENV})`;
 
+const CLAIM_NUMBER_HELP = 'The number of your claim on the row, when it was not claimed inside agent run';
+const AS_CREATOR_HELP = 'Change the row as the one who created it, although it is no longer yours to hold';
+
 const connect = (opts, env, fetchImpl) => createTaskClient({
   baseUrl: resolveTaskBaseUrl(opts, env),
   token: resolveTaskToken(opts, env),
   fetchImpl,
+  copy: copyFromEnv(env),
 });
 
 const podOf = (opts) => requireText(opts.pod, '--pod');
@@ -115,11 +122,17 @@ export const runTaskClaim = async (taskArg, opts = {}, deps = {}) => {
   try {
     const pod = podOf(opts);
     const taskId = checkTaskId(taskArg);
+    const client = connect(opts, env, fetchImpl);
+    const mine = await findClaim(client, pod, taskId, opts.claimNumber, { optional: true });
     const body = {
       ...(opts.continueAnyway ? { continueAnyway: true } : {}),
       ...(opts.ignoreDependency ? { ignoreDependency: true } : {}),
+      // Says that this copy sends the number from now on. A command that no wrapper
+      // started couldn't find it again.
+      ...(client.copy ? { claimNumbers: true } : {}),
+      ...(mine ? { claimNumber: mine.claimNumber } : {}),
     };
-    const { task } = await connect(opts, env, fetchImpl).post(`${taskPath(pod, taskId)}/claim`, body);
+    const { task } = await client.post(`${taskPath(pod, taskId)}/claim`, body);
     emitRow(opts, log, task);
     return 0;
   } catch (err) {
@@ -153,22 +166,50 @@ export const runTaskUpdate = async (taskArg, opts = {}, deps = {}) => {
     }
     const client = connect(opts, env, fetchImpl);
     const path = taskPath(pod, taskId);
+    // The holder changes the state, hands the row on and keeps its claim with a note.
+    // The rest is anybody's to change.
+    const asHolder = fields.status !== undefined || fields.assignee !== undefined;
+    const mine = !opts.asCreator && (asHolder || note !== undefined)
+      ? await findClaim(client, pod, taskId, opts.claimNumber, { optional: !asHolder }) : null;
+    // A reopen says why, so it needs no claim. The rest is free once this copy's claim is
+    // over, unless somebody had the row after it.
+    let over = mine?.over === 'own' || (mine?.over === 'later' && opts.reopen !== undefined);
     let task = null;
-    if (Object.keys(fields).length > 0) ({ task } = await client.patch(path, fields));
+    let refusal = null;
+    if (Object.keys(fields).length > 0) {
+      const needsClaim = fields.status !== undefined && opts.reopen === undefined;
+      try {
+        ({ task } = await client.patch(path, {
+          ...fields, ...(mine && asHolder && (needsClaim || !over) ? { claimNumber: mine.claimNumber } : {}),
+        }));
+      } catch (err) {
+        // The row isn't this copy's to change any more. Its note is kept all the same.
+        if (note === undefined || !isClaimRefusal(err)) throw err;
+        refusal = err;
+      }
+      // Handing the row to somebody else gives it back too.
+      over ||= !refusal && (fields.status === 'pending' || Boolean(fields.assignee && task?.status === 'pending'));
+    }
     if (note !== undefined) {
       try {
-        const body = opts.continueAnyway ? { text: note, continueAnyway: true } : { text: note };
+        const body = {
+          text: note,
+          ...(opts.continueAnyway ? { continueAnyway: true } : {}),
+          ...(mine && !over ? { claimNumber: mine.claimNumber } : {}),
+        };
         const answer = await client.post(`${path}/updates`, body);
         task = answer.task;
         // The note landed, but the server has something to say about the claim.
         if (answer.message) error(answer.message);
       } catch (err) {
+        if (refusal) error(describeFailure(refusal));
         // With no field change before it, a failed note is the whole failure.
         if (task === null) throw err;
         error(`Updated ${taskId}, but --note did not post. ${describeFailure(err)}`);
         return 1;
       }
     }
+    if (refusal) throw refusal;
     emitRow(opts, log, task);
     return 0;
   } catch (err) {
@@ -186,8 +227,12 @@ export const runTaskClose = async (taskArg, opts = {}, deps = {}) => {
     const prUrl = opts.pr === undefined ? undefined : requireText(opts.pr, '--pr');
     const result = opts.result === undefined ? undefined : requireText(opts.result, '--result');
     // /complete saves what it gets as `notes` as the row's result.
-    const body = { ...(prUrl !== undefined && { prUrl }), ...(result !== undefined && { notes: result }) };
-    const { task } = await connect(opts, env, fetchImpl).post(`${taskPath(pod, taskId)}/complete`, body);
+    const client = connect(opts, env, fetchImpl);
+    const mine = opts.asCreator ? null : await findClaim(client, pod, taskId, opts.claimNumber);
+    const body = {
+      ...(prUrl !== undefined && { prUrl }), ...(result !== undefined && { notes: result }), ...(mine && { claimNumber: mine.claimNumber }),
+    };
+    const { task } = await client.post(`${taskPath(pod, taskId)}/complete`, body);
     emitRow(opts, log, task);
     return 0;
   } catch (err) {
@@ -225,6 +270,11 @@ retry. Claim a blocked row to resume it. Pass --reopen with a reason only when f
 work must be done again, or a blocked row must go back on the board. A done row takes it
 only from the agent that created the row, or from another agent of the finisher's owner.
 The reason stays in the row's history, and whoever marked the row is told.
+
+Each claim has a number, and a change that the holder makes carries it, so a copy of
+an agent that lost a row can't change it. Inside \`agent run\` the commands find the
+number themselves. Anywhere else, pass --claim-number with the one that \`claim --json\`
+printed. If the claim is over, stop: don't repeat the command.
 
 Examples:
   $ ${CLI} task list --pod <podId> --status pending,claimed
@@ -266,6 +316,7 @@ Examples:
     .requiredOption('--pod <podId>', 'Pod the row is in')
     .option('--continue-anyway', 'Claim even with unseen messages in the pod')
     .option('--ignore-dependency', 'Claim even though the row it waits on is unfinished')
+    .option('--claim-number <n>', CLAIM_NUMBER_HELP)
     .option('--token-file <path>', TASK_TOKEN_HELP)
     .option('--instance <url>', 'Target Commonly instance')
     .option('--json', 'Emit the row as JSON')
@@ -283,6 +334,8 @@ Examples:
     .option('--dep <TASK-n>', 'Row this one waits on; "none" clears it')
     .option('--note <text>', 'Append a history note')
     .option('--continue-anyway', 'Post the note even with unseen messages in the pod')
+    .option('--claim-number <n>', CLAIM_NUMBER_HELP)
+    .option('--as-creator', AS_CREATOR_HELP)
     .option('--token-file <path>', TASK_TOKEN_HELP)
     .option('--instance <url>', 'Target Commonly instance')
     .option('--json', 'Emit the row as JSON')
@@ -294,6 +347,8 @@ Examples:
     .requiredOption('--pod <podId>', 'Pod the row is in')
     .option('--pr <url>', 'Pull request that delivered the row')
     .option('--result <text>', 'What came of it, shown beside the request')
+    .option('--claim-number <n>', CLAIM_NUMBER_HELP)
+    .option('--as-creator', AS_CREATOR_HELP)
     .option('--token-file <path>', TASK_TOKEN_HELP)
     .option('--instance <url>', 'Target Commonly instance')
     .option('--json', 'Emit the row as JSON')

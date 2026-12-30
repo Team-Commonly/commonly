@@ -1,5 +1,6 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import type { ReplacedWords, TaskAuthorship } from '../services/taskAuthorship';
+import type { ClaimCopy } from '../services/taskClaimNumber';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -99,6 +100,15 @@ export interface ITask extends Document {
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
   claimDeliveries?: string[];
+  // F848 (services/taskClaimNumber.ts): the number of the last claim that was won.
+  // It only goes up, and no other write resets it. Missing on rows never claimed since.
+  claimNumber?: number;
+  // The three below are never selected by default, and are in no answer. Whether that
+  // claim's client sends the number, whether the claim has ended (a lease that ran
+  // out doesn't end it), and which running copy of an agent won which number.
+  claimNumbered?: boolean;
+  claimEnded?: boolean;
+  claimCopies?: ClaimCopy[];
   // Who wrote the title, notes, assignee and dep, and who opened the row
   // (services/taskAuthorship.ts). Never selected by default: a reader that
   // needs the proof asks for it, and no response carries it.
@@ -206,6 +216,12 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    claimNumber: { type: Number },
+    claimNumbered: { type: Boolean, select: false },
+    claimEnded: { type: Boolean, select: false },
+    claimCopies: {
+      type: [new Schema({ copy: String, by: String, number: Number }, { _id: false })], default: undefined, select: false,
+    },
     authorship: { type: Schema.Types.Mixed, default: undefined, select: false },
     replacedWords: {
       type: [new Schema({
@@ -257,6 +273,8 @@ TaskSchema.index({ 'owedWakes.tryAfter': 1 }, { partialFilterExpression: { 'owed
 TaskSchema.index({ podId: 1, assignee: 1, status: 1 });
 // F820: every running turn looks up its own live claims once a minute.
 TaskSchema.index({ claimedByUserId: 1 }, { partialFilterExpression: { status: 'claimed' }, name: 'live_claims_by_holder' });
+// F848: GET /claim-numbers finds a running copy's claims again.
+TaskSchema.index({ 'claimCopies.copy': 1 }, { partialFilterExpression: { 'claimCopies.copy': { $type: 'string' } }, name: 'claims_by_copy' });
 // F127: GET /assigned-to-me reads an agent's outside rows across pods.
 TaskSchema.index({ 'outsideAssignee.userId': 1, status: 1 }, { partialFilterExpression: { 'outsideAssignee.userId': { $type: 'string' } } });
 TaskSchema.index(

@@ -161,10 +161,13 @@ export const loadConfig = (env = process.env, opts = {}) => {
     throw new Error('The runtime token must be a cm_agent_* token, whichever channel delivered it (a user login token is refused). Run `commonly mcp config` to get a working config for an attached agent, or `commonly agent attach` first');
   }
   const replyReceipt = parseReplyReceipt(env.COMMONLY_REPLY_RECEIPT);
+  // F848: which running copy of the agent this server works for (claim-numbers.js).
+  const copy = /^[\w-]{16,64}$/.test(env.COMMONLY_COPY_ID || '') ? env.COMMONLY_COPY_ID : undefined;
   return Object.freeze({
     baseUrl: baseUrl.replace(/\/$/, ''),
     token,
     ...(replyReceipt ? { replyReceipt } : {}),
+    ...(copy ? { copy } : {}),
   });
 };
 
@@ -176,7 +179,7 @@ export const loadConfig = (env = process.env, opts = {}) => {
  * `_fetchImpl` is a test seam (same convention as `cli/src/lib/adapters/*.js`).
  */
 export const request = async (config, {
-  method, path, query, body, signal, _fetchImpl = fetch,
+  method, path, query, body, headers: extraHeaders, signal, _fetchImpl = fetch,
 } = {}) => {
   let url = `${config.baseUrl}${path}`;
   if (query) {
@@ -189,6 +192,7 @@ export const request = async (config, {
   }
 
   const headers = {
+    ...extraHeaders,
     Authorization: `Bearer ${config.token}`,
     'User-Agent': USER_AGENT,
     Accept: 'application/json',
