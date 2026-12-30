@@ -39,7 +39,9 @@ test('a plant that takes away the words of another is an error', () => {
 });
 
 test('a change to a planted file has to start the check', () => {
-  assert.deepEqual(wrong({ one }, ''), ['services/limit.ts: not among the paths in .github/workflows/shared-work-sim.yml']);
+  for (const workflow of ['', paths.replace('-', '# -')]) {
+    assert.deepEqual(wrong({ one }, workflow), ['services/limit.ts: not among the paths in .github/workflows/shared-work-sim.yml']);
+  }
 });
 
 test('only a plant that is marked absent is left out', () => {

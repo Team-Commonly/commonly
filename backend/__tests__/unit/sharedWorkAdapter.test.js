@@ -69,12 +69,12 @@ describe('the order of calls, for the shared-work simulation', () => {
     });
     afterEach(() => queue.restore());
 
-    /** Work that gives up after ten seconds, and otherwise never ends. */
-    const limited = (name, rang) => new Promise((_resolve, reject) => {
+    /** Work that gives up after a while, and otherwise never ends. */
+    const limited = (name, rang, ms = 10000) => new Promise((_resolve, reject) => {
       setTimeout(() => {
         rang.push(name);
         reject(new Error('too late'));
-      }, 10000);
+      }, ms);
     });
 
     it('its time limits end at once, and those of the other one do not', async () => {
@@ -87,6 +87,15 @@ describe('the order of calls, for the shared-work simulation', () => {
       expect(await other).toBe('fine');
       expect(rang).toEqual(['first']);
       clearTimeout(set);
+    });
+
+    it('a time limit that ended with it does not ring again when its time comes', async () => {
+      const rang = [];
+      const answer = queue.as(0, () => limited('first', rang, 200));
+      await queue.restart(0);
+      expect(await answer).toEqual(UNKNOWN);
+      await new Promise((resolve) => { setTimeout(resolve, 400); });
+      expect(rang).toEqual(['first']);
     });
 
     it('a limit that its work sets later ends at once too, unless it is cleared', async () => {

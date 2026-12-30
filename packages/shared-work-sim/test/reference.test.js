@@ -117,6 +117,32 @@ test('E2 counts an event for a new task unless its text says that no task in it 
   assert.equal(e2With(() => []), 0);
 });
 
+test('news that a task can start is kept back past the limit, and goes out once a person writes', async () => {
+  for (const taken of [false, true]) {
+    const server = createReference({ startsWithin: true, personClears: true, releases: true });
+    await server.start({ agents: ['a0', 'a1'], seed: 1 });
+    const call = (op, who, args = {}) => server.call(0, op, who, args);
+    /** Everything the agent finds, and it is done with it. */
+    const look = async (who) => {
+      const { events } = await call('poll', who);
+      for (const { event, delivery } of events) await call('ack', who, { event, delivery, checkpoint: false });
+      return events;
+    };
+    const { task: first } = await call('createTask', 'person', { after: null, to: 'a0' });
+    const { task: next } = await call('createTask', 'person', { after: first, to: 'a1' });
+    for (let n = 0; n < 4; n += 1) {
+      await call('post', 'a0', { to: 'a1', replyTo: null });
+      assert.equal((await look('a1')).length, 1);
+    }
+    await call('claim', 'a0', { task: first, override: false });
+    assert.deepEqual(await call('complete', 'a0', { task: first }), { ok: true, held: ['a1'] });
+    assert.deepEqual(await look('a1'), []);
+    if (taken) await call('claim', 'a1', { task: next, override: false });
+    await call('post', 'person', { to: 'a1', replyTo: null });
+    assert.deepEqual((await look('a1')).flatMap((event) => event.finished), taken ? [] : [{ task: next, after: first }]);
+  }
+});
+
 // Chance alone rarely gets there, so every plan has arranged rounds for these two.
 for (const [fault, rule, agentTasks] of [['staleHandBack', 'H4', false], ['makerToldDone', 'D3', true]]) {
   test(`${rule} notices the fault "${fault}" on every seed`, async () => {

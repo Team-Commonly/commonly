@@ -348,8 +348,12 @@ function check(history, limits) {
     }
     const rest = all.filter((event) => !ranOn.includes(event));
     const last = (event) => carrying(event, has).at(-1).call.start;
-    const left = rest.filter((event) => !rest.some((later) => later !== event && last(later) >= last(event)
-      && (last(later) > last(event) || rest.indexOf(later) > rest.indexOf(event)) && takeTurns(event, later, has, wasHeld)));
+    const worked = (event) => carrying(event, has).some((turn) => workedOn(turn).length);
+    // Of two that took turns, the one whose turn worked is left, or else the later one. So
+    // a turn that failed can't hide that two others worked.
+    const outlasts = (one, other) => (worked(one) === worked(other)
+      ? last(one) > last(other) || (last(one) === last(other) && rest.indexOf(one) > rest.indexOf(other)) : worked(one));
+    const left = rest.filter((event) => !rest.some((other) => other !== event && outlasts(other, event) && takeTurns(event, other, has, wasHeld)));
     // Not decided: whether the news also comes again when the turn that ran on fails. It
     // may do so in the same event, which isn't counted here, or in one other.
     for (const event of ranOn) {
@@ -699,9 +703,12 @@ function check(history, limits) {
 
   // ---- Finished work reaches the agent that waited for it (D2).
   const notes = [...events.values()].flatMap((event) => event.finished.map((one) => ({ ...one, event })));
-  /** Whether this news was kept back, or may have been. Then it goes out once a person has written, if not before. */
+  /**
+   * Whether this news was kept back, or may have been. Then it goes out once a person has
+   * written, if not before. A finish sent after the task was surely done kept nothing back.
+   */
   const keptBack = (first, to) => first.mayEnd.some((call) => call.op === 'complete'
-    && (call.answer.held?.includes(to) || (limits.startNewsMayWait && call.answer.unknown)));
+    && (call.answer.held?.includes(to) || (limits.startNewsMayWait && call.answer.unknown && !(call.start > finishing(first)?.end))));
   for (const { task: id, after, event, call } of notes) {
     const done = finishing(tasks.get(after));
     if (done && tasks.get(after).undone) continue;
@@ -723,7 +730,8 @@ function check(history, limits) {
     const own = finishing(task);
     // It had a turn in between, or the work is still waiting for it. Not decided: whether it
     // still has to hear of a task that somebody, perhaps itself, has claimed by then.
-    // News that was kept back is due only once a person has written to it.
+    // News that was kept back is due only once a person has written to it, from the
+    // next step on: the server may send it after it has answered that person.
     const due = (call) => !keptBack(tasks.get(task.after), task.to) || of('post').some((post) => post.who === 'person' && post.args.to === task.to
       && post.answer.ok && post.start > done.end && post.step < call.step);
     const hadTurn = of('poll').some((call) => call.who === task.to && call.answer.ok && call.step > done.step

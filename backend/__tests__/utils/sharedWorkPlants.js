@@ -459,7 +459,7 @@ function checkEdits(plants = PLANTS, sourceOf = read, workflow = read('../.githu
       wrong.push(`all together: ${error.message}`);
     }
     // Or a change to that file wouldn't start this check.
-    if (!workflow.includes(`- 'backend/${file}'`)) wrong.push(`${file}: not among the paths in .github/workflows/shared-work-sim.yml`);
+    if (!workflow.split('\n').some((line) => line.trim() === `- 'backend/${file}'`)) wrong.push(`${file}: not among the paths in .github/workflows/shared-work-sim.yml`);
   }
   return wrong;
 }

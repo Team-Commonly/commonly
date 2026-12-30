@@ -524,7 +524,8 @@ test('D2: an agent need not hear that its task can start once somebody has claim
 /**
  * t2 is a1's and waits for t1, which a0 finishes with this answer. Then come `next`, each
  * a minute after the last: 'person' writes to a1, 'turn' is a turn of a1 that says nothing
- * of t2, 'told' one that does, and 'claim' is a1 taking t2.
+ * of t2, 'told' one that does, and 'claim' is a1 taking t2. 'finished again' is a0
+ * sending another finish of t1 that gets no answer.
  */
 const afterFinish = (answer, next, limitsToo) => rules(write((w) => {
   claimed(w, 'a0');
@@ -538,6 +539,8 @@ const afterFinish = (answer, next, limitsToo) => rules(write((w) => {
     const id = `e${n}`;
     if (what === 'person') {
       w.add(at, 'post', 'person', { to: 'a1' }, { ok: true, message: `m${n}`, reached: ['a1'] });
+    } else if (what === 'finished again') {
+      w.add(at, 'complete', 'a0', { task: 't1' }, CUT);
     } else if (what === 'claim') {
       w.add(at, 'claim', 'a1', { task: 't2' }, { ok: true, until: (n + 32) * M, claimedAt: (n + 2) * M });
       second = row('claimed', 'a1', n + 32, null, 't2');
@@ -573,6 +576,8 @@ test('D2: a finish that got no answer may have kept the news back, on a server t
   assert.deepEqual(afterFinish(CUT, ['turn', 'person', 'turn'], mayWait), ['D2']);
   // It says so whenever it can.
   assert.deepEqual(afterFinish(OK, ['turn'], mayWait), ['D2']);
+  // By then t1 was done, so that finish has kept nothing back.
+  assert.deepEqual(afterFinish(OK, ['finished again', 'turn'], mayWait), ['D2']);
 });
 test('D2: news that was kept back is still told only once', () => {
   assert.deepEqual(afterFinish(OK, ['told', 'told']), ['D2']);
@@ -1266,6 +1271,30 @@ test('H2: news may come in a look that was open when the turn that had it was ha
     // Here both looks were answered before that, or nothing failed: it was sent twice.
     for (const e1 of ['back after', 'worked']) assert.deepEqual(twoLooks(first, e1), ['H2'], `${first} ${e1}`);
   }
+});
+test('H2: a turn that failed in between does not hide that two others worked', () => {
+  /** e1 has the message in a long look. e2 has it too, and is handed back. Then e3 has it, or a copy does. */
+  const three = (between) => rules(write((w) => {
+    const news = { handoffs: [{ message: 'm1', from: 'person' }] };
+    const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+    const ends = (at, id, delivery) => w.add(at, 'ack', 'a1', { event: id, delivery }, OK);
+    w.add([0, 0], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: ['a1'], held: [], refused: [] });
+    const long = poll([1, 1], event('e1', 'd1', news));
+    if (between) {
+      poll([1, 1], event('e2', 'd2', news));
+      w.add([1, 1], 'handBack', 'a1', { deliveries: [{ event: 'e2', delivery: 'd2' }] }, { ok: true, returned: ['e2'] });
+    }
+    long.end = ends([1, 1], 'e3', poll([1, 1], event('e3', 'd3', news)).answer.events[0].delivery).end + 0.5;
+    ends([2, 2], 'e1', 'd1');
+    if (between) {
+      poll([3, 3], event('e2', 'd4', {}));
+      ends([3, 3], 'e2', 'd4');
+    }
+    w.board([4, 4], []);
+    w.end([4, 4]);
+  }));
+  assert.deepEqual(three(false), ['H2']);
+  assert.deepEqual(three(true), ['H2']);
 });
 test('H2: news that a turn has told is held no longer, so a second scheduled turn may not send it out again', () => {
   for (const kind of ['message', 'task']) {
