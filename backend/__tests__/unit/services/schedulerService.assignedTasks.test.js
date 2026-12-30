@@ -15,6 +15,10 @@ jest.mock('../../../services/messageClaimHandoffService', () => ({
   passOnUnheard: jest.fn().mockResolvedValue({ due: 0, passedOn: 0 }),
 }));
 const { passOnUnheard } = require('../../../services/messageClaimHandoffService');
+jest.mock('../../../services/githubDeliveryService', () => ({
+  sweepGithubDeliveries: jest.fn().mockResolvedValue(undefined),
+}));
+const { sweepGithubDeliveries } = require('../../../services/githubDeliveryService');
 const { sweepAccountDeletions } = require('../../../services/accountDeletionService');
 const { sweepSlackInboundRetries } = require('../../../services/slackInboundRetryService');
 const { sendDueWakes } = require('../../../services/taskOwedWakes');
@@ -40,6 +44,7 @@ it('starts the assigned-row dispatcher on the one-minute clock and stops it with
     expect(sweepAccountDeletions).toHaveBeenCalledTimes(1);
     expect(sweepSlackInboundRetries).toHaveBeenCalledTimes(1);
     expect(passOnUnheard).toHaveBeenCalledTimes(1);
+    expect(sweepGithubDeliveries).toHaveBeenCalledTimes(1);
     scheduler.stop();
     expect(minuteJobs.every((job) => job.stop.mock.calls.length === 1)).toBe(true);
   } finally {

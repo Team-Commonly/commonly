@@ -3,8 +3,10 @@
  * The GitHub gig webhook (routes/webhooks/github.ts) against a real mongod:
  * a signed delivery to a bound pod is processed once, a redelivery with the
  * same delivery id and a replay of the same signed body under a new id are
- * acknowledged without processing, and a failed processing releases the
- * receipt so a redelivery is processed. Every status pinned.
+ * acknowledged without processing, and a failed processing is tried again from
+ * the receipt. One that keeps failing releases it, so a redelivery is
+ * processed. Every status pinned. What a server stop leaves behind is in
+ * githubDeliveryCrash.test.js.
  *
  * The release is a tombstone delete outside mongo: Postgres keeps the released
  * receipt's row at the delete's version with its keys NULL, so the
@@ -32,6 +34,7 @@ const mockHandle = jest.fn();
 jest.mock('../../services/githubGigService', () => ({
   githubLocation: jest.requireActual('../../services/githubGigService').githubLocation,
   boundPodForGithubEvent: jest.fn().mockResolvedValue('aaaaaaaaaaaaaaaaaaaaaaaa'),
+  sayMergeNotRecorded: async () => {},
 }));
 jest.mock('../../services/installable/eventHandlers', () => ({
   eventHandlers: { 'github.gig': (...args) => mockHandle(...args) },
@@ -42,6 +45,8 @@ const MODE = process.env[ENV] || 'mongo';
 const SECRET = 'test-webhook-secret';
 const Model = require('../../models/GithubGigDelivery');
 const { githubGigDeliveryStore } = require('../../repositories/githubGigDeliveryRepository');
+const { sweepGithubDeliveries } = require('../../services/githubDeliveryService');
+const { boundPodForGithubEvent } = require('../../services/githubGigService');
 const route = require('../../routes/webhooks/github');
 
 const app = express();
@@ -86,6 +91,21 @@ const deliver = (raw, id) => request(app).post('/api/webhooks/github')
   .set('X-GitHub-Event', 'pull_request')
   .set('X-GitHub-Delivery', id)
   .send(raw);
+// The time so many minutes on, as a clock.
+const later = (minutes) => () => new Date(Date.now() + minutes * 60 * 1000);
+// The first run of a delivery fails, so the sweep owes it.
+const failFirst = async (raw, id) => {
+  mockHandle.mockRejectedValueOnce(new Error('handler failed'));
+  expect((await deliver(raw, id)).status).toBe(202);
+  mockHandle.mockClear();
+};
+// So does every later run, until the sweep gives up instead of running it again.
+const failForGood = async (raw, id) => {
+  await failFirst(raw, id);
+  await Model.updateOne({ deliveryId: id }, { $set: { 'work.tries': 500 } });
+  await sweepGithubDeliveries(later(3));
+  expect(mockHandle).not.toHaveBeenCalled();
+};
 
 describe(`github gig webhook receipts (${MODE})`, () => {
   beforeAll(async () => {
@@ -104,6 +124,7 @@ describe(`github gig webhook receipts (${MODE})`, () => {
     process.env.GITHUB_GIG_WEBHOOK_SECRET = SECRET;
     process.env.GITHUB_GIG_ENABLED = 'true';
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
   });
   afterEach(async () => {
     delete process.env.GITHUB_GIG_WEBHOOK_SECRET;
@@ -125,6 +146,7 @@ describe(`github gig webhook receipts (${MODE})`, () => {
     const docs = await Model.find({}).lean();
     expect(docs).toHaveLength(1);
     expect(docs[0]).toMatchObject({ deliveryId: id, bodyHash: hashOf(raw) });
+    expect(docs[0]).not.toHaveProperty('work');
     if (MODE !== 'mongo') {
       expect(docs[0]).toMatchObject({ pgVersion: 1 });
       expect(await pgRows()).toEqual([{ id: String(docs[0]._id), delivery_id: id, body_hash: hashOf(raw) }]);
@@ -163,13 +185,32 @@ describe(`github gig webhook receipts (${MODE})`, () => {
     if (MODE !== 'mongo') expect(await pgRows()).toHaveLength(1);
   });
 
-  it('a failed processing releases the receipt in every store, and a redelivery is processed', async () => {
-    const raw = body(6);
+  it('a failed processing is acknowledged, and done from the receipt without a redelivery', async () => {
+    const raw = body(9);
     const id = deliveryId();
     mockHandle.mockRejectedValueOnce(new Error('handler failed'));
     const failed = await deliver(raw, id);
-    expect(failed.status).toBe(503);
+    expect(failed.status).toBe(202);
     expect(failed.text).toBe('');
+    const [first] = mockHandle.mock.calls[0];
+    // It is ours now, so a resend adds nothing.
+    expect((await deliver(raw, id)).status).toBe(204);
+    expect(mockHandle).toHaveBeenCalledTimes(1);
+
+    await sweepGithubDeliveries(later(3));
+    expect(mockHandle).toHaveBeenCalledTimes(2);
+    // The same event, as it was when it came.
+    expect(mockHandle.mock.calls[1][0]).toEqual(first);
+    expect(await Model.find({}).lean()).toEqual([expect.not.objectContaining({ work: expect.anything() })]);
+    await sweepGithubDeliveries(later(6));
+    expect(mockHandle).toHaveBeenCalledTimes(2);
+    if (MODE !== 'mongo') expect(await pgRows()).toEqual([expect.objectContaining({ delivery_id: id, body_hash: hashOf(raw) })]);
+  });
+
+  it('one that keeps failing releases the receipt in every store, and a redelivery is processed', async () => {
+    const raw = body(6);
+    const id = deliveryId();
+    await failForGood(raw, id);
     expect(await Model.countDocuments({})).toBe(0);
     let releasedId;
     if (MODE !== 'mongo') {
@@ -185,7 +226,7 @@ describe(`github gig webhook receipts (${MODE})`, () => {
 
     const retry = await deliver(raw, id);
     expect(retry.status).toBe(204);
-    expect(mockHandle).toHaveBeenCalledTimes(2);
+    expect(mockHandle).toHaveBeenCalledTimes(1);
     const docs = await Model.find({}).lean();
     expect(docs).toHaveLength(1);
     expect(docs[0]).toMatchObject({ deliveryId: id, bodyHash: hashOf(raw) });
@@ -195,6 +236,67 @@ describe(`github gig webhook receipts (${MODE})`, () => {
       expect(copyFailures()).toEqual([]);
       expect(await pgAll()).toEqual([tombstoneRow(releasedId), liveRow(String(docs[0]._id), id, hashOf(raw))]);
     }
+  });
+
+  it('one that never comes back is given up too, without being run again', async () => {
+    const id = deliveryId();
+    await failFirst(body(10), id);
+    await Model.updateOne({ deliveryId: id }, { $set: { 'work.tries': 499 } });
+    // The last try hangs, so its sweep never ends either.
+    await new Promise((resolve) => {
+      mockHandle.mockImplementationOnce(() => { resolve(); return new Promise(() => {}); });
+      sweepGithubDeliveries(later(3));
+    });
+    expect(await Model.findOne({ deliveryId: id }).lean()).toMatchObject({ work: { tries: 500 } });
+    await sweepGithubDeliveries(later(6));
+    expect(mockHandle).toHaveBeenCalledTimes(1);
+    expect(await Model.countDocuments({})).toBe(0);
+    expect(console.error.mock.calls).toEqual([[
+      '[github-gig] gave up on a delivery', { deliveryId: id, eventType: 'pull_request', podId: POD_ID },
+    ]]);
+  });
+
+  it('a failed pod lookup is that event\'s failed try, and the others are still done', async () => {
+    await failFirst(body(11), deliveryId());
+    await failFirst(body(12), deliveryId());
+    boundPodForGithubEvent.mockRejectedValueOnce(new Error('lookup failed'));
+    await sweepGithubDeliveries(later(3));
+    expect(mockHandle).toHaveBeenCalledTimes(1);
+    const owed = await Model.find({ work: { $exists: true } }).lean();
+    expect(owed.map(({ work }) => work.tries)).toEqual([1]);
+    await sweepGithubDeliveries(later(6));
+    expect(mockHandle).toHaveBeenCalledTimes(2);
+    expect(await Model.countDocuments({ work: { $exists: true } })).toBe(0);
+  });
+
+  it('an event taken late in a slow sweep is not taken by the next sweep beside it', async () => {
+    const ids = [deliveryId(), deliveryId()];
+    await failFirst(body(13), ids[0]);
+    await failFirst(body(14), ids[1]);
+    let minutes = 3;
+    const clock = () => later(minutes)();
+    const ran = [];
+    mockHandle.mockImplementation(async (event) => {
+      ran.push(event.deliveryId);
+      // The first event takes three minutes; the next sweep starts during the second.
+      if (ran.length === 1) minutes = 6;
+      if (ran.length === 2) await sweepGithubDeliveries(clock);
+    });
+    await sweepGithubDeliveries(clock);
+    expect(ran.sort()).toEqual(ids);
+    expect(await Model.countDocuments({ work: { $exists: true } })).toBe(0);
+  });
+
+  it('a sweep ends though its events fail so slowly that they are due again', async () => {
+    await failFirst(body(15), deliveryId());
+    mockHandle.mockRejectedValue(new Error('store away'));
+    let minutes = 0;
+    await sweepGithubDeliveries(() => {
+      minutes += 3;
+      return later(minutes)();
+    });
+    expect(mockHandle).toHaveBeenCalledTimes(50);
+    expect(await Model.countDocuments({ 'work.tries': 50 })).toBe(1);
   });
 
   const outsideMongo = MODE === 'mongo' ? it.skip : it;
@@ -211,8 +313,7 @@ describe(`github gig webhook receipts (${MODE})`, () => {
       }
       return query(sql, params);
     });
-    mockHandle.mockRejectedValueOnce(new Error('handler failed'));
-    expect((await deliver(raw, id)).status).toBe(503);
+    await failForGood(raw, id);
     expect(failedOnce).toBe(true);
     // The receipt is marked, with both keys freed in Mongo; its row is still live in Postgres.
     const [marked] = await Model.find({}).lean();
@@ -221,13 +322,16 @@ describe(`github gig webhook receipts (${MODE})`, () => {
     expect(marked).not.toHaveProperty('bodyHash');
     expect(await pgRows()).toEqual([{ id: String(marked._id), delivery_id: id, body_hash: hashOf(raw) }]);
 
+    // The marked receipt still names its work, but nobody does it: it was released.
+    await sweepGithubDeliveries(later(9));
+    expect(mockHandle).not.toHaveBeenCalled();
     // The failed tombstone write is itself a pg-write-failed mismatch; count only the redelivery's.
     expect(copyFailures()).toHaveLength(1);
     console.warn.mockClear();
     // The redelivery gets no 11000 from the marked receipt: it is claimed and processed.
     const retry = await deliver(raw, id);
     expect(retry.status).toBe(204);
-    expect(mockHandle).toHaveBeenCalledTimes(2);
+    expect(mockHandle).toHaveBeenCalledTimes(1);
     const fresh = await Model.findOne({ deliveryId: id }).lean();
     expect(String(fresh._id)).not.toBe(String(marked._id));
     // Its copy meets the old row's keys (23505), so it waits flagged for repair.
