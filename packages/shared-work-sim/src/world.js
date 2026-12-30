@@ -498,8 +498,9 @@ async function runPlan(plan, server) {
       let woken = 0;
       await runStep(LOOP.turn, async () => {
         const everyone = [...agents.entries()];
-        // Whoever looks right after the timer shows which wakes aren't the timer's.
-        const looks = n % 3 ? everyone : [...everyone, null, ...everyone];
+        // Whoever looks right after the timer shows which wakes aren't the timer's. What
+        // they find there may be the timer's, so it comes late enough to excuse little.
+        const looks = n % 3 === 2 ? [...everyone, null, ...everyone] : everyone;
         for (const look of looks) {
           if (!look) {
             await record(0, 'tick', 'server', {});
