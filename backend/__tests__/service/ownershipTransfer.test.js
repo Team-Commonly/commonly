@@ -211,13 +211,15 @@ describe('handing an agent or a pod to another person (F659)', () => {
   /**
    * Wakes the agent in a pod and returns once the wake's webhook lookup has
    * run and every delivery it started has reached the endpoint, rather than
-   * after a fixed wait. The lookup runs after enqueue returns; each delivery
-   * starts with the digest step, and posts once that settles.
+   * after a fixed wait. The lookup runs after enqueue returns, a second one
+   * asks whether Commonly runs the agent, and each delivery starts with the
+   * digest step and posts once that settles.
    */
   const wakeAndSettle = async (podId) => {
     const realFind = AgentInstallation.find;
     const realDigest = AgentEventService.attachLegacyDigest;
     let lookup;
+    let standing;
     const started = [];
     const finds = jest.spyOn(AgentInstallation, 'find').mockImplementation(function keepLookup(...args) {
       const query = realFind.apply(AgentInstallation, args);
@@ -228,6 +230,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
         query.lean = (...leanArgs) => {
           lookup = lean(...leanArgs).exec();
           return lookup;
+        };
+      } else if (lookup && !standing && args[0]?.status?.$ne === 'uninstalled') {
+        const lean = query.lean.bind(query);
+        query.lean = (...leanArgs) => {
+          standing = lean(...leanArgs).exec();
+          return standing;
         };
       }
       return query;
@@ -242,6 +250,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(lookup).toBeDefined();
       // Enqueue's own handler on the lookup runs before this await resumes.
       await lookup;
+      await standing;
       await Promise.allSettled(started);
       // What's left of each delivery before its post is promise steps only.
       await new Promise((resolve) => { setImmediate(resolve); });

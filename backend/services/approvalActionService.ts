@@ -25,6 +25,7 @@ import { nextFreeByoName } from './byoNameAllocator';
 import { prWriteApprovalSummary } from './prWriteScope';
 import { APPROVAL_OUTCOME_UNKNOWN } from './brokerWriteOutcome';
 import { PLACEHOLDER_AGENT_DESCRIPTION } from './agentInstallationIdentity';
+import { leaveChatsBeforeSelfRun } from './hostedAgentChats';
 import {
   releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded, withoutHeldWords,
 } from './runRequestService';
@@ -2264,6 +2265,8 @@ const executeConnectLocalAgent = async (row: IApprovalAction): Promise<unknown> 
     await mirrorRegistryRow(registryRow, 'approval.ephemeral');
   }
 
+  // An agent Commonly ran leaves the direct chats its owner isn't in first.
+  await leaveChatsBeforeSelfRun(agentName, 'default', row.ownerUserId);
   // F722: the installer ledger first, so no install lands that it missed.
   await recordInstaller(agentName, 'default', row.ownerUserId, row.podId);
   await AgentInstallation.findOneAndUpdate(

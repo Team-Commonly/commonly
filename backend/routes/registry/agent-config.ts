@@ -63,7 +63,10 @@ const requestedRuntimeOver = (requested: any, existingConfig: any, isInstanceAdm
 };
 const { assertAgentRuntimeMayJoinPod } = require('../../services/outsiderGrantAgentJoinPolicy');
 const { runtimeControlRefusal } = require('../../services/runtimeControlValidation');
-const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
+const { configRunsHere, configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
+const {
+  commonlyRunsAgent, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeSelfRun,
+} = require('../../services/hostedAgentChats');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
 const { endKeysOthersMade, podsAgentIsIn } = require('../../services/quietInstallationService');
@@ -225,7 +228,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       instanceId: normalizedInstanceId,
     });
 
-    if (!installation) {
+    // An ended row comes back only through an install, which asks what else
+    // stands (its keys, its address, who runs it) and starts it clean.
+    if (!installation || installation.status === 'uninstalled') {
       return res.status(404).json({ error: 'Agent not installed in this pod' });
     }
 
@@ -328,6 +333,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // and an admin theirs, asked below once the rows the write reaches are
     // known. Clearing it, or resending the stored value to the same rows, does not.
     const requestedWebhookUrl = config?.runtime?.webhookUrl;
+    // Commonly runs it: its events go nowhere else, whoever asks.
+    if (requestedWebhookUrl && await commonlyRunsAgent(name.toLowerCase(), normalizedInstanceId)) {
+      return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
+    }
     const storedWebhookUrl = normalizeConfigMap(installation.config)?.runtime?.webhookUrl;
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
@@ -480,6 +489,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (webhookUrlChangesARow) {
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
+    }
+    // The runtime a row would have once saved (applyInstallationSettings).
+    const runtimeAfter = (entry: any) => {
+      const stored = normalizeConfigMap(entry.config) || {};
+      return { runtime: runtimeKeepingType(requestedRuntimeOver(config.runtime, stored, isInstanceAdmin), stored,
+        { mayChangeType: isInstanceAdmin }) };
+    };
+    // Nor does one this write would have Commonly run take an address with it.
+    if (requestedWebhookUrl && installationsToUpdate.some((entry: any) => configRunsHere(runtimeAfter(entry)))) {
+      return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
     }
     // A rename changes the portable User label seen in every pod. Refuse it
     // unless the same request will update every non-uninstalled projection. A
@@ -772,6 +791,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     if (renamedIdentity === null) {
       return res.status(404).json({ error: 'Agent identity not found' });
+    }
+    // An agent Commonly ran that this write hands to a runtime or an address of
+    // its owner's first leaves the direct chats its owner isn't in. If that
+    // fails no row is saved. Asked after the rename, so a save refused for its
+    // name ends no chat.
+    const leavesOurRuntime = (entry: any) => (
+      configRunsHere(normalizeConfigMap(entry.config) || {}) && !configRunsHere(runtimeAfter(entry))
+    );
+    if (webhookUrlChangesARow || (config?.runtime && installationsToUpdate.some(leavesOurRuntime))) {
+      await leaveChatsBeforeSelfRun(name.toLowerCase(), normalizedInstanceId, installation.installedBy);
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
     // Before the rows are active, so no call reaches them with a key that ends here.

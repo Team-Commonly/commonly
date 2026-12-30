@@ -427,6 +427,7 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
       installation,
       {
         ownerUserId: userId,
+        forOurWorker: true,
         // F659: the row this key was made for still names the caller once the
         // key is stored; a handover that took the agent meanwhile takes it back.
         stillAuthorized,

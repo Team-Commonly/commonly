@@ -7,6 +7,14 @@ const mockListHosted = jest.fn();
 const mockHeldHosted = jest.fn();
 const mockPodHasOutsiderWritableGrant = jest.fn();
 
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  hasWebhookAddress: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 // F584: a real pod id now reaches the route's outsider-grant checks, which
 // returned "clear" early for this suite's old non-id fixture. They stay clear
 // here; their own suites cover them.

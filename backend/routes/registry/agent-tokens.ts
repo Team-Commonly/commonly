@@ -66,7 +66,9 @@ const {
   ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
+  InProcessAgentTokenRefused,
   MintAuthorityLost,
+  runsInProcess,
 } = require('./tokens');
 const {
   UNKNOWN_TOKEN_SCOPES, normalizeScopes, tokenScopeMode, tokenScopesFor,
@@ -263,6 +265,8 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
     ));
     if (force) {
+      // Refused before anything is revoked: the key there may be our worker's.
+      if (await runsInProcess(agentUser, installation)) throw new InProcessAgentTokenRefused();
       // A rotation revokes the keys there are: not for a caller whose right to
       // them ended since the check above, and only the keys there were before
       // that check, so a key the new owner made after a handover stays.

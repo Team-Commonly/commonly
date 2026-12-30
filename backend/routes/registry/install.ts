@@ -42,6 +42,10 @@ const { deriveAgentState } = require('../../services/agentStateService');
 const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
+const {
+  commonlyRunsAgent, hasWebhookAddress, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeOwnInstall, leaveChatsBeforeSelfRun,
+  WEBHOOK_AGENT_NOT_HOSTED,
+} = require('../../services/hostedAgentChats');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName, isPersonRunBuiltIn } = require('../../services/agentNames');
 const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
@@ -713,6 +717,11 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // A URL supplied at install is a new registration, so it must be https,
     // admins included.
     if (requestedWebhookUrl) {
+      // Commonly runs it, or would: its events go nowhere else.
+      if (HostedEngine.configRunsHere({ runtime: { runtimeType: runtimeAtRest } })
+        || await commonlyRunsAgent(safeAgentName, normalizedInstanceId)) {
+        return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
+      }
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
@@ -882,6 +891,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)
       && !await identityIsDormant(safeAgentName, normalizedInstanceId)) {
       return res.status(409).json(RUNTIME_TOKEN_HELD);
+    }
+    if (HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })
+      && await hasWebhookAddress(safeAgentName, normalizedInstanceId)) {
+      return res.status(409).json(WEBHOOK_AGENT_NOT_HOSTED);
     }
 
     // F164: joining this pod can confine the seat's writes everywhere else
@@ -1197,6 +1210,16 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
       const storedConfig = stored?.config instanceof Map ? Object.fromEntries(stored.config) : (stored?.config || {});
       if (storedConfig.spendCapUsdPerDay !== undefined) installConfig.spendCapUsdPerDay = storedConfig.spendCapUsdPerDay;
+    }
+
+    // An agent Commonly ran that its owner will now run themselves first leaves
+    // the direct chats its owner isn't in. A failure here installs nothing.
+    // Someone who isn't its only installer can't hold its key, so their install
+    // ends nobody's chat; the key routes ask again. One with an address was
+    // checked above, whoever else has the agent.
+    if (!HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })) {
+      const leaveChats = requestedWebhookUrl ? leaveChatsBeforeSelfRun : leaveChatsBeforeOwnInstall;
+      await leaveChats(safeAgentName, normalizedInstanceId, userId);
     }
 
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };

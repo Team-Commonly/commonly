@@ -5,7 +5,9 @@ import Task from '../models/Task';
 import { foldExpiredDigests, readFoldedDigest, settleFoldedDigest } from './agentDigestFoldService';
 import { postToPublicAddress, RESPONSE_TOO_LARGE } from './outboundUrlGuard';
 import { webhookUrlHash } from './agentStateService';
-import { hostedRunsNative, IN_PROCESS_RUNTIME_FILTER } from './hostedEngine';
+import { configRunsHere, hostedRunsNative, IN_PROCESS_RUNTIME_FILTER } from './hostedEngine';
+import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
+import { identityNames } from './agentNames';
 import { isStillOwed, isTaskWake, noteUnansweredTaskWake, TASK_WAKE_FILTER } from './unansweredTaskWake';
 import {
   noteUnansweredMention, PERSON_WAITING_EVENT_TYPES, rowsPostedSince, UnansweredLineError,
@@ -3257,13 +3259,23 @@ class AgentEventService {
       instanceId: String(event.instanceId || 'default'),
       podId: new Types.ObjectId(webhookPodId),
       status: 'active',
-    }).lean().then((installations: InstallationDoc[]) => {
-      for (const inst of installations) {
-        const runtimeConfig = (normalizeConfig(inst.config)?.runtime || {}) as Record<string, unknown>;
-        if (runtimeConfig.webhookUrl) {
-          deliverEventViaWebhook(inst, event);
-        }
+    }).lean().then(async (installations: InstallationDoc[]) => {
+      const hooked = installations.filter((inst) => (
+        (normalizeConfig(inst.config)?.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl));
+      if (!hooked.length) return;
+      // An agent Commonly runs in any pod has its events posted nowhere,
+      // whatever address a row of it still holds.
+      const standing = await AgentInstallation.find({
+        ...installationIdentityFilterForNames(
+          identityNames(String(event.agentName || '').toLowerCase()), String(event.instanceId || 'default'),
+        ),
+        status: { $ne: 'uninstalled' },
+      }, null, { collation: IDENTITY_COLLATION }).lean() as InstallationDoc[];
+      if (standing.some((inst) => configRunsHere(normalizeConfig(inst.config)))) {
+        console.warn(`[webhook] not posted: Commonly runs ${event.agentName}`);
+        return;
       }
+      for (const inst of hooked) deliverEventViaWebhook(inst, event);
     }).catch((err: Error) => {
       console.warn('[webhook] Failed to look up webhook installations:', err.message);
     });

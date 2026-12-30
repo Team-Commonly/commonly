@@ -518,9 +518,9 @@ class InProcessAgentTokenRefused extends Error {
 // Any spelling: a type saved before the config-write guard (#2229) normalized
 // it must not turn this refusal off. On the stored config, so an unfinished
 // migration is refused too.
-const { IN_PROCESS_RUNTIME_FILTER: IN_PROCESS_RUNTIME } = require('../../services/hostedEngine');
+const { IN_PROCESS_RUNTIME_FILTER, RUN_HERE_FILTER } = require('../../services/hostedEngine');
 
-const runsInProcess = async (agentUser: any, installation: any): Promise<boolean> => {
+const identityPairs = (agentUser: any, installation: any) => {
   const pairs: { agentName: string; instanceId: string }[] = [];
   if (installation?.agentName) {
     pairs.push({ agentName: String(installation.agentName).toLowerCase(), instanceId: String(installation.instanceId || 'default') });
@@ -528,14 +528,35 @@ const runsInProcess = async (agentUser: any, installation: any): Promise<boolean
   const meta = agentUser?.botMetadata || {};
   const name = String(meta.agentName || agentUser?.username || '').toLowerCase();
   if (name) pairs.push({ agentName: name, instanceId: String(meta.instanceId || 'default') });
+  return pairs;
+};
+
+/**
+ * Whether Commonly runs this agent, so nobody is given a key for it. A hosted
+ * agent on the Durable Object has one key, held by our own worker: only the
+ * route that starts the worker asks with `forOurWorker`, and is refused only
+ * for an agent that runs in this process.
+ */
+const runsInProcess = async (
+  agentUser: any, installation: any, { forOurWorker = false }: { forOurWorker?: boolean } = {},
+): Promise<boolean> => {
+  const pairs = identityPairs(agentUser, installation);
   if (!pairs.length) return false;
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { AgentInstallation } = require('../../models/AgentRegistry');
   // Every row that isn't uninstalled.
   return Boolean(await AgentInstallation.exists({
     status: { $ne: 'uninstalled' },
-    $and: [{ $or: pairs.map(({ agentName, instanceId }) => installationIdentityFilter(agentName, instanceId)) }, IN_PROCESS_RUNTIME],
+    $and: [{ $or: pairs.map(({ agentName, instanceId }) => installationIdentityFilter(agentName, instanceId)) },
+      forOurWorker ? IN_PROCESS_RUNTIME_FILTER : RUN_HERE_FILTER],
   }, { collation: RUNTIME_INSTALLATION_COLLATION }));
+};
+
+const leaveChatsFor = async (agentUser: any, installation: any, ownerId: unknown) => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { leaveChatsBeforeSelfRun } = require('../../services/hostedAgentChats');
+  const [identity] = identityPairs(agentUser, installation);
+  if (identity) await leaveChatsBeforeSelfRun(identity.agentName, identity.instanceId, ownerId);
 };
 
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
@@ -559,7 +580,8 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     throw error;
   };
   await refuseDeletingOwner();
-  if (await runsInProcess(agentUser, installation)) throw new InProcessAgentTokenRefused();
+  const forOurWorker = issuer?.forOurWorker === true;
+  if (await runsInProcess(agentUser, installation, { forOurWorker })) throw new InProcessAgentTokenRefused();
   // Check if agent already has a runtime token (reuse existing)
   // A legacy key can also sit on another installation of the same identity.
   // Minting beside it would leave two live keys, so it counts as existing and
@@ -613,6 +635,10 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     };
   }
 
+  // An agent Commonly ran until now leaves every direct chat its owner isn't
+  // in before there is a key to read them with. A failure stops the mint.
+  if (!forOurWorker) await leaveChatsFor(agentUser, installation, ownerId);
+
   // Generate new token
   const rawToken = `cm_agent_${randomSecret(32)}`;
   const tokenRecord = {
@@ -658,7 +684,7 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   // stored: if the identity went in-process meanwhile, take the token back
   // and refuse. A save that landed before the migration's revoke is caught
   // by that revoke, so no ordering leaves a live token.
-  if (await runsInProcess(agentUser, installation)) {
+  if (await runsInProcess(agentUser, installation, { forOurWorker })) {
     await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
     throw new InProcessAgentTokenRefused();
   }
@@ -738,6 +764,7 @@ const issueUserTokenForInstallation = async ({
   // would otherwise replace the token of an owner who took the agent over
   // since the caller's check.
   if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+  await leaveChatsFor(agentUser, identity, issuedBy);
   // The same second looks the runtime issuer takes once its token is stored:
   // the identity went in-process, or the caller's right to a key ended (a
   // handover moved the agent between the caller's check and this write). A

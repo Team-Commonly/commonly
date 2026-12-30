@@ -6,6 +6,7 @@ import {
 } from '../../services/auditService';
 import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
+import { leaveChatsBeforeSelfRun } from '../../services/hostedAgentChats';
 import { adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 import { randomUUID } from 'crypto';
 
@@ -456,6 +457,9 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       const alreadyIn = !!existing && (pod.members || []).some((m: any) => String(m) === String(existing._id));
       if (!alreadyIn) return res.status(403).json({ error: DM_ATTACH_REFUSED });
     }
+    // After the refusals above, so none of them ends a chat. One further down
+    // can come after the agent left, and still gives no key.
+    await leaveChatsBeforeSelfRun('claude-code', instanceId, getUserId(req));
 
     const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
       instanceId,

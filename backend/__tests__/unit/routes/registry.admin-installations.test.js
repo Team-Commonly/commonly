@@ -1,6 +1,14 @@
 const request = require('supertest');
 const express = require('express');
 
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  hasWebhookAddress: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 jest.mock('../../../middleware/auth', () => (req, res, next) => {
   req.user = { id: 'admin-1' };
   req.userId = 'admin-1';

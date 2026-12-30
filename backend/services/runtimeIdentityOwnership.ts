@@ -312,7 +312,7 @@ export const identityIsDormant = async (agentName: string, instanceId: string): 
 // there for the row to be paused again.
 const RESTORED_FIELDS = [
   'status', 'staleSince', 'version', 'displayName', 'scopes', 'config', 'githubIssueWrite', 'installedBy',
-  'resumeOp',
+  'resumeOp', 'hostedChatsLeftAt',
 ];
 
 /** A stored value as plain JSON with sorted keys, so two reads of one value compare equal. */

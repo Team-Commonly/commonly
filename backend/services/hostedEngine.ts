@@ -90,6 +90,17 @@ export const IN_PROCESS_RUNTIME_FILTER = {
   ],
 };
 
+/**
+ * Installations Commonly runs, on either engine: native ones, and hosted ones
+ * whether their turns run here or on the Durable Object.
+ */
+export const RUN_HERE_FILTER = { 'config.runtime.runtimeType': { $regex: /^\s*(native|hosted)\s*$/i } };
+
+/** RUN_HERE_FILTER, read off a config that may not be stored yet. */
+export const configRunsHere = (config: any): boolean => (
+  ['native', 'hosted'].includes(String(config?.runtime?.runtimeType || '').trim().toLowerCase())
+);
+
 /** IN_PROCESS_RUNTIME_FILTER, read off a config that may not be stored yet. */
 export const configRunsInProcess = (config: any): boolean => {
   const runtimeType = String(config?.runtime?.runtimeType || '').trim().toLowerCase();
