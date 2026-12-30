@@ -1201,7 +1201,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // The key rule again, as in settings: somebody else can have taken the
     // agent up since the first check. Only while the row is still as this
     // install left it, so one that person has made theirs since stands.
-    const takeBackUnlessTheirs = async (written: any, asLeft: Record<string, unknown> = written.toObject()) => {
+    const takeBackUnlessTheirs = async (written: any, asLeft?: Record<string, unknown>) => {
       const stillTheirs = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId)
         .catch((error: unknown) => ({ allowed: false as const, error }));
       if (stillTheirs.allowed) return null;
@@ -1211,7 +1211,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         // A row read back after a lost answer can be a new owner's by then, and
         // a handover always moves this.
         ownershipFence: rowBefore?.ownershipFence ?? { $in: [null] },
-      }, asLeft);
+      }, asLeft ?? written.toObject());
       // It leaves an agent whose row is installed, now or again. In a DM the
       // agent was a member already, and couldn't be added again.
       if ((!rowBefore || rowBefore.status === 'uninstalled')
@@ -1252,7 +1252,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
               version: version || agent.latestVersion,
               displayName: rowBefore?.displayName,
               scopes: grantedScopes,
-              githubIssueWrite: githubIssueWrite === undefined ? rowBefore?.githubIssueWrite : githubIssueWrite === true,
+              githubIssueWrite,
               config: configWritten,
             });
           }
