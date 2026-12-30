@@ -31,15 +31,7 @@ export const isDeletedMessage = (
  */
 export type DeletedMessages = Map<string, V2Message | null>;
 
-/**
- * A message copied from MongoDB keeps its old id, while quotes and threads
- * name it by its Postgres one, so it answers to both.
- */
-export const idsOf = ({ id, pgId }: V2Message): string[] => (
-  [id, pgId].filter((one) => one !== null && one !== undefined && one !== '').map(String)
-);
-
-export const quotedIdOf = (message: V2Message): string | null => {
+const quotedIdOf = (message: V2Message): string | null => {
   const id = message.replyTo?.id ?? message.reply_msg_id;
   return id === null || id === undefined || id === '' ? null : String(id);
 };
@@ -47,7 +39,6 @@ export const quotedIdOf = (message: V2Message): string | null => {
 /** The placeholder this app shows until the server's own row arrives. */
 const placeholderFor = (message: V2Message): V2Message => ({
   id: message.id,
-  pgId: message.pgId,
   pod_id: message.pod_id,
   user_id: message.user_id,
   content: DELETED_CONTENT,
@@ -59,36 +50,24 @@ const placeholderFor = (message: V2Message): V2Message => ({
 
 /** The placeholder if a loaded message replies to this one, else null. */
 export const standInFor = (id: string, held: V2Message[]): V2Message | null => {
-  const message = held.find((row) => idsOf(row).includes(id));
+  const message = held.find((row) => String(row.id) === id);
   if (!message) return null;
-  const ids = idsOf(message);
   const answered = held.some((row) => (
-    ids.includes(String(row.thread_root_id ?? '')) || ids.includes(quotedIdOf(row) ?? '')
+    String(row.thread_root_id ?? '') === id || quotedIdOf(row) === id
   ));
   return answered ? placeholderFor(message) : null;
-};
-
-/** Remembers one deletion under every id the message is known by. */
-export const recordDeleted = (
-  id: string, standIn: V2Message | null, held: V2Message[], deleted: DeletedMessages,
-): void => {
-  const row = held.find((one) => idsOf(one).includes(id));
-  [id, ...(row ? idsOf(row) : []), ...(standIn ? idsOf(standIn) : [])]
-    .forEach((one) => deleted.set(one, standIn));
 };
 
 /** Records the deletions a page of server rows gives away. */
 export const learnDeleted = (rows: V2Message[], held: V2Message[], deleted: DeletedMessages): void => {
   rows.forEach((row) => {
-    if (isDeletedMessage(row)) recordDeleted(String(row.id), row, held, deleted);
+    if (isDeletedMessage(row)) deleted.set(String(row.id), row);
   });
   // A reply outlives the message it answers, so its quote can be the only news
   // of a deletion that happened while this tab was offline.
   rows.forEach((row) => {
     const quoted = row.replyTo?.deleted ? quotedIdOf(row) : null;
-    if (quoted && !deleted.has(quoted)) {
-      recordDeleted(quoted, standInFor(quoted, [...held, row]), held, deleted);
-    }
+    if (quoted && !deleted.has(quoted)) deleted.set(quoted, standInFor(quoted, [...held, row]));
   });
 };
 
@@ -107,11 +86,11 @@ const withoutQuotedWords = (message: V2Message, quoted: string): V2Message => ({
 export const applyDeleted = (messages: V2Message[], deleted: DeletedMessages): V2Message[] => {
   if (deleted.size === 0) return messages;
   return messages.flatMap((message) => {
+    const id = String(message.id);
     // A placeholder carries no words, so one the server sent always stands.
     if (isDeletedMessage(message)) return [message];
-    const known = idsOf(message).find((id) => deleted.has(id));
-    if (known !== undefined) {
-      const standIn = deleted.get(known);
+    if (deleted.has(id)) {
+      const standIn = deleted.get(id);
       return standIn ? [standIn] : [];
     }
     const quoted = quotedIdOf(message);

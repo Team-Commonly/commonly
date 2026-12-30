@@ -24,7 +24,6 @@ import { kernelLineText } from '../utils/kernelLineText';
 import { bareLinkPattern, trimBareLink } from '../utils/bareLinks';
 import { ShellGlyph } from '../icons/glyphs';
 import { isDeletedMessage } from '../utils/deletedMessages';
-import { RULING_STAND_IN } from '../utils/threadView';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
 import {
@@ -957,14 +956,13 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     ? liveReactions!
     : reactions.map((r) => ({ emoji: r.emoji, count: r.count, mine: false }));
   // Your own words, typed by you: never a card, a platform line, or the
-  // stand-in row that shows a decision's answer. The real reply that answered
-  // one is drawn as a ruling too, and is yours to delete.
+  // stand-in row that shows a decision's answer.
   const isOwnMessage = Boolean(currentUser?._id)
     && String(message.user_id) === String(currentUser?._id)
     && ['text', 'image'].includes(message.message_type || message.messageType || 'text')
     && message.author_kind !== 'kernel'
     && !message.payload?.kind
-    && !String(message.id).startsWith(RULING_STAND_IN);
+    && !isDecisionRuling;
   const toggleReaction = async (emoji: string, mine: boolean) => {
     if (!canInteract) return;
     try {
