@@ -32,7 +32,7 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 test.each([
-  ['after the waiting-owner email', () => {}],
+  ['beside the waiting-owner email', () => {}],
   ['also when the waiting-owner email fails', () => sweepWaitingOwnerEmails.mockRejectedValue(new Error('down'))],
 ])('the five-minute job runs the reminder %s', async (_when, arrange) => {
   arrange();

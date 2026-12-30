@@ -181,11 +181,14 @@ test('an agent of ours, or a room with someone else\'s, isn\'t one they connecte
   expect((await sweep()).sent).toBe(1);
 });
 
-test('a key of ours on an agent they run by now isn\'t one they used', async () => {
+test.each([
+  ['its install', true],
+  ['its own account', false],
+])('a key of ours, kept on %s, isn\'t one they used', async (_where, onInstall) => {
   const { owner } = await setup();
-  await install(owner, await podOf(owner), {
-    name: 'claude', hours: 100, row: { runtimeTokens: [key(100, { label: 'Hosted runtime', lastUsedAt: ago(90) })] },
-  });
+  const ours = [key(100, { label: 'Hosted runtime', lastUsedAt: ago(90) })];
+  await install(owner, await podOf(owner), { name: 'claude', hours: 100, row: { runtimeTokens: onInstall ? ours : [] } });
+  await person({ isBot: true, botMetadata: { agentName: 'claude', instanceId: 'mk' }, agentRuntimeTokens: onInstall ? [] : ours });
   expect((await sweep()).sent).toBe(1);
 });
 
