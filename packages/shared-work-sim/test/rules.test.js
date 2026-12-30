@@ -525,14 +525,16 @@ test('D2: an agent need not hear that its task can start once somebody has claim
  * t2 is a1's and waits for t1, which a0 finishes with this answer. Then come `next`, each
  * a minute after the last: 'person' writes to a1, 'turn' is a turn of a1 that says nothing
  * of t2, 'told' one that does, and 'claim' is a1 taking t2. 'finished again' is a0
- * sending another finish of t1 that gets no answer.
+ * sending another finish of t1 that gets no answer, and 'put back' is a0 opening t1
+ * again and claiming it.
  */
 const afterFinish = (answer, next, limitsToo) => rules(write((w) => {
   claimed(w, 'a0');
   w.add([1, 0], 'createTask', 'person', { after: 't1', to: 'a1' }, { ok: true, task: 't2', held: [] });
   w.add([2, 1], 'complete', 'a0', { task: 't1' }, answer);
   let second = row('open', null, 0, null, 't2');
-  const board = (at) => w.board(at, [row('done', null, 0, 'a0'), second]);
+  let first = row('done', null, 0, 'a0');
+  const board = (at) => w.board(at, [first, second]);
   board([2, 1]);
   next.forEach((what, n) => {
     const at = [n + 3, n + 2];
@@ -541,6 +543,15 @@ const afterFinish = (answer, next, limitsToo) => rules(write((w) => {
       w.add(at, 'post', 'person', { to: 'a1' }, { ok: true, message: `m${n}`, reached: ['a1'] });
     } else if (what === 'finished again') {
       w.add(at, 'complete', 'a0', { task: 't1' }, CUT);
+      first = row('done', null, 0, 'a0');
+      board(at);
+    } else if (what === 'put back') {
+      w.add(at, 'release', 'a0', { task: 't1' }, OK);
+      first = row('open');
+      board(at);
+      w.add(at, 'claim', 'a0', { task: 't1' }, { ok: true, until: (n + 32) * M, claimedAt: (n + 2) * M });
+      first = row('claimed', 'a0', n + 32);
+      board(at);
     } else if (what === 'claim') {
       w.add(at, 'claim', 'a1', { task: 't2' }, { ok: true, until: (n + 32) * M, claimedAt: (n + 2) * M });
       second = row('claimed', 'a1', n + 32, null, 't2');
@@ -578,6 +589,8 @@ test('D2: a finish that got no answer may have kept the news back, on a server t
   assert.deepEqual(afterFinish(OK, ['turn'], mayWait), ['D2']);
   // By then t1 was done, so that finish has kept nothing back.
   assert.deepEqual(afterFinish(OK, ['finished again', 'turn'], mayWait), ['D2']);
+  // Unless t1 was put back before that. Then it's a finish like any other.
+  assert.deepEqual(afterFinish(OK, ['put back', 'finished again', 'turn'], mayWait), []);
 });
 test('D2: news that was kept back is still told only once', () => {
   assert.deepEqual(afterFinish(OK, ['told', 'told']), ['D2']);

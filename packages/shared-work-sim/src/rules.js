@@ -703,12 +703,11 @@ function check(history, limits) {
 
   // ---- Finished work reaches the agent that waited for it (D2).
   const notes = [...events.values()].flatMap((event) => event.finished.map((one) => ({ ...one, event })));
-  /**
-   * Whether this news was kept back, or may have been. Then it goes out once a person has
-   * written, if not before. A finish sent after the task was surely done kept nothing back.
-   */
+  /** Whether this finish was sent after the task was surely done, and it wasn't put back in between. Then it kept nothing back. */
+  const finishedAgain = (first, call) => call.start > finishing(first)?.end && !putBack(first, finishing(first), call);
+  /** Whether this news was kept back, or may have been. Then it goes out once a person has written, if not before. */
   const keptBack = (first, to) => first.mayEnd.some((call) => call.op === 'complete'
-    && (call.answer.held?.includes(to) || (limits.startNewsMayWait && call.answer.unknown && !(call.start > finishing(first)?.end))));
+    && (call.answer.held?.includes(to) || (limits.startNewsMayWait && call.answer.unknown && !finishedAgain(first, call))));
   for (const { task: id, after, event, call } of notes) {
     const done = finishing(tasks.get(after));
     if (done && tasks.get(after).undone) continue;
