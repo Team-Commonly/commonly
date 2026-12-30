@@ -126,8 +126,8 @@ describe('what the dialog says', () => {
     await pick();
     const box = await dialog();
     expect(box).toHaveAccessibleName('删除这条消息？');
-    expect(box).toHaveTextContent('其中的文件 plan.pdf 也会一并删除。');
-    expect(box).toHaveTextContent('有2个文件还在其他地方使用，会继续保留。');
+    expect(box).toHaveTextContent('这条消息中的文件 plan.pdf 也会一并删除。');
+    expect(box).toHaveTextContent('这条消息中有2个文件还在其他地方使用，会继续留在 Pod 中。');
   });
 });
 

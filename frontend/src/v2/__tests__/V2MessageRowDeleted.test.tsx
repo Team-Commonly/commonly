@@ -127,9 +127,9 @@ describe('a quote of a deleted message', () => {
 });
 
 describe('the line that says a request was deleted', () => {
-  const line = (byAsker) => ({
+  const line = (byAsker, requesterName = 'Ben', agentLabel = 'Nova') => ({
     ...base, user_id: 'nova', user: { username: 'nova', isBot: true }, message_type: 'system', content: 'fallback',
-    payload: { kind: 'system-action', action: 'run-request-deleted', requesterName: 'Ben', agentLabel: 'Nova', byAsker },
+    payload: { kind: 'system-action', action: 'run-request-deleted', requesterName, agentLabel, byAsker },
   });
   test.each([
     [true, 'en', "Ben deleted this request, so Nova won't run it."],
@@ -140,6 +140,11 @@ describe('the line that says a request was deleted', () => {
     await i18n.changeLanguage(language);
     show(line(byAsker));
     expect(screen.getByText(text)).toBeInTheDocument();
+  });
+  test('puts no space beside a Chinese name', async () => {
+    await i18n.changeLanguage('zh-CN');
+    show(line(true, '周屿', '小周'));
+    expect(screen.getByText('周屿删除了这条请求，小周不会执行。')).toBeInTheDocument();
   });
 });
 
