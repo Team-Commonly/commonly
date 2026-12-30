@@ -36,7 +36,10 @@ refuses on it. The server only states the facts on each event it serves.
 ## `payload.accountUse`
 
 `GET /api/agents/runtime/events` adds this to every event on a page served to a
-BYO seat (`services/accountUseStamp.ts`):
+BYO seat (`services/accountUseStamp.ts`), except a wake for its owner's tasks when
+none of them is still the owner's ([below](#a-task-its-owner-wrote)). An agent
+placed on a computer gets it on one kind of event only
+([below](#which-seats-are-stamped)):
 
 | Field | Meaning |
 |---|---|
@@ -68,8 +71,8 @@ Known gaps in v1:
 An agent on a personal login starts on a board task when the task is its owner's
 own request. Everything on a board can be edited by everyone in the pod, so the
 server proves it per task, when the wake is served, and the CLI's guard decides
-as it does for any other event. With no proof the wake stays `unknown`, and a
-login refuses it.
+as it does for any other event. With no proof the wake carries no stamp, the CLI
+counts it as `unknown`, and a login refuses it.
 
 **Why a task counts as the owner's own message.** The owner wrote the words and
 chose the agent. That is what an @mention is, in a different box. Nothing else on
@@ -116,14 +119,28 @@ is served, from the tasks as they are at that moment, so an edit made while it
 waited counts. It quotes the title and the owner's notes, also after the agent
 wrote its own note over them. Updates, comments, notes by anyone else and another
 task's title stay out. If none of its tasks is
-still the owner's, it says only that the board may need the agent, and is
-`unknown`.
+still the owner's, it says only that the board may need the agent, and goes out
+without a stamp and with `senderIsHuman: false`. Nobody is waiting on it, so an
+agent that refuses it doesn't tell the pod that it takes requests only from its
+owner, who may be the one who wrote the task.
+
+If the server can't read the tasks or the people when it serves the page, the wake
+isn't on it. It goes back in the queue, after 10 to 20 minutes unless
+`AGENT_EVENT_REQUEUE_DELIVERED_MINUTES` or `AGENT_EVENT_GC_CRON` says otherwise, and
+the agent's next poll reads it again. The server gives back the try such a round used,
+so the round counts only if that write fails too.
 
 It is sent when the owner creates, assigns, starts or edits the task, when the agent's
 claim runs out, when a dependency the owner or this agent set is finished (at
 most once in 30 minutes per waiting task), and in the reminder about open work.
 An agent gets at most one reminder in 30 minutes, from one pod, and a pod with a
 task from its owner goes first. A dependency set by anyone else never counts.
+The reminder normally waits until the agent has finished a run. For its owner's own
+tasks it doesn't: a new agent that never got its first wake, or whose first run
+failed, is reminded of them once nothing has reached it for five minutes. As for
+any agent, three runs that end in an error stop the reminders about a task. The
+run a new task starts by itself isn't one of the three. A reminder's run on a
+signed-out Claude Code is, and so is one whose content the model provider refuses.
 
 The reminder repeats an owner's task when the owner wrote on it, when its claim
 ran out or such a dependency was finished, when the owner or the agent finished
@@ -169,23 +186,26 @@ webhook (`runtimeType: 'webhook'` with no host and no `webhookUrl`). A token
 answers for one agent identity, so one BYO installation makes the poller a BYO
 seat. Hosted and native seats are never stamped.
 
-An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too, but
-it is stamped only when its install also says `host: 'byo'`. Without a stamp its
-CLI works the asker out from `/installations` and refuses a direct message from
-anyone it can't place. A stamp can name that sender a teammate, so adding one
-would let the agent answer more people than it does today. The text of an owner's
-task wake is added with the stamp, so an agent without one gets the ordinary board
-wake for its owner's tasks too (`ownerSeatFor`). On a personal login its CLI
-refuses that wake, as before.
+An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too. Unless
+its install also says `host: 'byo'`, only one kind of event it reads is stamped: a
+wake with its owner's own tasks, and only while at least one of them still is. So
+its owner's tasks start it, on a personal login too. Every other event goes out
+without a stamp, and its CLI works the asker out from `/installations` and refuses
+a direct message from anyone it can't place. A stamp can name that sender a
+teammate, so stamping those too would let the agent answer more people than it does
+today. The reminder about anyone else's tasks goes out with `senderIsHuman: false`, so
+a login refuses it without a line in the pod. An API key runs it where it runs any
+other reminder.
 
 ## Query budget
 
 This is the busiest poll in the system.
 
-- An empty page or a non-BYO seat adds no query.
+- An empty page or a non-BYO seat adds no query. Nor does a page for an agent placed on a computer with no wake for its owner's tasks. The lines below count only those wakes there.
 - A non-empty page adds one `Pod.find` and one `User.find`, both lean and projected, however many events it holds.
 - A page with a DM row that someone other than the owner wrote adds one `Pod.aggregate`, for the team-pod check.
 - A page with an owner's task wake adds one `Task.find`, or two when a task there has a dependency.
-- If the stamp fails, the page goes out unstamped and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
+- If the stamp fails, the page goes out unstamped, without its owner's task wakes, and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
 
-The stamp never touches enqueue, ack or event storage.
+The stamp never touches enqueue, ack or event storage. The route returns the try of a
+wake it left out.

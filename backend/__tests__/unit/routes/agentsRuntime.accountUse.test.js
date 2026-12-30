@@ -10,6 +10,7 @@ jest.mock('../../../services/agentEventService', () => ({
   listInboxPage: jest.fn(),
   hasPendingWake: jest.fn(),
   unclaimUnsent: jest.fn(),
+  returnAttempts: jest.fn(),
   signalAgentTyping: jest.fn(),
 }));
 jest.mock('../../../services/agentListenerCheckIn', () => ({ recordListenerCheckIn: jest.fn() }));
@@ -174,6 +175,22 @@ describe('GET /events accountUse stamp', () => {
     const { events } = res.json.mock.calls[0][0];
     expect(events).toHaveLength(2);
     events.forEach((event) => expect(event.payload.accountUse).toBeUndefined());
+    warn.mockRestore();
+  });
+
+  it("returns the try of an owner's task wake it had to leave out, and doesn't count it", async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    User.find.mockImplementation(() => { throw new Error('mongo down'); });
+    const { events: [mention] } = page();
+    const wake = {
+      _id: 'e3', type: 'chat.mention', podId: POD, payload: { assignedTaskWake: true, ownerTaskIds: [POD] },
+    };
+    AgentEventService.listInboxPage.mockResolvedValue({ events: [wake, mention], inboxCount: 3 });
+    AgentEventService.returnAttempts.mockRejectedValue(new Error('mongo down'));
+    const res = resMock();
+    await getHandler()(reqFor({ runtimeType: 'webhook', host: 'byo' }), res);
+    expect(res.json).toHaveBeenCalledWith({ events: [mention], inboxCount: 2 });
+    expect(AgentEventService.returnAttempts).toHaveBeenCalledWith([wake]);
     warn.mockRestore();
   });
 

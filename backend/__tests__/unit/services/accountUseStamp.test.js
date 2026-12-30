@@ -257,6 +257,23 @@ describe('stampAccountUse', () => {
     warn.mockRestore();
   });
 
+  it("a failed lookup takes the owner's task wake off the page, and no unread context goes out alone", async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    User.find.mockImplementation(() => { throw new Error('mongo down'); });
+    const wake = ev({ triggerAuthor: 'kernel', assignedTaskWake: true, ownerTaskIds: [POD] });
+    const mention = ev({ userId: HUMAN_A });
+    const digest = ev({ userId: HUMAN_B }, { deliveryMode: 'digest' });
+    const placed = [{ podId: POD, config: { runtime: { runtimeType: 'wrapper' } } }];
+    for (const installations of [byoInstallations, placed]) {
+      const serve = (events) => stampAccountUse(events, { agentUser, installations });
+      // eslint-disable-next-line no-await-in-loop
+      expect(await serve([wake, mention, digest])).toEqual([mention, digest]);
+      // eslint-disable-next-line no-await-in-loop
+      expect(await serve([wake, digest])).toEqual([]);
+    }
+    warn.mockRestore();
+  });
+
   it('a page of many events makes one Pod.find and one User.find, both projected and lean', async () => {
     const events = [
       ev({ userId: HUMAN_A }),
@@ -295,6 +312,28 @@ describe('stampAccountUse', () => {
   });
 });
 
+// Its owner's own task wake is stamped (service/ownerTaskWake.test.js); a page
+// without one costs nothing.
+describe('an agent placed on a computer', () => {
+  const placed = [{ podId: POD, config: { runtime: { runtimeType: 'wrapper' } } }];
+  const reminder = () => ev({ triggerAuthor: 'kernel', assignedTaskWake: true, content: '- TASK-1: Tidy up' });
+  const served = async (events, installations) => (await stampAccountUse(events, { agentUser, installations }))
+    .map(({ type, payload }) => [type, payload.accountUse?.requesterKind, payload.senderIsHuman]);
+
+  it('gets no stamp and makes no query without a task of its owner\'s', async () => {
+    expect(await served([ev({ userId: HUMAN_A }), ev({ userId: HUMAN_A }, { type: 'dm.message' })], placed))
+      .toEqual([['chat.mention', undefined, undefined], ['dm.message', undefined, undefined]]);
+    expect(Pod.find).not.toHaveBeenCalled();
+    expect(User.find).not.toHaveBeenCalled();
+  });
+
+  // Its type stays: the CLI puts a kernel's `message.posted` off while the agent holds a claimed task.
+  it('is told that no person sent the reminder, and a connected agent gets it as before', async () => {
+    expect(await served([reminder()], placed)).toEqual([['chat.mention', undefined, false]]);
+    expect(await served([reminder()], byoInstallations)).toEqual([['chat.mention', 'unknown', undefined]]);
+  });
+});
+
 describe('isByoSeat', () => {
   it('reads host byo and the unstamped polling-webhook shape as BYO', () => {
     expect(isByoSeat([{ config: { runtime: { host: 'byo', runtimeType: 'claude' } } }])).toBe(true);
@@ -304,7 +343,7 @@ describe('isByoSeat', () => {
   // F844: an unstamped event makes the computer's guard work the sender out
   // itself, and refuse when it can't. A stamp can say "a teammate" where that
   // refuses, so an agent placed on a computer keeps going without one.
-  it('gives an agent placed on a computer no stamp, so its own guard still decides', () => {
+  it('leaves out an agent placed on a computer, so its own guard still decides', () => {
     expect(isByoSeat([{ config: { runtime: { runtimeType: 'wrapper' } } }])).toBe(false);
   });
 

@@ -295,6 +295,51 @@ describe('GET /events?waitMs', () => {
     expect((await AgentEvent.findById(event._id).lean()).status).toBe('delivered');
   });
 
+  test('a row left off the page gets its attempt back once, whoever writes first (returnAttempts)', async () => {
+    const event = await enqueue('claimed, left off the page');
+    const row = () => AgentEvent.findById(event._id).lean();
+    const { body: { events } } = await poll('');
+    await AgentEventService.returnAttempts(events);
+    expect(await row()).toMatchObject({ status: 'delivered', attempts: 0, deliveryNonce: null });
+    // The client leaves now, and the hold puts back the page it claimed.
+    expect(await AgentEventService.unclaimUnsent(events)).toBe(0);
+    expect(await row()).toMatchObject({ status: 'delivered', attempts: 0 });
+
+    await AgentEvent.updateOne({ _id: event._id }, { $set: { status: 'pending' } });
+    const { body: { events: again } } = await poll('');
+    expect(await AgentEventService.unclaimUnsent(again)).toBe(1);
+    await AgentEventService.returnAttempts(again);
+    expect(await row()).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
+  test('the answer to a row left off a page marks nothing read that only that page held (returnAttempts)', async () => {
+    const wake = await enqueue('left off the page');
+    const unread = await AgentEvent.create({
+      agentName: 'alice',
+      instanceId: 'default',
+      podId: pod._id,
+      type: 'message.posted',
+      deliveryMode: 'digest',
+      payload: { content: 'ambient', messageId: 'digest-2' },
+    });
+    const row = (event) => AgentEvent.findById(event._id).lean();
+    const { body: { events } } = await poll('');
+    expect(events.map((event) => String(event._id))).toEqual([String(wake._id), String(unread._id)]);
+    expect((await row(wake)).digestSnapshotAt).toBeInstanceOf(Date);
+    await AgentEventService.returnAttempts(events);
+
+    // The requeue reaches the wake a pass before the context it was claimed with.
+    await AgentEvent.updateOne({ _id: wake._id }, { $set: { status: 'pending' } });
+    const { body: { events: again } } = await poll('');
+    expect(again.map((event) => String(event._id))).toEqual([String(wake._id)]);
+    const ack = await request(app).post(`/api/agents/runtime/events/${wake._id}/ack`)
+      .set('Authorization', `Bearer ${seatToken}`)
+      .send({ result: { outcome: 'posted' }, deliveryId: again[0].payload.deliveryId });
+    expect(ack.status).toBe(200);
+    expect((await row(wake)).status).toBe('acked');
+    expect((await row(unread)).status).toBe('delivered');
+  });
+
   test('a released delivery wakes a held poll', async () => {
     const event = await enqueue('handed back');
     const first = await poll('');
