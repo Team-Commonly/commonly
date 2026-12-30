@@ -93,7 +93,7 @@ In the channel, a claim released as `declined`, or as `refused` with `delivery-r
 Rules:
 
 - **A message that names only people starts no agent.** "@ben can you look at this?" is for Ben, and every agent reads it later. A reply to an agent's message still starts that agent, and the owner of a task or PR it names still starts. A handle that matches nobody in the pod may be a mistyped agent, so one listener starts. The answer to the send carries `agentDelivery.forPeople`, so the page doesn't warn that no agent was notified.
-- **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message, an ask the host was handed) starts no listener too, while that agent can run. If its event can't be saved, the listeners wake.
+- **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message, an ask the host was handed) starts no listener too, while that agent can run. If its event can't be saved, the listeners wake, unless the message names only people.
 - **One voice.** The first agent's failure line is posted only when nobody else took the message, or when the next agent couldn't be asked. For an agent the server runs, a turn that comes back empty counts as failed here. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, an event it settles as failed isn't passed on. This includes a line saying why it can't answer, unless the agent settled the event as `error` and either refused its claim or gave the reason `claude-signed-out` or `claude-terms`, as the CLI does. An agent that answered with its own tool and was signed out before its turn ended looks the same, so the person may get a second answer.
 - **So is a reaction, when the agent then prints nothing.** It closes the wake (F550). It doesn't after a failed turn or a held reply, because there was more to say.
@@ -104,7 +104,7 @@ Rules:
 - **A live claim is respected.** Nothing is passed on while an agent holds the message.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.
-- **The host's own silence ends it.** When the host's turn fails on a person's message, or comes back empty, and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
+- **The host's own silence ends it.** When the host's turn fails on a person's message, or comes back empty, and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes. The same goes for a message the host got because another agent couldn't answer it.
 
 An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 

@@ -4498,15 +4498,18 @@ export async function runAgent(
   // that stood down on its claim won't answer it.
   const heardAPerson = !personAsked && claimHeld && trigger.type === 'message.posted'
     && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true;
+  // The host, asked because another agent couldn't answer: nobody named it either,
+  // and nobody is asked after it.
+  const askedInstead = (trigger.payload as { unnamed?: unknown } | null)?.unnamed === 'handoff';
   const passedOn = failedUnanswered && await passOn('failed');
-  if (failedUnanswered && heardAPerson && !passedOn) await sayNobodyAnswered();
+  if (failedUnanswered && (heardAPerson || askedInstead) && !passedOn) await sayNobodyAnswered();
   if ((hostedNative || modelFailureReason || personAsked) && failedUnanswered) {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
     // tainted turn can't post it in a bridged pod. Every other line is our own
     // fixed text, and noOutboundRelay keeps it in Commonly (F56).
     const providerLine = !hostedNative && Boolean(modelFailureReason);
-    if (personAsked && !passedOn
+    if (personAsked && !askedInstead && !passedOn
       && !(providerLine && (dispatchCtx.webTainted || dispatchCtx.brokerCallSeen) && await podBridgedNow())) {
       try {
         const AgentMessageService = require('./agentMessageService');

@@ -895,7 +895,7 @@ The other agents get the message as a digest. Rule 2 is skipped, and rule 3 appl
 
 **A message that names only people starts no agent.** "@ben can you look at this?" is for Ben. Every agent still gets it as a digest, and the owner of a task or PR it names still starts. There are two exceptions. A reply to an agent's message is that agent's, whoever it names. And a handle that matches nobody in the pod may be a mistyped agent, so one listener starts, by rule 3, as it does when the pod's people can't be read.
 
-When the event of the agent that should have it can't be saved, the listeners wake as before.
+When the event of the agent that should have it can't be saved, the listeners wake as before. A message that names only people is the exception: it is theirs already, so no listener starts when the owner of the task or PR it names can't run or its event can't be saved.
 
 **One agent answers.** The picked agent claims the message like any listener. A hosted agent hears it as a `chat.mention`, because that is the wake it takes, but nobody named it: it stands down on a claim somebody else holds. So does a hosted agent that owns a task or PR the message names, when no other agent has the message. When another one has it too, that owner hears a plain mention, and each answers for itself. A message that @mentions another agent is that agent's: a hosted owner only reads it later.
 

@@ -392,6 +392,25 @@ describe('the guide\'s own failed turn on a person\'s message', () => {
     expect(posted()).toHaveLength(1);
   });
 
+  // Nobody named the host here either, so it keeps to the same line and the same limit.
+  test('asked after another agent\'s turn failed: the same plain line, once for a burst', async () => {
+    axios.post.mockResolvedValue({ status: 500, headers: {}, data: {} });
+    const second = heard('handoff');
+    second.payload.messageId = '904';
+    await runAgent(scout, heard('handoff'));
+    await runAgent(scout, second);
+    await runAgent(scout, ambient());
+    expect(posted()).toEqual([expect.objectContaining({
+      content: NATIVE_RUN_FAILED_LINE, authorKind: 'kernel', failureNotice: true, threadRootId: null,
+    })]);
+  });
+
+  test('named by the person, it still gives them the model\'s reason', async () => {
+    axios.post.mockResolvedValue({ status: 500, headers: {}, data: {} });
+    await runAgent(scout, heard(null));
+    expect(posted().map((message) => message.content)).toEqual(['Model test/model could not answer (HTTP 500). Please try again.']);
+  });
+
   test('a line that couldn\'t be posted doesn\'t count as said', async () => {
     postMessage.mockRejectedValueOnce(new Error('db down'));
     await runAgent(scout, ambient());

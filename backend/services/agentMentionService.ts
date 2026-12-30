@@ -2416,7 +2416,8 @@ const enqueueWakeOnMessage = async ({
       return false;
     }
   };
-  // Whoever has this message goes first. If none of them got it, the listeners do.
+  // Whoever has this message goes first. If none of them got it, the listeners do,
+  // unless it is for people only (addressedElsewhere stays set).
   const starting = targets.filter((inst) => addressedTargets.has(installKey(inst)) || picked?.key === installKey(inst));
   const started = await Promise.all(starting.map(deliver));
   if (starting.length > 0 && !started.some(Boolean)) {

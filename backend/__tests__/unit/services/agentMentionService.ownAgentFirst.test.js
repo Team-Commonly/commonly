@@ -546,6 +546,27 @@ describe('in a pod with three agents and two people (F842)', () => {
     }
   });
 
+  // The message is Ben's, so nobody stands in for an owner that doesn't get it.
+  it.each([
+    ['is out of reach', () => room(crew, { people: [maya, ben], reach: { rex: 'gone-dark' } })],
+    ['has an event that can\'t be saved', () => AgentEventService.enqueue.mockImplementation(async (event) => {
+      if (event.agentName === 'rex') throw new Error('db down');
+      return {};
+    })],
+  ])('and when that owner %s, no listener starts', async (_when, setUp) => {
+    const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['rex:default']));
+    try {
+      setUp();
+      const result = await say('@ben how is TASK-12 going?');
+      expect(heard()).toEqual(['rex']);
+      expect(to('ada')[0].deliveryMode).toBe('digest');
+      expect(to('scout')[0].deliveryMode).toBe('digest');
+      expect(result.forPeople).toBe(true);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   it('so does an owner that is hosted, as the only agent that has the message', async () => {
     const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['fig:default']));
     try {
