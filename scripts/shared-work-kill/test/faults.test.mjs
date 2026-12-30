@@ -31,10 +31,15 @@ test('a lost wake goes to nobody, and other events pass', async () => {
 test('a doubled wake has two ids', async () => {
   const { documents } = await send(make('wake saved twice'), event({ boardWake: true }));
   assert.deepEqual(documents.map((d) => String(d._id)), ['1', 'new']);
+  // The database takes only one event with the same owed key.
+  const keyed = await send(make('wake saved twice'), event({ boardWake: true }, { owedKeys: ['k'] }));
+  assert.deepEqual(keyed.documents.map((d) => d.owedKeys), [['k'], undefined]);
 });
 test('updates: the result, the clean-up and closing', async () => {
-  const done = { findAndModify: 'tasks', query: {}, update: { $set: { status: 'done', notes: 'x' } } };
-  assert.deepEqual((await send(make('result lost'), done)).update, { $set: { status: 'done' } });
+  for (const field of ['result', 'notes']) {
+    const done = { findAndModify: 'tasks', query: {}, update: { $set: { status: 'done', [field]: 'x' } } };
+    assert.deepEqual((await send(make('result lost'), done)).update, { $set: { status: 'done' } });
+  }
   const back = { update: 'agentevents', updates: [{ q: { status: 'delivered', deliveredAt: {} }, u: { $set: { status: 'pending' } }, multi: true }] };
   const kept = (await send(make('silent delivery kept'), back)).updates[0];
   assert.deepEqual([kept.q._id, kept.multi], [{ $in: [] }, true]);

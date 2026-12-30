@@ -49,9 +49,14 @@ function createFault(name, log = () => {}) {
   const faults = {
     'task wake lost': () => onInsert('agentevents', isBoardWake, lost),
     'message wake lost': () => onInsert('agentevents', isMessageWake, lost),
-    'wake saved twice': () => onInsert('agentevents', (doc) => isBoardWake(doc) || isMessageWake(doc), (doc) => [doc, { ...doc, _id: otherId(doc._id) }]),
-    'result lost': () => onUpdate('tasks', (q, set) => set.status === 'done' && 'notes' in set, (q, u) => {
-      const { notes, ...rest } = u.$set;
+    // The copy has no owed key: with the same key, the database would refuse it.
+    'wake saved twice': () => onInsert('agentevents', (doc) => isBoardWake(doc) || isMessageWake(doc), (doc) => {
+      const { owedKeys, ...copy } = doc;
+      return [doc, { ...copy, _id: otherId(doc._id) }];
+    }),
+    // Older servers save the result as `notes`.
+    'result lost': () => onUpdate('tasks', (q, set) => set.status === 'done' && ('result' in set || 'notes' in set), (q, u) => {
+      const { result, notes, ...rest } = u.$set;
       return { q, u: { ...u, $set: rest } };
     }),
     'chat line lost': () => ({
