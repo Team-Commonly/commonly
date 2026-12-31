@@ -15,6 +15,7 @@
  */
 import { hostedStoppedAt } from './hostedEngine';
 import { agentReach } from './neverConnectedMentionService';
+import { enqueueOnce, wasWoken, type OwedSend } from './owedWakeOnce';
 import { approverFor } from './runRequestService';
 import { HEARD_ALONE_CUE, type UnnamedVia } from './unnamedMessage';
 
@@ -142,6 +143,8 @@ export async function hostInstallFor(podId: string, askerId?: string): Promise<H
 
 // One hand-off per message: two unrunnable agents in one message are one ask.
 const handedOff = new Map<string, number>();
+// Those whose ask is still being queued, which can fail.
+const beingHandedOff = new Set<string>();
 const HANDOFF_MEMORY_MS = 10 * 60 * 1000;
 
 const firstHandoff = (key: string, nowMs: number): boolean => {
@@ -161,7 +164,7 @@ const firstHandoff = (key: string, nowMs: number): boolean => {
  */
 export async function handOffToHost({
   podId, from, label, reason, placed = false, payload: givenPayload, storedPayload, sender, excludeKeys,
-  forSomeoneElse = false, now = new Date(),
+  forSomeoneElse = false, now = new Date(), owed,
 }: {
   podId: string;
   from: { agentName: string; instanceId?: string };
@@ -182,6 +185,8 @@ export async function handOffToHost({
   // An unnamed message in a pod with other people may not be for an agent.
   forSomeoneElse?: boolean;
   now?: Date;
+  // F856: set when the message's wake is sent again until every agent has it.
+  owed?: OwedSend;
 }): Promise<string | null> {
   const stored = storedPayload && typeof storedPayload === 'object' ? storedPayload : null;
   const payload = stored || givenPayload;
@@ -197,7 +202,14 @@ export async function handOffToHost({
     return null;
   }
   const handoffKey = `${podId}:${messageId}`;
-  if (!firstHandoff(handoffKey, now.getTime())) return null;
+  // On a second try the host may have the ask from the first (F856).
+  if (!firstHandoff(handoffKey, now.getTime())) {
+    const unfinished = beingHandedOff.has(handoffKey);
+    if (await wasWoken(host, owed)) return hostKey;
+    // Not told, and not refused either: the message must go on owing the host its wake.
+    if (owed?.again && unfinished) throw new Error('an earlier hand-off is still being queued');
+    return null;
+  }
   const first = typeof payload.rawContent === 'string' ? payload.rawContent : String(payload.content || '');
   // A joined row carries later messages, and joined messages can be other
   // people's (mentionCoalesce.carriesOtherAuthors). From the stored row, the
@@ -235,31 +247,39 @@ export async function handOffToHost({
     handoffCue: _cue, workCue: _workCue, unnamed, wakeOnMessage: _wake, repliesToYourMessage: _replies,
     answersYourQuestion: _answers, claimHandoff: _handoff, ...ask
   } = payload;
-  await AgentEventService.enqueue({
-    agentName: host.agentName,
-    instanceId: host.instanceId,
-    podId,
-    type: 'chat.mention',
-    payload: {
-      ...ask,
-      content: `${isUnanswered(reason) ? unansweredFrame(label, reason, forSomeoneElse)
-        : handoffFrame(label, reason, placed)}\n${first}`,
-      rawContent: first,
-      ...(carried.length ? { coalesced: carried } : {}),
-      // The person named another agent; this ask is the host's now.
-      mentions: [],
-      addressed: true,
-      ...(unnamed ? { unnamed: 'handoff' satisfies UnnamedVia } : {}),
-      handoffFrom: fromKey,
-      handoffReason: reason,
-    },
-  }).catch((err: Error) => {
-    // Never saved, so a second attempt may ask the host again.
+  beingHandedOff.add(handoffKey);
+  try {
+    await enqueueOnce({
+      agentName: host.agentName,
+      instanceId: host.instanceId,
+      podId,
+      type: 'chat.mention',
+      payload: {
+        ...ask,
+        content: `${isUnanswered(reason) ? unansweredFrame(label, reason, forSomeoneElse)
+          : handoffFrame(label, reason, placed)}\n${first}`,
+        rawContent: first,
+        ...(carried.length ? { coalesced: carried } : {}),
+        // The person named another agent; this ask is the host's now.
+        mentions: [],
+        addressed: true,
+        ...(unnamed ? { unnamed: 'handoff' satisfies UnnamedVia } : {}),
+        handoffFrom: fromKey,
+        handoffReason: reason,
+      },
+    }, owed);
+  } catch (error) {
+    // The host never got it, so a second try is still the first hand-off.
     handedOff.delete(handoffKey);
-    throw err;
-  });
+    throw error;
+  } finally {
+    beingHandedOff.delete(handoffKey);
+  }
   return hostKey;
 }
 
 /** Test seam: forget which messages were handed off. */
-export const resetHandoffsForTest = (): void => { handedOff.clear(); };
+export const resetHandoffsForTest = (): void => {
+  handedOff.clear();
+  beingHandedOff.clear();
+};

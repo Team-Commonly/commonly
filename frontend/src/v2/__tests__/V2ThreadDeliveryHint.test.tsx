@@ -215,6 +215,18 @@ describe('V2Thread agent delivery hint', () => {
     expect(screen.queryByText(/No agent was notified/i)).not.toBeInTheDocument();
   });
 
+  test('stays hidden while the server is still telling the agents (F856)', async () => {
+    renderHarness({
+      ...makeMessage('ordinary send', { enqueued: 0, implicit: [], agentsInPod: 1 }),
+      deliveryNotice: { code: 'AGENTS_NOT_TOLD_YET', message: 'Your message was saved.' },
+    });
+
+    sendDraft('ordinary send');
+
+    expect(await screen.findByText(/not every agent could be told right away/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No agent was notified/i)).not.toBeInTheDocument();
+  });
+
   test('a pod with no agent at all says why the send went quiet, and offers the step', async () => {
     const onOpenInvite = jest.fn();
     renderHarness(

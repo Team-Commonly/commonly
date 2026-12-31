@@ -1003,6 +1003,40 @@ interface ResolveResult {
   body: Record<string, unknown>;
 }
 
+const updateCard = async (
+  row: IApprovalAction, messageId: string, payload: CardPayload, strict: boolean,
+): Promise<void> => {
+  try {
+    if (process.env.PG_HOST && /^\d+$/.test(messageId)) {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const PGMessage = require('../models/pg/Message');
+      await PGMessage.updatePayload(messageId, payload);
+    } else {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const MongoMessage = require('../models/Message');
+      await MongoMessage.updateOne({ _id: messageId }, { $set: { payload } });
+    }
+  } catch (err) {
+    console.warn('[approval] card message payload update failed:', (err as Error).message);
+    if (strict) throw err;
+  }
+  // Same shape discipline as emitReactionChange: fire-and-forget, never fatal.
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const socketConfig = require('../config/socket');
+    const io = socketConfig.getIO();
+    if (io) {
+      io.to(`pod_${String(row.podId)}`).emit('messageCardUpdated', {
+        messageId: String(messageId),
+        podId: String(row.podId),
+        payload,
+      });
+    }
+  } catch (err) {
+    console.warn('[approval] socket emit failed:', (err as Error).message);
+  }
+};
+
 /**
  * Re-render the card wherever it lives. Writing the same payload twice is
  * harmless. `strict` rethrows a failed payload write so the sweep's retry
@@ -1012,38 +1046,23 @@ const updateCardEverywhere = async (
   row: IApprovalAction,
   { strict = false }: { strict?: boolean } = {},
 ): Promise<void> => {
-  const payload = buildCardPayload(row);
-  const messageId = row.messageId;
-  if (messageId) {
+  const messageIds = new Set(row.messageId ? [String(row.messageId)] : []);
+  // F856: a server that stopped, or was only slow, can leave a held request a card
+  // the row doesn't name. Each one shows the answer.
+  if (row.actionType === 'run_request' && process.env.PG_HOST) {
     try {
-      if (process.env.PG_HOST && /^\d+$/.test(messageId)) {
-        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        const PGMessage = require('../models/pg/Message');
-        await PGMessage.updatePayload(messageId, payload);
-      } else {
-        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        const MongoMessage = require('../models/Message');
-        await MongoMessage.updateOne({ _id: messageId }, { $set: { payload } });
-      }
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const PGMessage = require('../models/pg/Message');
+      const cards: string[] = await PGMessage.findApprovalCards(String(row.podId), String(row._id));
+      cards.forEach((id) => messageIds.add(id));
     } catch (err) {
-      console.warn('[approval] card message payload update failed:', (err as Error).message);
-      if (strict) throw err;
+      console.warn("[approval] could not look for a request's other cards:", (err as Error).message);
     }
   }
-  // Same shape discipline as emitReactionChange: fire-and-forget, never fatal.
-  try {
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const socketConfig = require('../config/socket');
-    const io = socketConfig.getIO();
-    if (io && messageId) {
-      io.to(`pod_${String(row.podId)}`).emit('messageCardUpdated', {
-        messageId: String(messageId),
-        podId: String(row.podId),
-        payload,
-      });
-    }
-  } catch (err) {
-    console.warn('[approval] socket emit failed:', (err as Error).message);
+  const payload = buildCardPayload(row);
+  for (const messageId of messageIds) {
+    // eslint-disable-next-line no-await-in-loop
+    await updateCard(row, messageId, payload, strict);
   }
 };
 

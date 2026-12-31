@@ -20,6 +20,7 @@ const {
 
 // Mock PostgreSQL message model for testing
 jest.mock('../../models/pg/Message');
+jest.mock('../../repositories/messageOwedWakeRepository');
 
 describe('Message Routes Integration Tests', () => {
   let app;
@@ -133,6 +134,9 @@ describe('Message Routes Integration Tests', () => {
       // resolvedThreadRootId. Null means "no explicit root, let the INSERT
       // derive one from the reply edge" — NOT "this message has no thread".
       null,
+      null, null, null, false, null,
+      null,   // actor
+      { by: 'person' },   // the wake it owes, saved with it (F856)
     );
   });
 

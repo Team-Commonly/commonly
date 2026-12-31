@@ -47,6 +47,9 @@ const PGPod = require('../../models/pg/Pod');
 const PGMessage = require('../../models/pg/Message');
 const AgentMentionService = require('../../services/agentMentionService');
 
+// With PostgreSQL a message owes its wake (F856). Without it there is nowhere to owe one.
+const owedFor = (message) => (process.env.PG_HOST ? { owed: { key: `message:${message.id}` } } : {});
+
 // TASK-162: Mongo `members` decides access, so an arm that expects 200 names
 // the caller in the pod Mongo returns. There is no mirror reader left to keep in
 // check — TASK-167 deleted `PGPod.isMember` — so a live PG row cannot reach the
@@ -135,7 +138,9 @@ describe('PostgreSQL Message Routes', () => {
       .send({ content: 'Hi there' })
       .expect(200);
 
-    expect(PGMessage.create).toHaveBeenCalledWith('pod1', 'user1', 'Hi there');
+    expect(PGMessage.create).toHaveBeenCalledWith(
+      'pod1', 'user1', 'Hi there', 'text', null, null, null, null, null, null, false, null, null, { by: 'person' },
+    );
     expect(res.body.content).toBe('Hi there');
     expect(res.body.agentDelivery).toEqual({
       enqueued: 0,
@@ -165,7 +170,7 @@ describe('PostgreSQL Message Routes', () => {
       .expect(200);
 
     expect(AgentMentionService.enqueueMentions).toHaveBeenCalledWith({
-      podId: 'pod1', message, userId: 'user1', username: 'sam',
+      podId: 'pod1', message, userId: 'user1', username: 'sam', ...owedFor(message),
     });
     expect(AgentMentionService.enqueueDmEvent).not.toHaveBeenCalled();
   });
@@ -199,7 +204,7 @@ describe('PostgreSQL Message Routes', () => {
       },
     });
     expect(AgentMentionService.enqueueMentions).toHaveBeenCalledWith({
-      podId: 'pod1', message: persistedMessage, userId: 'user1', username: 'sam',
+      podId: 'pod1', message: persistedMessage, userId: 'user1', username: 'sam', ...owedFor(persistedMessage),
     });
   });
 
@@ -222,7 +227,7 @@ describe('PostgreSQL Message Routes', () => {
       .expect(200);
 
     expect(AgentMentionService.enqueueDmEvent).toHaveBeenCalledWith({
-      podId: 'pod1', message, userId: 'user1', username: 'sam',
+      podId: 'pod1', message, userId: 'user1', username: 'sam', ...owedFor(message),
     });
     expect(AgentMentionService.enqueueMentions).not.toHaveBeenCalled();
   });

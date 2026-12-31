@@ -50,6 +50,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'request-not-taken': 'requestNotTaken',
   'agent-needs-new-key': 'agentNeedsNewKey',
   'run-request-ended': 'runRequestEnded',
+  'wake-gave-up': 'wakeGaveUp',
 };
 
 // Stands in for the pod list while the line is translated: a pod may be named
@@ -735,6 +736,14 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     />
   ) : null;
 
+  // Land on a message when it is loaded; otherwise set the hash so the thread
+  // pages back until it is (V2Thread's landing effect).
+  const openMessage = (id: string | number | null | undefined) => {
+    if (landOnMessage(id) || id === undefined || id === null || typeof window === 'undefined') return;
+    window.location.hash = `#message-${id}`;
+    onQuoteNavigate?.(id);
+  };
+
   // Kernel system actions have a structured payload and no message actions,
   // avatar, reply affordance or mention semantics. Legacy system messages
   // continue through the existing renderer below.
@@ -774,6 +783,8 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     const ownerConnectLink = noticeKey === 'agentNotConnected' && typeof message.payload?.agentKey === 'string'
       ? ownerConnectLinks?.get(normalizeAgentKey(message.payload.agentKey)) : undefined;
     const newKeyLink = noticeKey === 'agentNeedsNewKey' ? newKeyLinkFor(message.payload, ownedAgentKeys) : '';
+    // F856: this line comes a day after its message, which is far up the page by then.
+    const gaveUpOn = noticeKey === 'wakeGaveUp' ? message.replyTo?.id ?? message.reply_to_message_id : null;
     let textKey = `podChat.systemActions.${noticeKey}`;
     if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'podChat.systemActions.agentMcpOnly';
     // F844: a computer starts a placed agent by itself, so nobody is told to connect it.
@@ -794,8 +805,10 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           src={message.user?.profile_picture || undefined}
           size="sm"
           tone="flat"
-          // The decline line is the owner's, a person; the others speak for an agent.
-          kind={noticeKey === 'runRequestDeclined' ? 'human' : 'agent'}
+          // The decline line is the owner's, a person, and the gave-up line stands
+          // beside its message's author. The others speak for an agent.
+          kind={noticeKey === 'runRequestDeclined'
+            || (noticeKey === 'wakeGaveUp' && message.user?.isBot === false) ? 'human' : 'agent'}
           seed={message.user_id || undefined}
         />
         <span className="v2-system-action-line__notice">
@@ -831,6 +844,18 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
               <Link className="v2-system-action-line__link" to={newKeyLink}>{t('podChat.systemActions.agentNeedsNewKeyLink')}</Link>
             </>
           )}
+          {gaveUpOn && (
+            <>
+              {' '}
+              <a
+                className="v2-system-action-line__link"
+                href={`#message-${gaveUpOn}`}
+                onClick={(event) => { event.preventDefault(); openMessage(gaveUpOn); }}
+              >
+                {t('activity.decision.handBack.openMessage')}
+              </a>
+            </>
+          )}
         </span>
         {time && <time dateTime={message.created_at}>{time}</time>}
       </div>
@@ -855,13 +880,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           text: renderQuoteText(text.slice(0, 240)),
         };
       },
-      onOpenMessage: (id) => {
-        if (landOnMessage(id)) return;
-        if (typeof window !== 'undefined') {
-          window.location.hash = `#message-${id}`;
-          onQuoteNavigate?.(id);
-        }
-      },
+      onOpenMessage: openMessage,
     } : undefined;
     return (
       <div id={`message-${message.id}`} data-source-message-id={sourceMessageId != null ? String(sourceMessageId) : undefined} tabIndex={-1} className={`v2-message-row v2-message-row--decision${enterClass}`}>
@@ -1144,15 +1163,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             && quoteTargetId !== null
             && String(quoteTargetId) === String(insideThreadRoot);
           if (quotesTheRailRoot) return null;
-          // Land on the source when it is loaded; otherwise set the hash so the
-          // thread pages back until it is (V2Thread's landing effect).
-          const jump = () => {
-            if (landOnMessage(quoteTargetId as string | number | null | undefined)) return;
-            if (quoteTargetId !== undefined && quoteTargetId !== null && typeof window !== 'undefined') {
-              window.location.hash = `#message-${quoteTargetId}`;
-              onQuoteNavigate?.(quoteTargetId as string | number);
-            }
-          };
+          const jump = () => openMessage(quoteTargetId as string | number | null | undefined);
           return (
             <div
               className="v2-msg__quote"
@@ -1193,6 +1204,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             </> : t('podChat.mentionNotInPod', { handle: notice.handle })}
           </div>
         ))}
+        {message.deliveryNotice && (
+          <div className="v2-msg__sender-notice" role="status">{t('podChat.agentsNotToldYet')}</div>
+        )}
         {galleryImages.length > 0 && (
           <div className="v2-msg__thumbs">
             {galleryImages.map((image, idx) => (

@@ -31,6 +31,7 @@ const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { dispatchTool } = require('../../services/nativeRuntimeService');
 const taskEvents = require('../../services/taskEventService');
+const { emitSystemActionLine } = require('../../services/systemActionLineService');
 const { sendDueWakes } = require('../../services/taskOwedWakes');
 const AgentEventService = require('../../services/agentEventService');
 const hostedRuntime = require('../../services/hostedRuntimeService');
@@ -38,6 +39,7 @@ const { completeTaskForMergedPull } = require('../../services/githubGigService')
 const RoomGrant = require('../../models/RoomGrant').default || require('../../models/RoomGrant');
 const { seatEnvironmentKey } = require('../../services/seatEnvironmentProjection');
 const { hash } = require('../../utils/secret');
+const { serve, stopServing } = require('../utils/crashSuite');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
 } = require('../utils/testUtils');
@@ -49,16 +51,17 @@ const PR = 'https://github.com/example/repo/pull/7';
 const tokenOf = (name) => `cm_agent_owed_${name}`;
 
 describe('a task change and the wake it owes (F846)', () => {
-  let app;
+  let server;
   let owner;
   let pod;
 
   beforeAll(async () => {
     await setupMongoDb();
     await Promise.all([Task.init(), AgentEvent.init()]);
-    app = express();
+    const app = express();
     app.use(express.json());
     app.use('/api/v1/tasks', require('../../routes/tasksApi'));
+    server = await serve(app);
   });
 
   beforeEach(async () => {
@@ -88,11 +91,12 @@ describe('a task change and the wake it owes (F846)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   afterAll(async () => {
+    stopServing(server);
     await clearMongoDb();
     await closeMongoDb();
   });
 
-  const as = (who, method, path, body = {}) => request(app)[method](`/api/v1/tasks/${pod._id}${path}`)
+  const as = (who, method, path, body = {}) => request(server)[method](`/api/v1/tasks/${pod._id}${path}`)
     .set('Authorization', `Bearer ${who === 'owner' ? generateTestToken(owner._id) : tokenOf(who)}`).send(body);
   const task = (num, fields = {}) => Task.create({
     podId: pod._id, taskNum: num, taskId: `TASK-00${num}`, title: `job ${num}`, status: 'pending', ...fields,
@@ -631,6 +635,86 @@ describe('a task change and the wake it owes (F846)', () => {
       await sendDueWakes(later(2 * HOUR));
       expect(await owedRows()).toHaveLength(0);
       expect((await lines()).some(gaveUp)).toBe(false);
+      expect(await wakes('rivet')).toHaveLength(1);
+    });
+  });
+
+  // F856: the chat line of a claim is owed with its wake.
+  describe('the line "X claimed TASK-n"', () => {
+    const written = () => emitSystemActionLine.mock.calls.map(([line]) => line);
+    const noPostgres = new Error('no postgres');
+
+    beforeEach(async () => {
+      process.env.PG_HOST = 'postgres.test';
+      emitSystemActionLine.mockReset().mockResolvedValue(undefined);
+      await task(1, { assignee: 'rivet' });
+    });
+    afterEach(() => { process.env.PG_HOST = ''; });
+
+    test('is written once for a claim, and a renewal writes none', async () => {
+      await claim('marlow', 1);
+      await settled();
+      await claim('marlow', 1);
+      await sendDueWakes(later(5));
+      expect(written()).toEqual([{
+        podId: String(pod._id),
+        actorUserId: expect.any(String),
+        actorName: 'marlow',
+        actorUsername: 'marlow',
+        actorAvatarUrl: 'default',
+        actorIsBot: true,
+        action: 'task-claimed',
+        taskId: 'TASK-001',
+        onceKey: expect.stringMatching(/^task-claimed:./),
+      }]);
+    });
+
+    test('is written after a restart when the server stops between the claim and the line', async () => {
+      emitSystemActionLine.mockImplementationOnce(() => new Promise(() => {}));
+      await claim('marlow', 1);
+      await waitFor(() => written().length === 1);
+      expect(await owedRows()).toHaveLength(1);
+      await sendDueWakes(later(2));
+      // The same key both times, so the store keeps one line whichever try saved it.
+      expect(written()).toHaveLength(2);
+      expect(written()[1]).toEqual(written()[0]);
+      expect(await owedRows()).toHaveLength(0);
+      expect(await wakes('rivet')).toHaveLength(1);
+    });
+
+    test('is still owed when it can\'t be written, and wakes nobody a second time', async () => {
+      emitSystemActionLine.mockRejectedValueOnce(noPostgres);
+      expect((await claim('marlow', 1)).status).toBe(200);
+      await waitFor(async () => (await wakes('rivet')).length === 1);
+      expect(await owedRows()).toHaveLength(1);
+      await AgentEvent.updateMany({}, { $set: { status: 'acked' } });
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(0);
+      expect(await wakes('rivet')).toHaveLength(1);
+    });
+
+    test('given up on alone is said on the task, and not that agents weren\'t told', async () => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+      emitSystemActionLine.mockRejectedValue(noPostgres);
+      await claim('marlow', 1);
+      await waitFor(async () => (await wakes('rivet')).length === 1);
+      await Task.updateOne({ taskId: 'TASK-001' }, { $set: { 'owedWakes.0.tries': 29 } }, { timestamps: false });
+      const { updates } = await Task.findOne({ taskId: 'TASK-001' }).lean();
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(0);
+      expect((await Task.findOne({ taskId: 'TASK-001' }).lean()).updates.map(({ text }) => text)).toEqual([
+        ...updates.map(({ text }) => text),
+        'The line about this claim could not be posted in the pod. The server tried for a day and has stopped.',
+      ]);
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('gave up on TASK-001'));
+    });
+
+    test('is not owed where there is no PostgreSQL to write it to', async () => {
+      process.env.PG_HOST = '';
+      emitSystemActionLine.mockRejectedValue(noPostgres);
+      await claim('marlow', 1);
+      await settled();
       expect(await wakes('rivet')).toHaveLength(1);
     });
   });

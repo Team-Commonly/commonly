@@ -37,8 +37,13 @@ jest.mock('../../../services/pgPodSyncService', () => ({ syncPodFromMongo: (...a
 const mockDeliver = jest.fn();
 jest.mock('../../../services/messageAgentDeliveryService', () => ({ deliverMessageToAgents: (...args) => mockDeliver(...args) }));
 
+const mockSettleWake = jest.fn();
+jest.mock('../../../repositories/messageOwedWakeRepository', () => ({ settleWake: (...args) => mockSettleWake(...args) }));
+
 const mockEnqueue = jest.fn();
 jest.mock('../../../services/agentEventService', () => ({ enqueue: (...args) => mockEnqueue(...args) }));
+// No earlier try told anyone.
+jest.mock('../../../models/AgentEvent', () => ({ exists: async () => null }));
 
 const mockRecordDecision = jest.fn();
 const mockResolveAttention = jest.fn();
@@ -59,7 +64,7 @@ jest.mock('../../../services/threadRootResolver', () => ({
 }));
 
 const {
-  requestDecision, chooseDecision, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
+  requestDecision, chooseDecision, tellSavedAnswer, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
 } = require('../../../services/decisionRequestService');
 
 const userChain = (user) => ({ select: () => ({ lean: async () => user }) });
@@ -207,6 +212,7 @@ describe('DecisionRequestService', () => {
     expect(result).toMatchObject({ status: 200, body: { ok: true, decision: { ruling: { value: 'Hold for customer evidence', by: 'Sam' } } } });
     expect(mockPGMessage.create).toHaveBeenCalledWith(
       'pod-1', 'human-1', 'Hold for customer evidence', 'text', '700', null, 612,
+      null, null, null, false, null, null, { by: 'person', decisionId: 'decision-1' },
     );
     expect(mockResolveThreadRoot).toHaveBeenCalledWith({
       podId: 'pod-1', replyToMessageId: '700', threadRootId: '612',
@@ -241,7 +247,9 @@ describe('DecisionRequestService', () => {
         pickIsOption: false,
         threadRootId: '612',
       },
+      owedKey: 'message:901:ruling',
     });
+    expect(mockSettleWake).toHaveBeenCalledWith('901');
     expect(mockEnqueue.mock.invocationCallOrder[0])
       .toBeGreaterThan(mockDecision.findOneAndUpdate.mock.invocationCallOrder[1]);
     expect(mockResolveAttention).toHaveBeenCalledWith('decision_request', 'decision-1');
@@ -306,7 +314,7 @@ describe('DecisionRequestService', () => {
     expect(question).toBe(`${'Q'.repeat(998)}…`);
   });
 
-  test('falls back to the ordinary implicit-reply wake when the typed queue is unavailable', async () => {
+  test('a ruling whose wake cannot be queued stands, and its reply still owes the wake', async () => {
     const row = pending();
     mockDecision.findById.mockResolvedValue(row);
     mockUser.findById.mockReturnValue(userChain({ _id: 'human-1', username: 'Sam', isBot: false }));
@@ -327,11 +335,59 @@ describe('DecisionRequestService', () => {
     await expect(chooseDecision({ decisionId: 'decision-1', callerUserId: 'human-1', value: 'Canary' }))
       .resolves.toMatchObject({ status: 200, body: { ok: true } });
 
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({
-      podId: 'pod-1', podType: 'team', userId: 'human-1', replyToMessageId: '700',
-    }));
-    expect(mockDeliver.mock.calls[0][0]).not.toHaveProperty('suppressImplicitReply');
+    // Not sent as an ordinary reply: the same typed wake is sent again (F856).
+    expect(mockDeliver).not.toHaveBeenCalled();
+    expect(mockSettleWake).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  describe('a saved answer whose wake is sent again (F856)', () => {
+    const message = { id: '901', content: 'Canary' };
+    const ruled = (messageId = '901') => pending({
+      status: 'ruled',
+      ruling: {
+        value: 'Canary', byUserId: 'human-1', byUsername: 'Sam', at: new Date('2026-09-06T08:00:00.000Z'), messageId,
+      },
+    });
+    const tellAgain = (decision) => {
+      mockDecision.findById.mockResolvedValue(decision);
+      return tellSavedAnswer({ decisionId: 'decision-1', message, podType: 'team' });
+    };
+
+    test('sends the ruling when the answer decided the card', async () => {
+      await expect(tellAgain(ruled())).resolves.toBe(true);
+      expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'decision.ruled', agentName: 'release-agent', owedKey: 'message:901:ruling',
+        payload: expect.objectContaining({ pick: 'Canary', rulingMessageId: '901' }),
+      }));
+      expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({
+        userId: 'human-1', podType: 'team', message, suppressImplicitReply: true, owed: { key: 'message:901', again: true },
+      }));
+      expect(mockSettleWake).toHaveBeenCalledWith('901');
+    });
+
+    test('is still owed while an agent the answer names is not told', async () => {
+      mockDeliver.mockResolvedValue({ deliveryNotice: { code: 'AGENTS_NOT_TOLD_YET' } });
+      await expect(tellAgain(ruled())).resolves.toBe(false);
+      expect(mockDeliver).toHaveBeenCalledTimes(1);
+      expect(mockSettleWake).not.toHaveBeenCalled();
+    });
+
+    test('waits while the card is being closed with it', async () => {
+      const locked = (ms) => pending({ rulingLock: { token: 'lock', expiresAt: new Date(Date.now() + ms) } });
+      await expect(tellAgain(locked(60_000))).resolves.toBe(false);
+      await expect(tellAgain(locked(-1))).resolves.toBeNull();
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['another answer decided the card', () => ruled('902')],
+      ['the card was never closed', () => pending()],
+      ['the card is gone', () => null],
+    ])('goes out as an ordinary reply when %s', async (_name, decision) => {
+      await expect(tellAgain(decision())).resolves.toBeNull();
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
   });
 
   test('keeps the ordinary reply wake when a reply that lost the card cannot be taken back', async () => {

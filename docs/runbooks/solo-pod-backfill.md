@@ -287,9 +287,12 @@ as stored. That includes message text, agent event payloads and approval
 details, so treat the directory as private pod content. Bytes kept in the
 object store aren't in it, only their records: a person's uploads (which F726
 deletes with the pod) and a link's QR image. An older upload that kept its
-bytes in its record has them in the copy. Keep the directory with the ops
-record until the lead says it can go, somewhere a reboot doesn't wipe and
-never in a repository.
+bytes in its record has them in the copy. Two Postgres tables go with their
+messages and aren't in it: the wakes a message still owes
+(`message_owed_wakes`) and the keys that keep a system line from being written
+twice (`system_line_keys`). A message put back by hand wakes nobody. Keep the
+directory with the ops record until the lead says it can go, somewhere a reboot
+doesn't wipe and never in a repository.
 
 There is no restore script. The files are enough to rebuild a pod's rows by
 hand if one was deleted wrongly; its uploads' bytes can't come back. They hold

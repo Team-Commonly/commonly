@@ -27,6 +27,7 @@ pg.public.none(`CREATE TABLE messages (
   reply_to_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, top_level_answer BOOLEAN,
   author_kind TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`);
+pg.public.none('CREATE TABLE system_line_keys (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)');
 ['0036_agent_installers.sql', '0044_agent_install_pods.sql', '0052_agent_wake_limits.sql'].forEach((file) => {
   pg.public.none(fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8'));
 });

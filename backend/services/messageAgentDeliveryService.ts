@@ -1,5 +1,6 @@
 import { reopenIfClosed } from './agentRoomCloseService';
 import { heldNotices } from './heldWakeService';
+import { NOT_TOLD_YET, type DeliveryNotice, type OwedSend } from './owedWakeOnce';
 
 // eslint-disable-next-line global-require
 const AgentMentionService = require('./agentMentionService');
@@ -31,6 +32,9 @@ interface DeliveryOptions<T extends MessageForAgentDelivery> {
   suppressImplicitReply?: boolean;
   suppressImplicitReplyTarget?: { agentName: string; instanceId?: string };
   onlyExplicitMentions?: boolean;
+  // F856: the message is stored with the wake it owes, and the scheduler sends
+  // again what fails here (messageOwedWakes).
+  owed?: OwedSend;
 }
 
 interface AgentDelivery {
@@ -44,7 +48,9 @@ interface AgentDelivery {
   forPeople?: true;
 }
 
-type DeliveredMessage<T> = T | (T & { mentionNotices?: unknown[]; agentDelivery?: AgentDelivery });
+type DeliveredMessage<T> = T | (T & {
+  mentionNotices?: unknown[]; agentDelivery?: AgentDelivery; deliveryNotice?: DeliveryNotice;
+});
 
 const senderNotices = async (podId: string, message: { content?: string }, userId?: string): Promise<unknown[]> => {
   try {
@@ -85,6 +91,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
   suppressImplicitReply = false,
   suppressImplicitReplyTarget,
   onlyExplicitMentions = false,
+  owed,
 }: DeliveryOptions<T>): Promise<DeliveredMessage<T>> => {
   const username = authorUsername(message, requestUser);
   // F307: the person writing reopens a direct message they closed.
@@ -93,7 +100,9 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
 
   if (AgentMentionService.isAutoRoutedDmPod(podType)) {
     if (suppressImplicitReply) return mentionNotices.length ? { ...message, mentionNotices } : message;
-    const sent = await AgentMentionService.enqueueDmEvent({ podId, message, userId, username });
+    const sent = await AgentMentionService.enqueueDmEvent({
+      podId, message, userId, username, ...(owed ? { owed } : {}),
+    });
     const notices = [...mentionNotices, ...heldNotices(sent?.held)];
     return notices.length ? { ...message, mentionNotices: notices } : message;
   }
@@ -107,13 +116,14 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
     ...(suppressImplicitReply ? { suppressImplicitReply: true } : {}),
     ...(suppressImplicitReplyTarget ? { suppressImplicitReplyTarget } : {}),
     ...(onlyExplicitMentions ? { onlyExplicitMentions: true } : {}),
+    ...(owed ? { owed } : {}),
   };
   const mentionResult = await AgentMentionService.enqueueMentions(mentionOptions);
   // F757: a handle that reached no agent because its labels couldn't be read.
-  // The sender can send it again; a handle already noticed above keeps that
-  // notice, one per handle.
+  // The sender can send it again, unless the server does (F856); a handle already
+  // noticed above keeps that notice, one per handle.
   const noticed = new Set(mentionNotices.map((notice) => String((notice as { handle?: string }).handle)));
-  const undeliveredNotices = ((mentionResult.undelivered || []) as string[])
+  const undeliveredNotices = ((owed ? [] : mentionResult.undelivered || []) as string[])
     .filter((handle) => !noticed.has(handle))
     .map((handle) => ({
       code: 'MENTION_UNDELIVERED' as const,
@@ -134,6 +144,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
   return {
     ...message,
     ...(notices.length ? { mentionNotices: notices } : {}),
+    ...(mentionResult.incomplete ? { deliveryNotice: NOT_TOLD_YET } : {}),
     agentDelivery: {
       enqueued: mentionResult.enqueued.length,
       implicit: mentionResult.implicit || [],

@@ -634,6 +634,42 @@ doesn't send a `held` row; their messages stay readable in the pod. Rolling
 forward again re-applies 0052 from scratch, and the minute's pass then sends
 what is still held.
 
+## Postgres-only tables: owed message wakes and system line keys (0053)
+
+`0053_message_owed_wakes.sql` adds two tables so that a chat message and the wake
+it owes its pod's agents survive a crash together (F856). New state, so no Mongo
+model and no store mode (ADR-034 D4).
+
+- `message_owed_wakes`: `message_id` (the primary key), `how` (JSONB: who posted
+  the message, and which wakes it must not cause), `tries`, `try_after`,
+  `owed_since`. Index: `(try_after)`.
+- `system_line_keys`: `key` (the primary key), `message_id`. Index: `(message_id)`.
+
+Both reference `messages(id)` with `ON DELETE CASCADE`, so a deleted message owes
+nothing. `models/pg/Message.ts` saves the owed row in the message's own INSERT.
+The sender removes it once every agent has its wake, and the scheduler sends what
+is left each minute (`services/messageOwedWakes.ts`, through
+`repositories/messageOwedWakeRepository.ts`). It stops after 30 failed tries,
+about a day, and says so in the pod. `services/systemActionLineService.ts` saves a
+line and its key in one statement, so the same line can't be written twice.
+
+With no PostgreSQL there is nowhere to owe a wake, and each is sent once. `0053`
+merges after `0052`.
+
+**Rollback across 0053.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. Stop the backend first: the image with 0053
+writes to these tables with every message, so a post fails once they are gone. Then
+run this, and start the older image:
+
+```sql
+DROP TABLE IF EXISTS system_line_keys;
+DROP TABLE IF EXISTS message_owed_wakes;
+DELETE FROM schema_migrations WHERE version = '0053_message_owed_wakes.sql';
+```
+
+Rolling forward again re-applies 0053 from scratch. A wake still owed at that
+moment is lost, and a system line tried again could be written twice.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

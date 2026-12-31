@@ -54,6 +54,24 @@ describe('expired digest fold', () => {
     expect((await AgentDigestState.findOne({ podId }).lean()).unreadCount).toBe(4);
   });
 
+  // F856: a second try for a message looks for the event that told the agent.
+  it('leaves an event that is still looked up, and what came after it, and folds the others', async () => {
+    const waiting = new mongoose.Types.ObjectId();
+    const other = new mongoose.Types.ObjectId();
+    const old = new Date(THRESHOLD.getTime() - 1000);
+    await seed(old, waiting);
+    const { insertedId: lookedUp } = await seed(old, waiting);
+    await seed(old, waiting);
+    await seed(old, other);
+
+    expect(await foldExpiredDigests(THRESHOLD, Date.now, [lookedUp])).toBe(2);
+    expect(await AgentEvent.countDocuments({ podId: waiting })).toBe(2);
+    expect(await AgentEvent.countDocuments({ podId: other })).toBe(0);
+
+    expect(await foldExpiredDigests(THRESHOLD)).toBe(2);
+    expect((await AgentDigestState.findOne({ podId: waiting }).lean()).unreadCount).toBe(3);
+  });
+
   it('defers a contended scope without starving another scope beyond the first batch', async () => {
     const blockedPod = new mongoose.Types.ObjectId();
     const healthyPod = new mongoose.Types.ObjectId();

@@ -111,17 +111,18 @@ export async function saysItTriesAgain(event: {
 /**
  * Says that a message was given up because the agent couldn't start. Messages
  * given up within an hour of each other share one line, unless the later one was
- * written after it. Throws as its caller does.
+ * written after it. `onceKey` is for a try that comes after that hour: it writes
+ * no second line for the same message. Throws as its caller does.
  */
 export async function tellGivenUp({
-  agent, agentName, podId, since, beside, now = new Date(),
+  agent, agentName, podId, since, beside, onceKey, now = new Date(),
 }: {
-  agent: AgentRow; agentName: string; podId: string; since: Date; beside: Beside; now?: Date;
+  agent: AgentRow; agentName: string; podId: string; since: Date; beside: Beside; onceKey: string; now?: Date;
 }): Promise<void> {
   const line = lineOf(agent, agentName, podId, beside);
   const from = new Date(Math.max(since.getTime(), now.getTime() - HOUR_MS));
   await oneAtATime(`${podId}|${line.agentKey}`, async () => {
-    if (!await hasTurnGivenUpLineSince(podId, line.agentKey, from)) await emitTurnGivenUpLine(line);
+    if (!await hasTurnGivenUpLineSince(podId, line.agentKey, from)) await emitTurnGivenUpLine({ ...line, onceKey });
   });
 }
 

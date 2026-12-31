@@ -358,10 +358,12 @@ const putToOwner = async (row: Row, { ownerUserId, install, sender }: ForOwner, 
       requesterName: sender.displayName || sender.username || 'Someone',
       request: String(payload.rawContent || ''),
       threadRootId: payload.threadRootId ? String(payload.threadRootId) : null,
+      again: true, // A server that stopped may have left its row without a card.
     }));
     // 'pending': the owner has another request from this sender to answer
-    // first. This one waits, and gets a card of its own after it.
-    if (put !== 'pending') settled = put || await noteRunRequestRefused({ install, event });
+    // first. This one waits, and gets a card of its own after it. 'no-card-yet':
+    // another server is posting its card.
+    if (put !== 'pending' && put !== 'no-card-yet') settled = put || await noteRunRequestRefused({ install, event, once: true });
   } finally {
     if (settled) await drop(row, 'its target\'s owner was asked, or its sender told it won\'t run');
     else await AgentEvent.updateOne({ _id: row._id, status: 'held', takenAt }, { $unset: { takenAt: 1 } });
@@ -558,8 +560,8 @@ const sendRelease = async (podId: string, { lead: leadId, ids, at }: WakeRelease
   if (lead?.sentOnAt) {
     const joined = { _id: { $in: lead.joined || [] }, status: 'held' as const };
     await startAskClocks([lead, ...await AgentEvent.find({ ...joined, type: 'agent.ask' }).lean() as unknown as Row[]], lead.sentOnAt);
-    // The event of a task change stays on record: it's how a later send of the
-    // same change knows that this agent was told (taskOwedWakes).
+    // The event of a task change or a message stays on record: it's how a later
+    // send of the same one knows that this agent was told (owedWakeOnce).
     await AgentEvent.updateMany(
       { ...joined, owedKeys: { $type: 'string' } } as Record<string, unknown>, { $set: { status: 'expired', expiredAt: new Date() } },
     );

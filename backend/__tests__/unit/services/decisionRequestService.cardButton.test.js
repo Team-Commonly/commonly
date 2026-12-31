@@ -90,7 +90,10 @@ describe('an agent card\'s acting Buttons', () => {
     });
     // The card is the ask: no attention item is queued for it.
     expect(mockRecordDecision).not.toHaveBeenCalled();
-    expect(mockPGMessage.create).toHaveBeenCalledWith('pod-1', 'human-1', 'Ship', 'text', '700', null, 612);
+    expect(mockPGMessage.create).toHaveBeenCalledWith(
+      'pod-1', 'human-1', 'Ship', 'text', '700', null, 612,
+      null, null, null, false, null, null, { by: 'person', decisionId: 'decision-1' },
+    );
     expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({
       agentName: 'release-agent', instanceId: 'seat-1', podId: 'pod-1', type: 'decision.ruled',
       payload: expect.objectContaining({ decisionId: 'decision-1', pick: 'Ship', options: ['Ship', 'Hold'], pickIsOption: true }),

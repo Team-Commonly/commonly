@@ -31,8 +31,11 @@ type FoldCandidate = {
  * event `folding` first excludes a concurrent poll claim. The monotonic
  * per-seat cursor makes a crash after the state update, but before deletion,
  * idempotent on the next GC pass. Each pass processes IDs in ascending order.
+ * `keep` are events that are still looked up (F856). What came after one waits with it.
  */
-export async function foldExpiredDigests(threshold: Date, now: () => number = Date.now): Promise<number> {
+export async function foldExpiredDigests(
+  threshold: Date, now: () => number = Date.now, keep: unknown[] = [],
+): Promise<number> {
   const deadline = now() + FOLD_TIME_BUDGET_MS;
   let folded = 0;
   let afterId: Types.ObjectId | undefined;
@@ -45,7 +48,7 @@ export async function foldExpiredDigests(threshold: Date, now: () => number = Da
     const candidates = await AgentEvent.find({
       deliveryMode: 'digest', status: { $in: ['pending', 'folding', 'delivered', 'failed'] },
       createdAt: { $lt: threshold },
-      ...(afterId ? { _id: { $gt: afterId } } : {}),
+      _id: { $nin: keep as Types.ObjectId[], ...(afterId ? { $gt: afterId } : {}) },
       ...(blockedScopes.size ? { $nor: [...blockedScopes.values()] } : {}),
     }).sort({ _id: 1 }).limit(FOLD_BATCH_SIZE).lean() as FoldCandidate[];
     if (!candidates.length) break;

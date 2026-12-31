@@ -13,6 +13,8 @@
  * realPgSchema) at Tier 1, pg-mem at Tier 0. Mongo is the tier's through
  * testUtils either way.
  */
+const fs = require('fs');
+const path = require('path');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 const REAL_PG = process.env.INTEGRATION_TEST === 'true';
@@ -30,6 +32,8 @@ jest.mock('../../services/messageAgentDeliveryService', () => ({
   deliverMessageToAgents: async () => ({}),
 }));
 jest.mock('../../config/socket', () => ({ getIO: () => null }));
+
+const migration = (name) => fs.readFileSync(path.join(__dirname, `../../config/migrations/${name}.sql`), 'utf8');
 
 // Tier 0: the slice of the schema these paths touch, by hand.
 const createPgMemPool = async () => {
@@ -63,6 +67,7 @@ const createPgMemPool = async () => {
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   )`);
+  await pool.query(migration('0053_message_owed_wakes'));
   return { pool, close: async () => undefined };
 };
 

@@ -241,7 +241,11 @@ const PLANTS = {
   joinLost: {
     says: 'a message that joins a waiting one is dropped',
     rules: ['H1'],
-    edits: [[EVENTS, "{ $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },", `${on('joinLost')} ? { $set: { updatedAt: new Date() } } : { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },`]],
+    edits: [[EVENTS, `              $push: { 'payload.coalesced': coalescedEntry(payload), ...(owedKey ? { owedKeys: owedKey } : {}) },
+              ...keepMarker,`, `              ...(${on('joinLost')} ? { $set: { updatedAt: new Date() } } : {
+                $push: { 'payload.coalesced': coalescedEntry(payload), ...(owedKey ? { owedKeys: owedKey } : {}) },
+                ...keepMarker,
+              }),`]],
   },
   joinOld: {
     says: 'a message joins a waiting event that was handed out before',

@@ -600,7 +600,7 @@ export const writeInboundAsLinkedUser = async (opts: {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const PGMessage = require('../../models/pg/Message');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { deliverMessageToAgents } = require('../messageAgentDeliveryService');
+  const { wakeForPerson } = require('../messageOwedWakes');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const socketConfig = require('../../config/socket');
 
@@ -633,7 +633,10 @@ export const writeInboundAsLinkedUser = async (opts: {
   const { refuseIfPodClosed } = require('../podWriteFence');
   await refuseIfPodClosed(podId);
   if (beforeInsert) beforeInsert();
-  const created = await PGMessage.create(podId, linkedUserId, content, 'text', replyToMessageId, null, threadRootId);
+  const created = await PGMessage.create(
+    podId, linkedUserId, content, 'text', replyToMessageId, null, threadRootId,
+    null, null, null, false, null, null, { by: 'person' },
+  );
   let message: Record<string, unknown> = created;
   try {
     const populated = created?.id ? await PGMessage.findById(created.id) : null;
@@ -643,7 +646,7 @@ export const writeInboundAsLinkedUser = async (opts: {
   }
 
   try {
-    await deliverMessageToAgents({
+    await wakeForPerson({
       podId,
       podType,
       message,

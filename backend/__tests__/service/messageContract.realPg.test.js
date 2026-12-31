@@ -78,7 +78,8 @@ real('message contract columns on real PostgreSQL', () => {
       '0049_agent_turn_usage.sql',
       '0050_agent_run_reports.sql',
       '0051_person_record_tombstones.sql',
-      '0052_agent_wake_limits.sql']);
+      '0052_agent_wake_limits.sql',
+      '0053_message_owed_wakes.sql']);
     expect((await pool.query('SELECT content, summary, kind, receipt, mention_targets FROM messages')).rows)
       .toEqual([{
         content: 'kept', summary: null, kind: null, receipt: null, mention_targets: null,

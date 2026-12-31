@@ -11,6 +11,8 @@ const IntegrationSummaryService = require('./integrationSummaryService');
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { sendDueWakes } = require('./taskOwedWakes') as typeof import('./taskOwedWakes');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { sendDueMessageWakes } = require('./messageOwedWakes') as typeof import('./messageOwedWakes');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
@@ -481,6 +483,20 @@ class SchedulerService {
           await sendDueWakes();
         } catch (error) {
           logOutboundFailure('Error sending owed task wakes:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F856: the same for the wakes a saved chat message owes. Its own job, so
+    // neither waits for the other.
+    const owedMessageWakeJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          await sendDueMessageWakes();
+        } catch (error) {
+          logOutboundFailure('Error sending owed message wakes:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -1115,6 +1131,7 @@ class SchedulerService {
       agentEventGcJob,
       silentRenewedRequeueJob,
       owedTaskWakeJob,
+      owedMessageWakeJob,
       ownershipTransferExpiryJob,
       dailyDigestJob,
       cleanupJob,

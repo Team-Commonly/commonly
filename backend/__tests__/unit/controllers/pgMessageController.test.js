@@ -226,7 +226,9 @@ describe('pgMessageController', () => {
 
     await controller.createMessage(req, res);
 
-    expect(PGMessage.create).toHaveBeenCalledWith('p1', 'u1', 'hi');
+    expect(PGMessage.create).toHaveBeenCalledWith(
+      'p1', 'u1', 'hi', 'text', null, null, null, null, null, null, false, null, null, { by: 'person' },
+    );
     // The mirror is warmed for the PG listing surfaces, and that write decides
     // nothing.
     expect(PGPod.addMember).toHaveBeenCalledWith('p1', 'u1');
@@ -528,12 +530,14 @@ describe('pgMessageController agent author (F655)', () => {
     expect(mockActorForBotCaller).toHaveBeenCalledWith('p1', 'u1', botCaller);
     expect(PGMessage.create).toHaveBeenCalledWith(
       'p1', 'u1', 'done', 'text', null, null, null, null, null, null, false, null,
-      { ownerUserId: '64b000000000000000000001' },
+      { ownerUserId: '64b000000000000000000001' }, { by: 'person' },
     );
   });
 
-  it("a person's post records no actor and keeps the plain write", async () => {
+  it("a person's post records no actor, and owes its wake", async () => {
     await post({});
-    expect(PGMessage.create).toHaveBeenCalledWith('p1', 'u1', 'done');
+    expect(PGMessage.create).toHaveBeenCalledWith(
+      'p1', 'u1', 'done', 'text', null, null, null, null, null, null, false, null, null, { by: 'person' },
+    );
   });
 });

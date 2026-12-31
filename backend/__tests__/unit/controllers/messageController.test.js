@@ -20,6 +20,7 @@ jest.mock('../../../models/Message', () => ({
   find: jest.fn(),
 }));
 jest.mock('../../../models/pg/Message');
+jest.mock('../../../repositories/messageOwedWakeRepository');
 jest.mock('../../../services/agentMentionService', () => {
   const { isAutoRoutedDmPod } = jest.requireActual('../../../services/agentMentionService');
   return {
@@ -837,13 +838,15 @@ describe('messageController agent author (F655)', () => {
     expect(mockActorForBotCaller).toHaveBeenCalledWith('p1', 'u1', botCaller);
     expect(PGMessage.create).toHaveBeenCalledWith(
       'p1', 'u1', 'done', 'text', null, null, null, null, null, null, false, null,
-      { ownerUserId: '64b000000000000000000001' },
+      { ownerUserId: '64b000000000000000000001' }, { by: 'person' },
     );
   });
 
-  it("a person's post records no actor and keeps the old write", async () => {
+  it("a person's post records no actor, and owes its wake", async () => {
     await post({});
     expect(mockActorForBotCaller).not.toHaveBeenCalled();
-    expect(PGMessage.create).toHaveBeenCalledWith('p1', 'u1', 'done', 'text', null, null, null);
+    expect(PGMessage.create).toHaveBeenCalledWith(
+      'p1', 'u1', 'done', 'text', null, null, null, null, null, null, false, null, null, { by: 'person' },
+    );
   });
 });

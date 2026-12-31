@@ -1,6 +1,6 @@
 import mongoose, { Types } from 'mongoose';
 import PodMemberFirstMessage from '../models/PodMemberFirstMessage';
-import AgentEventService from './agentEventService';
+import { enqueueOnce, type OwedSend } from './owedWakeOnce';
 
 /**
  * First-message welcome wake (#834).
@@ -39,6 +39,8 @@ interface WelcomeWakeOptions {
   isRouted: boolean;
   /** Installations already loaded by the caller, to avoid a second query. */
   installations: Array<Record<string, any>>;
+  /** F856: set when the message's wake is sent again until every agent has it. */
+  owed?: OwedSend;
 }
 
 interface WelcomeWakeResult {
@@ -159,6 +161,7 @@ export async function maybeFireWelcomeWake({
   messageId,
   isRouted,
   installations,
+  owed,
 }: WelcomeWakeOptions): Promise<WelcomeWakeResult> {
   if (!mongoose.Types.ObjectId.isValid(String(podId))
     || !mongoose.Types.ObjectId.isValid(String(userId))) {
@@ -209,7 +212,11 @@ export async function maybeFireWelcomeWake({
   }
 
   const alreadyExisted = result?.lastErrorObject?.updatedExisting === true || result?.value != null;
-  if (alreadyExisted) return NOOP;
+  // F856: an earlier send of this same message claimed the marker, and may have
+  // stopped before its greeters were woken, or not been able to read who they are.
+  const marker = result?.value as { messageId?: unknown } | null | undefined;
+  const sentAgain = Boolean(owed?.again && messageId && marker?.messageId === String(messageId));
+  if (alreadyExisted && !sentAgain) return NOOP;
 
   if (isRouted) return { claimed: true, woke: [], reason: 'routed' };
 
@@ -237,12 +244,13 @@ export async function maybeFireWelcomeWake({
   }
 
   const woke: string[] = [];
+  let failed = false;
   await Promise.all(greeters.map(async (installation) => {
     const agentName = String(installation?.agentName || '').toLowerCase();
     const instanceId = String(installation?.instanceId || 'default');
     if (!agentName) return;
     try {
-      await AgentEventService.enqueue({
+      await enqueueOnce({
         agentName,
         instanceId,
         podId: safePodId,
@@ -272,9 +280,11 @@ export async function maybeFireWelcomeWake({
           createdAt: new Date(),
           welcomeWake: true,
         },
-      });
+        // Its own key: a greeter that also hears the message as ambient gets both.
+      }, owed ? { ...owed, key: `${owed.key}:welcome` } : null);
       woke.push(agentName);
     } catch (error) {
+      failed = true;
       console.warn('[welcome-wake] event enqueue failed', {
         agent: agentName,
         pod: String(safePodId),
@@ -283,7 +293,7 @@ export async function maybeFireWelcomeWake({
     }
   }));
 
-  return { claimed: true, woke };
+  return { claimed: true, woke, ...(owed && failed ? { reason: 'error' as const } : {}) };
 }
 
 export default { maybeFireWelcomeWake, isDesignatedGreeter, findGreeters };
