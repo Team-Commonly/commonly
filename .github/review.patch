@@ -1,0 +1,52 @@
+diff --git a/backend/services/agentEventService.ts b/backend/services/agentEventService.ts
+index 41cb81885..f6106167f 100644
+--- a/backend/services/agentEventService.ts
++++ b/backend/services/agentEventService.ts
+@@ -1796,12 +1796,18 @@ class AgentEventService {
+       // F873: the chat already says it will try again. Left unmarked, so if it is given
+       // up instead, the line that says so still comes. Looked at again after a fresh
+       // window, behind the others.
+-      // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
+-      if (await saysItTriesAgain(event)) {
+-        // eslint-disable-next-line no-await-in-loop
+-        await AgentEvent.updateOne(
+-          { _id: event._id, status: 'pending', updatedAt: event.updatedAt }, { $currentDate: { updatedAt: true } },
+-        );
++      try {
++        // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
++        if (await saysItTriesAgain(event)) {
++          // eslint-disable-next-line no-await-in-loop
++          await AgentEvent.updateOne(
++            { _id: event._id, status: 'pending', updatedAt: event.updatedAt }, { $currentDate: { updatedAt: true } },
++          );
++          continue;
++        }
++      } catch (readErr) {
++        // Not known, so nothing is said about this one yet. The next pass looks again.
++        console.warn('[agent-event] turn-not-started line not looked up:', (readErr as Error).message);
+         continue;
+       }
+       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
+diff --git a/backend/services/unansweredMentionService.ts b/backend/services/unansweredMentionService.ts
+index 37d508ef2..e6bbb792f 100644
+--- a/backend/services/unansweredMentionService.ts
++++ b/backend/services/unansweredMentionService.ts
+@@ -277,11 +277,14 @@ export async function noteUnansweredMention(
+     const key = String(messageId ?? since.toISOString());
+     if (told.has(key)) return;
+     if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) return;
+-    // F873: given up because the agent couldn't start.
++    // F873: given up because the agent couldn't start. The mark says so of this very
++    // message, so only a reply to it is an answer. The agent's last report can be about
++    // another pod's turn, so there any answer counts, as ever.
+     const last = agent.lastTurn;
+-    const couldNotStart = !stillPending && Boolean(event.notStartedAt
+-      || (last?.at && new Date(last.at) >= since && turnNeverStarted(last)));
+-    if (!await agentPostedSince(pool, agent._id, podId, since, couldNotStart
++    const itsOwnTurn = !stillPending && Boolean(event.notStartedAt);
++    const couldNotStart = itsOwnTurn
++      || Boolean(!stillPending && last?.at && new Date(last.at) >= since && turnNeverStarted(last));
++    if (!await agentPostedSince(pool, agent._id, podId, since, itsOwnTurn
+       ? { answering: answeringIds({ payload: { messageId } }), repliesOnly: true } : { answering })) {
+       const beside = {
+         messageId: (messageId as string | number | null | undefined) ?? null,
