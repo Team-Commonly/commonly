@@ -94,11 +94,12 @@ test('the write named by "before" waits for the kill, in either database', async
   await tracker.runRequest('mongo', `after:${first} before:${second}`, () => Promise.all([mongo.command('db', wake), pg.query(line)]));
   assert.deepEqual(order('mongo'), ['sent ' + first, 'done ' + first, 'kill', 'sent ' + second, 'done ' + second]);
   // Without the other write it goes out after its time, and only the first of its kind waits.
-  const started = Date.now();
+  let waited = 0;
+  const { hold } = tracker;
+  tracker.hold = (one) => { const wait = hold(one); if (wait) waited += 1; return wait; };
   await tracker.runRequest('alone', `after:mongo:tasks:update:1 before:${first}`, async () => { await pg.query(line); await pg.query(line); });
-  const took = Date.now() - started;
-  assert.ok(took >= 55 && took < 115, `took ${took} ms`);
-  assert.ok(!order('alone').includes('kill'));
+  assert.equal(waited, 1);
+  assert.deepEqual(order('alone'), ['sent ' + first, 'done ' + first, 'sent pg:messages:insert:2', 'done pg:messages:insert:2']);
 });
 
 test('work outside requests is armed by the control file', async () => {

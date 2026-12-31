@@ -165,7 +165,7 @@ const taskActions = [
       return { task, before: (await linesAbout(base, w, task)).map((m) => m.id) };
     },
     own: 'mongo:tasks:update',
-    // The wakes and the line. A server that stops between them owes the line alone.
+    // Quiet lines for other agents, and the line in the chat. A server that stops between them owes the latter alone.
     apart: { first: 'mongo:agentevents:insert', then: 'pg:messages:insert:1' },
     request: (w, c) => ({ who: w.b1, method: 'POST', path: `${tasks(w.podId)}/${c.task.taskId}/claim`, body: { continueAnyway: true } }),
     async after(base, w, c) {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { call, pace } from '../lib/api.mjs';
 import { actions, CLAIM_LINE } from '../lib/actions.mjs';
-import { killsOf, summarize } from '../lib/judge.mjs';
+import { killsOf, summarize, toldAndOnce } from '../lib/judge.mjs';
 import { HOURS } from '../lib/ageing.mjs';
 import { Runner } from '../lib/runner.mjs';
 import { standIn } from './stand-in.mjs';
@@ -131,11 +131,43 @@ test('a wake that the server holds is owed all the same: it may come after a lon
   assert.ok(found.some((f) => f.held));
 });
 
+test('a kill that comes after the held-back line has not landed between the two', async () => {
+  const { rows, found } = await brokenRules([], only('claim a task'), { ...killed, does: ['tells of claims', 'line first'], waitMs: 400 });
+  const between = found.filter((f) => f.at?.includes(' before:'));
+  assert.ok(between.length && between.every((f) => f.landed === false && f.verdict === null), JSON.stringify(between));
+  const line = rows.find((r) => r.rule === 'saved change and its line in the chat');
+  assert.equal(line.verdict, 'not tested');
+  assert.match(line.missing, /^kill didn't land at: after:mongo:agentevents:insert:1 before:pg:messages:insert:1/);
+});
+
+test('waiting on for a held wake gives nothing else more time', async () => {
+  const [message, claim] = [only('an agent\'s message names')[0], only('claim a task')[0]];
+  let held = [];
+  const came = () => held.length > 0 && held.every((item) => toldAndOnce(item.to.events, item.matches).told.verdict === 'kept');
+  const isLine = (item) => item.rule === 'saved change and its line in the chat';
+  const cases = [
+    { ...message, after: async (...args) => { const owed = await message.after(...args); held = owed.filter((item) => item.type === 'wake'); return owed; } },
+    // Its line comes only once the held wake has come, which is too late.
+    { ...claim, after: async (...args) => (await claim.after(...args)).map((item) => (isLine(item) && !came() ? { ...item, verdict: 'broken', never: true, missing: 'the line never came' } : item)) },
+  ];
+  const stack = await standIn({ does: ['holds'], holdMs: 2500, killable: true });
+  try {
+    const runner = new Runner({ stack, waitMs: 400, heldMs: 8000, say() {} });
+    const found = await runner.batch(cases.map((action) => ({ action, variant: 'new agents', gap: null, server: stack.web })));
+    const verdicts = (action) => found.filter((f) => f.action === action.name).map((f) => [f.rule, f.verdict]);
+    assert.deepEqual(verdicts(message), [['saved message and its wake', 'kept'], ['told once', 'kept']]);
+    assert.ok(came());
+    assert.deepEqual(found.filter(isLine).map((f) => [f.verdict, f.missing]), [['broken', 'the line never came (not within 0.4 s)']]);
+    assert.deepEqual(runner.held, { owed: 1, came: 1 });
+  } finally { stack.stop(); }
+});
+
 test('a wake that is held and never sent is lost', async () => {
-  const { rows, held } = await brokenRules(['held wake'], only('an agent\'s message names'), { ...killed, does: ['holds'], waitMs: 400, heldMs: 1000 });
-  const [wake] = rows;
+  const { rows, held } = await brokenRules(['held wake'], only('an agent\'s message names'), { ...killed, does: ['holds'], waitMs: 400, heldMs: 2000 });
+  const wake = rows.find((r) => r.rule === 'saved message and its wake');
   assert.match(wake.verdict, /^broken/);
-  assert.match(wake.missing, /^the wake never came, though the server holds one for this agent \(not within 1(\.\d)? s\)$/);
+  const [, waited] = /^the wake never came, though the log shows a held one for this agent \(not within ([\d.]+) s\)$/.exec(wake.missing) || [];
+  assert.ok(Number(waited) > 0.4, wake.missing);
   assert.ok(held.owed > 0 && held.came === 0, JSON.stringify(held));
 });
 

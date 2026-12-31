@@ -99,7 +99,11 @@ test('the kill right after an action\'s own write, and the agents with a held wa
   assert.equal(judge.ownGap(lines, 'mongo:tasks:update'), 'after:mongo:tasks:update:3');
   assert.equal(judge.ownGap(lines, 'mongo:tasks:insert'), null);
   const event = (agent, extra) => line('mongo:agentevents:insert:1', { agent, held: true, ...extra });
-  assert.deepEqual([...judge.heldAgents([event('a'), event('b', { held: undefined }), event('c', { ok: false }), event('d', { t: 'sent' })])], ['a']);
+  assert.deepEqual([...judge.heldAgents([event('a'), event('b', { held: undefined }), event('c', { ok: false })])], ['a']);
+  // Sent and never answered: the database may have saved it all the same. Refused is refused.
+  const sent = (agent, n, extra) => event(agent, { t: 'sent', pid: 1, req: 'r', n, ...extra });
+  const answered = (agent, n, ok) => event(agent, { pid: 1, req: 'r', n, ok });
+  assert.deepEqual([...judge.heldAgents([sent('d', 1), sent('e', 2), answered('e', 2, false), sent('f', 2, { pid: 2 })])], ['d', 'f']);
 });
 test('a half-saved change names what is missing', () => {
   assert.equal(judgeWhole({ status: true, result: false }).missing, 'saved without: result');

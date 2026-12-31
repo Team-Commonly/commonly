@@ -21,8 +21,10 @@ The test's own unit tests run anywhere, on Node 22:
 
 ## The modes
 - **gaps**: every action, killed in every gap between two of its writes. The server saves a
-  claim's wakes and its line in the chat side by side, so chance decides which comes first.
-  Ten more kills after each wake hold the line back, so that the server stops between the two.
+  claim's line in the chat side by side with quiet lines about it for other agents, so chance
+  decides which comes first. More kills after each quiet line hold the chat line back, so that
+  the server stops between the two: ten each, or one with `repeats` 1. If the chat line goes
+  out first all the same, that kill doesn't count as landed.
 - **outage**: every action that owes a wake, killed right after its own write. Then the
   servers are off for 25 hours, and both start again. It has its own table, so the
   numbers of the gaps stay comparable.

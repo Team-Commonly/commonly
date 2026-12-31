@@ -5,6 +5,7 @@
 // unless `breaks` has 'repair'. With 'gives up' only for 24 hours; `pass` lets hours go by.
 // `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
 // With 'holds', an agent's message wakes the agent it names only after `holdMs`.
+// With 'line first', nothing can hold a write back: it goes out before the kill.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
@@ -156,7 +157,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
     const counts = {};
     const [at, before] = (asked || '').split(' before:');
     // The write that is held back comes after all the others.
-    const late = one.owed.filter(({ key }) => before === `${key}:1`).slice(0, 1);
+    const late = how.has('line first') ? [] : one.owed.filter(({ key }) => before === `${key}:1`).slice(0, 1);
     one.owed = [...one.owed.filter((thing) => !late.includes(thing)), ...late];
     const lines = [...first.map((key) => ({ key })), ...one.owed.map(({ key, agent, held }) => { counts[key] = (counts[key] || 0) + 1; return { key: `${key}:${counts[key]}`, agent, held }; })]
       .map((line) => ({ t: 'done', ok: true, changed: 1, ...line, req, ms: Date.now() }));

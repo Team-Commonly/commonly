@@ -102,8 +102,15 @@ export const eventFor = (agent) => ({
 });
 const isChatLine = (l) => onTable(l, 'messages') && !/:(update|delete):/.test(l.key);
 export const chatLine = { is: isChatLine, could: isChatLine };
-/** The agents for whom a wake was saved but held: too many wakes among agents. It must still come, only later. */
-export const heldAgents = (lines) => new Set(lines.filter((l) => l.t === 'done' && l.ok && l.held && l.agent && onTable(l, 'agentevents')).map((l) => l.agent));
+/**
+ * The agents for whom a wake was saved but held: too many wakes among agents. It must still
+ * come, only later. One that was on its way at the kill counts too: it may have been saved.
+ */
+export function heldAgents(lines) {
+  const one = (l) => [l.pid, l.req, l.n].join();
+  const answered = new Set(lines.filter((l) => l.t === 'done').map(one));
+  return new Set(lines.filter((l) => l.held && l.agent && onTable(l, 'agentevents') && (l.t === 'done' ? l.ok : !answered.has(one(l)))).map((l) => l.agent));
+}
 // It is owed only once the action's own write is saved, and comes long after any kill.
 export const LATER = { is: () => true, could: () => false, later: true };
 

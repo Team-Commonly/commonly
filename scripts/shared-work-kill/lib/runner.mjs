@@ -13,6 +13,7 @@ const TRIES = 2;
 // How long a held wake may take, on top of the normal wait: the five minutes in which
 // wakes are counted, the first wait of five more, and the job that runs every minute.
 const HELD_MS = 12 * 60_000;
+const isHeld = (run, item) => item.type === 'wake' && Boolean(run.held?.has(item.to.name));
 // Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
 const MOST_SENT = 6;
 
@@ -114,6 +115,9 @@ export class Runner {
         run.landed = between && run.load >= LOAD_NEEDED;
         run.tooQuiet = between && !run.landed;
       }
+      // The write that was held back must not have gone out first, or nothing was between the two.
+      const [, then] = / before:(\S+)$/.exec(run.gap) || [];
+      if (then && run.writes.some((l) => l.t !== 'kill' && l.key === then)) run.landed = false;
       if (run.off && run.landed) { await server.stop(); await run.off(); }
       if (!server.alive) this.kills += 1;
       await this.startAll();
@@ -157,31 +161,37 @@ export class Runner {
 
   /**
    * When agents wake one another too often, the server may hold a wake and send it on some
-   * minutes later. It's owed all the same, so a run that misses such a wake is watched for longer.
+   * minutes later. It's owed all the same, so a run that misses such a wake is watched for
+   * longer. Everything else is judged before that, or it would get more time too.
    */
-  async observeHeld(runs) {
+  async judgeAll(runs) {
+    const lines = this.stack.servers.flatMap((s) => s.log());
+    let waiting = [];
+    for (const run of runs) {
+      run.held = heldAgents(lines.filter((l) => l.ms >= run.sentAt));
+      if (await this.missesHeld(run)) waiting.push(run);
+      run.found = await this.judge(run, waiting.includes(run) ? (item) => !isHeld(run, item) : undefined);
+    }
+    const late = waiting;
     const until = Date.now() + this.heldMs;
-    for (let open = runs; ;) {
-      const lines = this.stack.servers.flatMap((s) => s.log());
-      const waiting = [];
-      for (const run of open) {
-        run.held = heldAgents(lines.filter((l) => l.ms >= run.sentAt));
-        if (run.world.agents.some((who) => run.held.has(who.name)) && await this.missesHeld(run)) waiting.push(run);
-      }
-      const left = until - Date.now();
-      if (!waiting.length || left <= 0) return;
+    for (let left = this.heldMs; waiting.length && left > 0; left = until - Date.now()) {
       this.say(`${waiting.length} runs miss a wake that the server holds; waiting on, for ${Math.ceil(left / 1000)} s at most`);
       await this.observe(waiting, Math.min(this.waitMs, left));
-      open = waiting;
+      const still = [];
+      for (const run of waiting) if (await this.missesHeld(run)) still.push(run);
+      waiting = still;
     }
+    for (const run of late) run.found.push(...await this.judge(run, (item) => isHeld(run, item)));
   }
 
   async missesHeld(run) {
+    if (!run.world.agents.some((who) => run.held.has(who.name))) return false;
     const owed = await run.action.after(this.up, run.world, run.context, run) || [];
-    return owed.some((item) => item.type === 'wake' && run.held.has(item.to.name) && toldAndOnce(item.to.events, item.matches).told.never);
+    return owed.some((item) => isHeld(run, item) && toldAndOnce(item.to.events, item.matches).told.never);
   }
 
-  async judge(run) {
+  /** `only` picks some of the things that the action owes. */
+  async judge(run, only = () => true) {
     const found = [];
     let owed = await run.action.after(this.up, run.world, run.context, run);
     if (run.wakesOnly) owed = owed?.filter((item) => item.type === 'wake');
@@ -216,18 +226,18 @@ export class Runner {
       for (const [rule, thing] of run.owes) add(rule, thing, { verdict: 'kept' });
       return found;
     }
-    for (const item of owed) {
+    for (const item of owed.filter(only)) {
       if (item.type === 'state') {
         const { verdict, missing, never, doubt } = sure(item.missed, item.thing, item);
         add(item.rule, item.thing, { verdict, missing, never, doubt, ...riskOf(item, verdict) });
         continue;
       }
       const { told, once } = toldAndOnce(item.to.events, item.matches);
-      const held = Boolean(run.held?.has(item.to.name));
+      const held = isHeld(run, item);
       if (held) {
         this.held.owed += 1;
         if (told.verdict === 'kept') this.held.came += 1;
-        else told.missing += ', though the server holds one for this agent';
+        else told.missing += ', though the log shows a held one for this agent';
       }
       const seen = sure(item.to, item.thing, told);
       const risk = { ...riskOf(item, told.verdict), ...(held ? { held } : {}) };
@@ -261,13 +271,12 @@ export class Runner {
       const counted = runs.filter((run) => !run.gap || run.landed);
       if (counted.length) {
         await this.observe(counted);
-        await this.observeHeld(counted);
+        await this.judgeAll(counted);
       }
       for (const run of runs) {
-        run.found = counted.includes(run) ? await this.judge(run)
-          : run.owes.map(([rule, part]) => ({
-            rule, part, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, repeats: run.repeats, landed: false, verdict: null,
-          }));
+        run.found ||= run.owes.map(([rule, part]) => ({
+          rule, part, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, repeats: run.repeats, landed: false, verdict: null,
+        }));
         results.push(...run.found);
         delete run.world;
       }
