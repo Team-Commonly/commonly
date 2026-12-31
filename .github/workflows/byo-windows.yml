@@ -151,3 +151,96 @@ jobs:
         if: ${{ !cancelled() && inputs.target != 'prod' }}
         timeout-minutes: 12
         run: node cli/scripts/windows-long-prompt-check.mjs
+
+  tools:
+    name: long prompts, ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: the CLI as it is on main, claude: 2.1.318, codex: 0.169.0, adapters: main }
+          - { name: newest tools, claude: latest, codex: latest, adapters: this }
+          - { name: oldest tools, claude: 2.0.60, codex: 0.125.0, adapters: this }
+          - { name: a Claude Code that is too old, claude: 2.0.32, codex: 0.169.0, adapters: this }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install both tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm i -g "@anthropic-ai/claude-code@${{ matrix.claude }}" "@openai/codex@${{ matrix.codex }}"
+          claude --version; codex --version
+          cd cli && npm ci --ignore-scripts
+      - name: The adapters as they are on main
+        if: matrix.adapters == 'main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin 55ba6b4aa398db719ba1bbbfad9fd7dddd9fe5f4
+          git checkout -q FETCH_HEAD -- cli/src/lib/adapters/claude.js cli/src/lib/adapters/codex.js cli/src/lib/turn-failure-notice.js
+      - name: Long messages
+        timeout-minutes: 15
+        run: node cli/scripts/windows-long-prompt-check.mjs
+
+  real-server:
+    name: the real server, ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ['20k', ten, known]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Claude Code
+        run: npm i -g @anthropic-ai/claude-code@2.1.358
+      - name: Pack this checkout's CLI
+        id: pack
+        shell: bash
+        working-directory: cli
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          tgz=$(npm pack --silent --pack-destination "$RUNNER_TEMP" | tail -n 1)
+          echo "tarball=$RUNNER_TEMP\\$tgz" >> "$GITHUB_OUTPUT"
+      - name: The server from the other pull request
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin c71d751196f7631c4a6b65027c0f1b00db91dede
+          rm -rf backend
+          git checkout -q FETCH_HEAD -- backend
+          test -e backend/services/oneMessageAtATime.ts
+      - name: Build the real server
+        shell: bash
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          npm ci --include=dev --no-audit --no-fund
+          npm run build
+      - name: Start Postgres
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name 'postgresql*' | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          $env:PGPASSWORD = 'root'
+          & "$env:PGBIN\psql" -h 127.0.0.1 -U postgres -c 'CREATE DATABASE commonly'
+      - name: Walk the page's Windows lines
+        timeout-minutes: 35
+        env:
+          PROBE_SCENARIO: ${{ matrix.scenario }}
+          COMMONLY_BYO_TREE_TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: node cli/scripts/windows-real-server-probe.mjs
