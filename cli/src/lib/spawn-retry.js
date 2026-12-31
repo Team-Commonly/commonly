@@ -176,9 +176,10 @@ const RATE_LIMIT_RE = /(?:rate[ -]?limit|\brate_limit_(?:exceeded|error)\b|too m
 const RATE_LIMIT_CODE_RE = /\brate_limit_(?:exceeded|error)\b/i;
 const MODEL_NAME_RE = /\b(?:(?:opus|sonnet|haiku|fable)\b|o\d|(?:gpt|claude|codex|gemini|grok|llama|qwen|deepseek|mistral|kimi|glm)[ -]?[a-z]*[ -]?\d)/i;
 // A model's limit can be a throttle too: one counted per minute, in requests or
-// tokens, or set by a tier, or one the provider says is over within seconds.
+// tokens, or set by a tier, or one the provider says is over within minutes.
 const THROTTLE_LIMIT_RE = /\brate|\b(?:[io]?[rt]p[smd]|requests?|tokens?|concurren\w+|tier|level|per[ -](?:second|minute))\b/i;
-const THROTTLE_AFTER_RE = /\b(?:\d[\d,.]*k? (?:requests|tokens)|[io]?[rt]p[smd]|per[ -](?:second|minute)|in (?:\d+m)?\d[\d.]* ?(?:ms|s|secs?|seconds?))\b/i;
+const SHORT_WAIT_RE = /\bretry[- ]after:? \d{1,3}\b|\d ?(?:ms|s|secs?|m|mins?)\b|\b(?:seconds?|minutes?|moment)\b/i;
+const LONG_WAIT_RE = /\d ?(?:h|hrs?|d)\b|\b(?:hours?|days?)\b/i;
 const THROTTLE_AFTER_CHARS = 120;
 const CONFIGURATION_RE = /(?:ENOENT|command not found|not on PATH|login required|not logged in|invalid api key|authentication failed|unauthori[sz]ed|forbidden|\b40[13]\b)/i;
 // The zone is an IANA name: Area/Location (America/Port-au-Prince, Etc/GMT+5)
@@ -210,7 +211,9 @@ export const modelLimitBesideRateCode = (text) => {
   const said = QUOTA_POSSESSIVE_RE.exec(text);
   if (!said || !MODEL_NAME_RE.test(said[1]) || THROTTLE_LIMIT_RE.test(said[1])) return false;
   const end = said.index + said[0].length;
-  return !THROTTLE_AFTER_RE.test(text.slice(end, end + THROTTLE_AFTER_CHARS));
+  // Without the code itself, whose "rate" would count as a throttle's.
+  const after = text.slice(end).replace(new RegExp(RATE_LIMIT_CODE_RE, 'gi'), '').slice(0, THROTTLE_AFTER_CHARS);
+  return !THROTTLE_LIMIT_RE.test(after) && (LONG_WAIT_RE.test(after) || !SHORT_WAIT_RE.test(after));
 };
 
 // "You've hit/reached your ... limit" as a used-up allowance, not a throttle.

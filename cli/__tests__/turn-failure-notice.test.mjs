@@ -142,6 +142,9 @@ describe('cantAnswerNotice', () => {
       ['in front of the sentence', "rate_limit_error: You've reached your Fable 5 limit"],
       ['after the sentence', "You've reached your Haiku 4.5 limit (rate_limit_error)"],
       ['in an OpenAI body', 'API Error: 429 {"error":{"message":"You\'ve hit your gpt-5.4 limit","code":"rate_limit_exceeded"}}'],
+      ['in an OpenAI body with the code first', 'API Error: 429 {"error":{"code":"rate_limit_exceeded","message":"You\'ve reached your gpt-5 limit"}}'],
+      ['in a body with spaces', 'API Error: 429 { "error": { "message": "You\'ve reached your gpt-5 limit", "code": "rate_limit_exceeded" } }'],
+      ['after the vendor\'s credit wording', "Your workspace is out of credits. You've reached your gpt-5 limit (rate_limit_exceeded)"],
       ['after a stderr line', "a warning | You've reached your Fable 5 limit (rate_limit_error)"],
     ])('%s: the person hears that the allowance is used up', (_where, text) => {
       expect(claudeSaid(text)?.text).toBe(OUT_OF_ALLOWANCE_NOTICE);
@@ -152,6 +155,8 @@ describe('cantAnswerNotice', () => {
       ['a rate limit', body("You've hit your rate limit")],
       ['a sentence after a test name', "FAIL a.js: You've reached your Fable 5 limit (rate_limit_error)"],
       ['a code and a sentence after a test name', "FAIL a.js: rate_limit_error: You've reached your Fable 5 limit"],
+      ['a sentence after a test name, with the code in a separate event', `FAIL a.js: You've reached your Fable 5 limit | ${JSON.stringify({ type: 'error', error: { type: 'rate_limit_error' } })}`],
+      ['a sentence outside the error object', `API Error: 429 {"error":{"message":"no","code":"rate_limit_exceeded"},"metadata":{"message":"You've reached your gpt-5 limit"}}`],
       ['a body after a test name', `FAIL a.js: ${body("You've reached your Fable 5 limit")}`],
     ])('%s posts nothing', (_name, text) => {
       expect(claudeSaid(text)).toBeNull();

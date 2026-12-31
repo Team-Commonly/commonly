@@ -153,9 +153,9 @@ const TRANSPORT = String.raw`(?:unexpected status \d{3}[^:\n]*: |API Error: \d{3
 const OPENAI_CODE = '(?:insufficient_quota|credit_balance_exhausted)';
 const ownWording = (wording) => new RegExp(`${OWN_LEAD}${TRANSPORT}${wording}`);
 
+const LIMIT_SENTENCE = /(?:^|: | \| )you['’]?ve (?:hit|reached) your [^\n]{0,40}?limit/i;
 // Not the whole of QUOTA_RE, which also holds "billing" and "quota" for backoff.
 const OUT_OF_ALLOWANCE_WORDINGS = [
-  /(?:^|: | \| )you['’]?ve (?:hit|reached) your [^\n]{0,40}?limit/i,
   /\bout of credits\b/i,
   GATEWAY_BUDGET_RE,
   // An API key with no credit left, in the vendors' published text, case-sensitive.
@@ -173,12 +173,13 @@ const OUT_OF_ALLOWANCE_WORDINGS = [
   ownWording(String.raw`Credit balance (?:is )?too low(?: ·| \||\n|$)`),
 ];
 
-// A model's limit with a rate-limit code beside it: the sentence, the code and
-// then the sentence, or a compact body from Anthropic or OpenAI. A failed turn's
-// stderr can quote any of them, so it opens where the vendors' wordings do.
-const MODEL_LIMIT_WORDINGS = [
-  ownWording(String.raw`(?:rate_limit_(?:exceeded|error): |\{"type":"error","error":\{"type":"rate_limit_error","message":"|\{"error":\{"message":")?You['’]?ve (?:hit|reached) your [^"\n]{0,40}?limit`),
-];
+// The same sentence with a rate-limit code beside a model's limit: alone, after
+// the code, or in an error body from Anthropic or OpenAI. A failed turn's stderr
+// can quote any of them, so it opens where the vendors' wordings do.
+const ERROR_BODY = String.raw`\{\s*(?:"type"\s*:\s*"error"\s*,\s*)?"error"\s*:\s*\{[^{}\n]{0,200}?"message"\s*:\s*"`;
+const MODEL_LIMIT_SENTENCE = ownWording(
+  String.raw`(?:rate_limit_(?:exceeded|error): |${ERROR_BODY})?You['’]?ve (?:hit|reached) your [^"\n]{0,40}?limit`,
+);
 
 const AGAIN = 'After that, send your message again if I still haven’t answered.';
 
@@ -276,8 +277,12 @@ export const cantAnswerNotice = (error) => {
   // `signInRefused` is the goose adapter's, set from Goose's own error alone.
   if (error?.signInRefused === true || matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
   if (matches(WONT_START_WORDINGS, text)) return { cause: 'wont-start', text: WONT_START_NOTICE };
-  const allowanceWordings = modelLimitBesideRateCode(text) ? MODEL_LIMIT_WORDINGS : OUT_OF_ALLOWANCE_WORDINGS;
-  if (classifySpawnFailure(error) === SPAWN_FAILURE_CLASS.QUOTA && matches(allowanceWordings, text)) {
+  // The code can sit in the JSON the cut above removed, so this reads the whole message.
+  const limitSentence = modelLimitBesideRateCode(String(failureMessage(error) ?? '')) ? MODEL_LIMIT_SENTENCE : LIMIT_SENTENCE;
+  if (
+    classifySpawnFailure(error) === SPAWN_FAILURE_CLASS.QUOTA
+    && matches([limitSentence, ...OUT_OF_ALLOWANCE_WORDINGS], text)
+  ) {
     return { cause: 'out-of-allowance', text: OUT_OF_ALLOWANCE_NOTICE };
   }
   return null;
