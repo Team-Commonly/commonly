@@ -1057,11 +1057,20 @@
     "firstTask": {
       "addFailed": "Couldn’t add the task. Try again."
     },
+    "unsandboxedPods": {
+      "here": "this pod",
+      "named": "“{{name}}”",
+      "another": "another pod it's in",
+      "others": "other pods it's in"
+    },
     "systemActions": {
       "agentStopped": "{{name}} is stopped, so it can't answer until its owner starts it.",
       "agentRemoved": "{{name}} was removed, so it can't answer here.",
       "agentOffline": "{{name}} looks offline, so it may not answer for now.",
-      "agentUnsandboxedPod": "{{name}} has been run without a sandbox. Run that way, it answers only in invite-only pods that aren't public or listed, so it may not answer here.",
+      "agentUnsandboxedPod": "{{name}} has been run without a sandbox. Run that way, it answers only while every pod it's in is private and invite-only, so it may not answer, here or elsewhere. Open right now: {{pods}}. There, set “Who can join” to “Invite-only” or remove {{name}}.",
+      "agentUnsandboxedPodLeave": "{{name}} has been run without a sandbox. Run that way, it answers only while every pod it's in is private and invite-only, so it may not answer, here or elsewhere. Open right now: {{pods}}. Remove {{name}} there so it can answer in its other pods.",
+      "agentUnsandboxedRefused": "{{name}} didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in is private and invite-only. Open right now: {{pods}}. There, set “Who can join” to “Invite-only” or remove {{name}}, then ask again.",
+      "agentUnsandboxedRefusedLeave": "{{name}} didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in is private and invite-only. Open right now: {{pods}}. Remove {{name}} there so it can answer in its other pods again.",
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",

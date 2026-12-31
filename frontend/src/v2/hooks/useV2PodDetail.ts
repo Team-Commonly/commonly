@@ -130,6 +130,14 @@ export interface V2Message {
     askerName?: string;
     ownerName?: string | null;
     open?: boolean;
+    /** On agent-unsandboxed-pod: its computer just refused a message, and the pods that aren't private (F872). */
+    refused?: boolean;
+    here?: boolean;
+    podNames?: string[];
+    /** How many more, not named: 2 stands for several. */
+    elsewhere?: number;
+    /** One of them is public or listed, so the join setting doesn't close it. */
+    leaveOnly?: boolean;
     /** On agents-waiting: whose messages are on hold (F849). */
     scope?: 'pair' | 'pod' | 'private-chat';
     taskId?: string;

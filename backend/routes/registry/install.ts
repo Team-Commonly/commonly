@@ -90,6 +90,7 @@ const {
 } = require('../../services/runtimeIdentityOwnership');
 const { logAdminTokenIssue } = require('../../services/auditService');
 const { endKeysOthersMade } = require('../../services/quietInstallationService');
+const { noteUnsandboxedAgentAdded } = require('../../services/unsandboxedPodLineService');
 const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { personAgentWakeDefault } = require('../../services/wakeDefaultService');
@@ -1652,6 +1653,11 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       }
       warnings.push(newAgentIdentityWarning(normalizedInstanceId, existing));
     }
+
+    // F872: after the introduction, so the pod reads who joined and then why it may not answer.
+    void noteUnsandboxedAgentAdded({
+      podId: pod?._id, agentUser, agentName: installation.agentName, instanceId: installation.instanceId,
+    });
 
     res.json({
       success: true,

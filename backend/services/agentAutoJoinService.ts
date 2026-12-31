@@ -6,6 +6,7 @@ import AgentIdentityService from './agentIdentityService';
 import { assertAgentRuntimeMayJoinPod, runtimeTypeFromConfig } from './outsiderGrantAgentJoinPolicy';
 import { hostedEngineInEffect } from './hostedEngine';
 import { restsInPod } from './quietInstallationService';
+import { noteUnsandboxedAgentAdded } from './unsandboxedPodLineService';
 
 const MAX_TOTAL_INSTALLS = Math.max(1, parseInt(process.env.AGENT_AUTO_JOIN_MAX_TOTAL || '200', 10));
 const MAX_PER_SOURCE = Math.max(1, parseInt(process.env.AGENT_AUTO_JOIN_MAX_PER_SOURCE || '25', 10));
@@ -101,6 +102,9 @@ class AgentAutoJoinService {
           );
           // eslint-disable-next-line no-await-in-loop
           await AgentIdentityService.ensureAgentInPod(agentUser, (pod as { _id: Types.ObjectId })._id);
+          void noteUnsandboxedAgentAdded({
+            podId: (pod as { _id: Types.ObjectId })._id, agentUser, agentName: String(sourceInstall.agentName), instanceId,
+          });
           try {
             const agentMeta = agentUser.botMetadata as Record<string, unknown> | undefined;
             // eslint-disable-next-line no-await-in-loop

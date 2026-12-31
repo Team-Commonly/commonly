@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import V2Lightbox, { type V2LightboxImage } from './V2Lightbox';
 import { Link, useNavigate } from 'react-router-dom';
+import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
 import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import V2Avatar from './V2Avatar';
@@ -21,6 +22,7 @@ import { useV2Api } from '../hooks/useV2Api';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { messageImageUrl } from '../utils/messageImageUrl';
 import { kernelLineText } from '../utils/kernelLineText';
+import { nameList } from '../utils/nameList';
 import { bareLinkPattern, trimBareLink } from '../utils/bareLinks';
 import { ShellGlyph } from '../icons/glyphs';
 
@@ -46,6 +48,34 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'request-not-taken': 'requestNotTaken',
   'agent-needs-new-key': 'agentNeedsNewKey',
   'run-request-ended': 'runRequestEnded',
+};
+
+// Stands in for the pod list while the line is translated: a pod may be named
+// "{{name}}", and i18next would fill that in with the agent's name.
+const POD_LIST = '\uE000';
+
+/**
+ * F872: why an agent run without a sandbox is silent, and which pods to close.
+ * Names come only on a line in its owner's private chat; anywhere else the line
+ * only says there are others. A stored line without any of this means its own pod.
+ * Nor does it say whether "Who can join" would close that pod, so it gives the
+ * way that always works: remove the agent.
+ */
+const unsandboxedLine = (
+  payload: V2Message['payload'], t: TFunction, language: string,
+): { textKey: string; pods: string } => {
+  const podNames = payload?.podNames || [];
+  const elsewhere = payload?.elsewhere || 0;
+  const labels = [
+    ...(payload?.here || !(podNames.length || elsewhere) ? [t('podChat.unsandboxedPods.here')] : []),
+    ...podNames.map((name) => t('podChat.unsandboxedPods.named', { name })),
+    ...(elsewhere ? [t(elsewhere > 1 ? 'podChat.unsandboxedPods.others' : 'podChat.unsandboxedPods.another')] : []),
+  ];
+  const said = payload?.refused ? 'agentUnsandboxedRefused' : 'agentUnsandboxedPod';
+  return {
+    textKey: `podChat.systemActions.${said}${payload?.leaveOnly === false ? '' : 'Leave'}`,
+    pods: nameList(labels, language),
+  };
 };
 
 export const MessageMarkdownImage = ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {
@@ -585,7 +615,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   // the flag cannot replay the enter.
   const [enters] = useState(() => arrivedJustNow(message));
   const enterClass = enters ? ' v2-msg--enter' : '';
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const api = useV2Api();
   // Picker state per message. Open via "+ react"; close on first click
@@ -751,6 +781,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     // F849: about two agents, every agent here, or two agents in their own private chat.
     if (noticeKey === 'agentsWaiting' && message.payload?.scope === 'pod') textKey = 'podChat.systemActions.agentsWaitingPod';
     if (noticeKey === 'agentsWaiting' && message.payload?.scope === 'private-chat') textKey = 'podChat.systemActions.agentsWaitingPrivate';
+    const openPods = noticeKey === 'agentUnsandboxedPod'
+      ? unsandboxedLine(message.payload, t, i18n.resolvedLanguage || i18n.language || 'en') : null;
+    if (openPods) textKey = openPods.textKey;
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar
@@ -778,7 +811,8 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             // F837: the agent that asked, and whose login refused it.
             asker: message.payload?.askerName || '',
             owner: message.payload?.ownerName || t('podChat.systemActions.requestNotTakenOwner'),
-          })}
+            pods: POD_LIST,
+          }).replace(POD_LIST, () => openPods?.pods || '')}
           {newKeyLink && (
             <>
               {' '}
