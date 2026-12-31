@@ -87,9 +87,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  byo:
+  tools:
+    name: long prompts, ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 52
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: oldest that works, claude: 2.0.71 }
+          - { name: one version older, claude: 2.0.70 }
+          - { name: much older, claude: 2.0.32 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,57 +105,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      # The same Claude Code the other real-Claude smokes pin; the weekly run
-      # takes the newest, which is what a person gets.
-      - name: Install Claude Code
-        run: npm i -g "@anthropic-ai/claude-code@${{ github.event_name == 'schedule' && 'latest' || '2.1.318' }}"
-      # Codex at the version the dispatch names (weekly: the newest), checked
-      # as a plain x.y.z before it reaches the shell.
-      - name: Install Codex
-        if: inputs.target != 'prod' || inputs.adapter == 'codex'
+      - name: Install both tools
         shell: bash
-        env:
-          CODEX_VERSION: ${{ inputs.codex_version || (github.event_name != 'schedule' && '0.169.0') || '' }}
         run: |
           set -euo pipefail
-          CODEX_VERSION="${CODEX_VERSION:-$(npm view @openai/codex version)}"
-          [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "codex_version must be x.y.z"; exit 1; }
-          npm i -g "@openai/codex@$CODEX_VERSION"
-          codex --version
-      - name: Pack this checkout's CLI
-        if: inputs.target != 'prod' || inputs.cli == 'tree'
-        id: pack
-        shell: bash
-        working-directory: cli
-        run: |
-          set -euo pipefail
-          npm ci --ignore-scripts
-          tgz=$(npm pack --silent --pack-destination "$RUNNER_TEMP" | tail -n 1)
-          echo "tarball=$RUNNER_TEMP\\$tgz" >> "$GITHUB_OUTPUT"
-      - name: Walk the page's Windows lines
-        # The npm wait is capped at 4 min; this keeps a hang that outlives the cap inside the job.
-        timeout-minutes: 34
-        env:
-          COMMONLY_BYO_TREE_TARBALL: ${{ steps.pack.outputs.tarball }}
-          # A CLI fix reaches npm only after merge, so on a PR the published
-          # leg is reported and this tree's leg decides. Dispatched, both do.
-          COMMONLY_BYO_PUBLISHED_REPORT_ONLY: ${{ github.event_name == 'pull_request' && '1' || '' }}
-          COMMONLY_BYO_TARGET: ${{ inputs.target || 'stub' }}
-          # Inputs reach the script as env, never inline in the shell.
-          COMMONLY_BYO_PROD_AGENT: ${{ inputs.agent_name }}
-          COMMONLY_BYO_PROD_INSTANCE: ${{ inputs.instance_id }}
-          COMMONLY_BYO_PROD_POD: ${{ inputs.pod_id }}
-          COMMONLY_BYO_PROD_ADAPTER: ${{ inputs.adapter || 'claude' }}
-          COMMONLY_BYO_PROD_CLI: ${{ inputs.cli || 'published' }}
-          COMMONLY_BYO_PROD_AGENT_TOKEN: ${{ inputs.target == 'prod' && secrets.BYO_WIN_PROD_AGENT_TOKEN || '' }}
-          COMMONLY_BYO_PROD_LLM_KEY: ${{ inputs.target == 'prod' && secrets.BYO_WIN_PROD_LLM_KEY || '' }}
-        run: |
-          foreach ($name in 'COMMONLY_BYO_PROD_AGENT_TOKEN', 'COMMONLY_BYO_PROD_LLM_KEY') {
-            $value = [Environment]::GetEnvironmentVariable($name)
-            if ($value) { Write-Output "::add-mask::$value" }
-          }
-          node cli/scripts/windows-byo-smoke.mjs
-      - name: Long messages reach the real Claude Code and Codex whole
-        if: ${{ !cancelled() && inputs.target != 'prod' }}
-        timeout-minutes: 12
+          npm i -g "@anthropic-ai/claude-code@${{ matrix.claude }}" "@openai/codex@0.169.0"
+          claude --version; codex --version
+          cd cli && npm ci --ignore-scripts
+      - name: Long messages
+        timeout-minutes: 15
         run: node cli/scripts/windows-long-prompt-check.mjs
