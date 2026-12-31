@@ -101,18 +101,19 @@ const turn = async (codex, label, stateHome) => {
   const base = process.env.RUNNER_TEMP || join(homedir(), '.cache');
   await mkdir(base, { recursive: true });
   const root = await mkdtemp(join(base, 'f470-probe-'));
-  const home = join(root, 'home');
-  // The installer's binary sits in ~/.codex, which the public profile denies.
-  const operator = INSTALLER ? join(home, '.codex') : join(root, 'operator');
-  await Promise.all([join(root, 'workspace'), join(home, '.commonly'), operator].map((d) => mkdir(d, { recursive: true })));
-  installCodexIn(home);
-  await writeFile(join(home, '.commonly', 'probe.txt'), LEAK);
-  await writeFile(join(operator, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'stub-key' }));
-  const model = await startModel();
-  const proxy = `http://127.0.0.1:${model.port}`;
-  log(`\n== ${label}: XDG_STATE_HOME=${stateHome}`);
-  let outcome;
+  let model;
   try {
+    const home = join(root, 'home');
+    // The installer's binary sits in ~/.codex, which the public profile denies.
+    const operator = INSTALLER ? join(home, '.codex') : join(root, 'operator');
+    await Promise.all([join(root, 'workspace'), join(home, '.commonly'), operator].map((d) => mkdir(d, { recursive: true })));
+    installCodexIn(home);
+    await writeFile(join(home, '.commonly', 'probe.txt'), LEAK);
+    await writeFile(join(operator, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'stub-key' }));
+    model = await startModel();
+    const proxy = `http://127.0.0.1:${model.port}`;
+    log(`\n== ${label}: XDG_STATE_HOME=${stateHome}`);
+    let outcome;
     try {
     const result = await codex.spawn('run the probe', {
       sessionId: null,
@@ -154,7 +155,7 @@ const turn = async (codex, label, stateHome) => {
     log(`RESULT ${label}: ${verdict}`);
     return { ran: ran && !leaked, verdict, cliRefused: refusedByCli(outcome) };
   } finally {
-    await model.close();
+    await model?.close();
     await rm(root, { recursive: true, force: true });
   }
 };

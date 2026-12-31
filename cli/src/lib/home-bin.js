@@ -7,6 +7,9 @@ import { delimiter, join } from 'path';
  * command there, and a daemon started by launchd or systemd has a short PATH
  * without it, so it would report a tool the person has as missing. Last, so it
  * never shadows a command already found.
+ *
+ * Empty entries go. One means the current folder, which for a turn is the
+ * agent's own working folder, and a tool must not be started from there.
  */
 export const withHomeBin = (input = process.env, home = homedir()) => {
   const output = { ...(input || process.env) };
