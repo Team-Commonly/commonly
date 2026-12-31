@@ -215,6 +215,17 @@ describe('spawn retry policy', () => {
     ]);
   });
 
+  test.each([
+    'rate_limit_exceeded',
+    'rate_limit_error',
+    "You've hit your API limit (rate_limit_exceeded)",
+  ])('a provider throttle without an HTTP status opens the circuit: %s', (message) => {
+    const error = adapterFailure('codex turn failed', message, { exitCode: 1 });
+    expect(spawnRetryPolicy({ error, consecutiveFailures: 1, intervalMs: 5000 })).toMatchObject({
+      failureClass: SPAWN_FAILURE_CLASS.RATE_LIMIT, circuitOpen: true, delayMs: 60000,
+    });
+  });
+
   test('rate-limit probes widen instead of polling once a minute forever', () => {
     const error = Object.assign(new Error('too many requests'), { status: 429 });
     const policies = [1, 2, 3, 4, 5, 20].map((consecutiveFailures) => (
