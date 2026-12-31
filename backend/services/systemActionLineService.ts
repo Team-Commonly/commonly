@@ -236,23 +236,56 @@ export async function emitOfflineLine(line: OfflineLine): Promise<void> {
 }
 
 /**
- * An agent its owner has run without a sandbox, in a pod that is not
+ * An agent its owner has run without a sandbox, while a pod it is in is not
  * invite-only, or is publicly readable or listed (unsandboxedPodLineService).
- * Hedged on purpose: the mark is set by an unconfined start and not cleared by
- * a later sandboxed one, so this says only what stays true ("has been run")
- * and "may not answer".
- * Callers dedupe with `hasUnsandboxedLineSince`.
+ * `refused` when its computer just refused a turn for it. Otherwise hedged on
+ * purpose: the mark is set by an unconfined start and not cleared by a later
+ * sandboxed one, so this says only what stays true ("has been run") and "may
+ * not answer". Callers dedupe with `hasUnsandboxedLineSince`.
  */
-type UnsandboxedPodLine = StoppedLine;
+interface UnsandboxedPodLine extends StoppedLine {
+  refused: boolean;
+  /** This pod is one of the open ones. */
+  here: boolean;
+  /** The other open pods, by name where this pod's people may hear it, and how many more there are. */
+  podNames: string[];
+  elsewhere: number;
+  /** One of them is public or listed, which the join setting doesn't change. */
+  leaveOnly: boolean;
+}
+
+// "A, B and C", as the page writes it in English (frontend/src/v2/utils/nameList.ts).
+const listOf = (items: string[]): string => (
+  items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
+);
 
 export async function emitUnsandboxedPodLine(line: UnsandboxedPodLine): Promise<void> {
-  const content = `${line.agentLabel} has been run without a sandbox. Run that way, it answers only in `
-    + "invite-only pods that aren't public or listed, so it may not answer here.";
-  await insertSystemLine(line, content, {
+  const name = line.agentLabel;
+  const elsewhere = Math.min(line.elsewhere, 2);
+  const why = line.refused
+    ? `${name} didn't answer. It runs without a sandbox on its owner's computer, so it answers only while every pod `
+      + "it's in is private and invite-only."
+    : `${name} has been run without a sandbox. Run that way, it answers only while every pod it's in is private and `
+      + 'invite-only, so it may not answer, here or elsewhere.';
+  const pods = listOf([
+    ...(line.here ? ['this pod'] : []),
+    ...line.podNames.map((podName) => `“${podName}”`),
+    ...(elsewhere ? [elsewhere > 1 ? "other pods it's in" : "another pod it's in"] : []),
+  ]);
+  const fix = line.leaveOnly
+    ? `Remove ${name} there so it can answer in its other pods${line.refused ? ' again' : ''}.`
+    : `There, set “Who can join” to “Invite-only” or remove ${name}${line.refused ? ', then ask again' : ''}.`;
+  await insertSystemLine(line, `${why} Open right now: ${pods}. ${fix}`, {
     kind: 'system-action',
     action: 'agent-unsandboxed-pod',
-    actorName: line.agentLabel,
+    actorName: name,
     agentKey: line.agentKey,
+    refused: line.refused,
+    leaveOnly: line.leaveOnly,
+    here: line.here,
+    // One or more: how many is nobody's business in a pod that isn't the owner's.
+    elsewhere,
+    podNames: line.podNames,
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 

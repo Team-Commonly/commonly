@@ -357,7 +357,7 @@ describe('V2MessageRow', () => {
     ['agent-stopped', "Forge is stopped, so it can't answer until its owner starts it."],
     ['agent-removed', "Forge was removed, so it can't answer here."],
     ['agent-offline', "Forge looks offline, so it may not answer for now."],
-    ['agent-unsandboxed-pod', "Forge has been run without a sandbox. Run that way, it answers only in invite-only pods that aren't public or listed, so it may not answer here."],
+    ['agent-unsandboxed-pod', "Forge has been run without a sandbox. Run that way, it answers only while every pod it's in is private and invite-only, so it may not answer, here or elsewhere. Open right now: this pod. There, set “Who can join” to “Invite-only” or remove Forge."],
     ['agent-paused', "Forge is paused, so it won't answer this."],
     ['agent-not-connected', "Forge isn't connected yet, so it won't see this until it runs. Its owner can connect it."],
     ['mention-unanswered', "Forge didn't answer this and may be offline. Ask again later, or ask someone else in the pod."],
@@ -378,6 +378,39 @@ describe('V2MessageRow', () => {
     expect(line).toHaveClass('v2-system-action-line--notice');
     expect(screen.queryByText('stored server text')).not.toBeInTheDocument();
     expect(line?.querySelector('button')).toBeNull();
+  });
+
+  // F872: its computer refused a message, because a pod it's in is open.
+  const unsandboxed = (payload: Record<string, unknown>) => ({
+    id: '46', pod_id: 'pod-1', user_id: 'agent-1',
+    content: 'stored server text', message_type: 'system' as const,
+    created_at: '2026-12-30T20:00:00.000Z',
+    payload: {
+      kind: 'system-action', action: 'agent-unsandboxed-pod', actorName: 'Forge', refused: true, leaveOnly: false, here: false, elsewhere: 0, podNames: [], ...payload,
+    },
+    user: { username: 'forge-agent', isBot: true },
+  });
+
+  it.each([
+    ['this pod, and one more without its name', { here: true, elsewhere: 1 },
+      "Open right now: this pod and another pod it's in. There, set “Who can join” to “Invite-only” or remove Forge, then ask again.",
+      '现在还开放的有：这里和它所在的另一个 Pod。请在那里把「谁可以加入」改成「仅限邀请」，或者移除 Forge，然后再问一次。'],
+    ["the names, in its owner's private chat", { podNames: ['Launch', 'Plans'] },
+      'Open right now: “Launch” and “Plans”. There, set “Who can join” to “Invite-only” or remove Forge, then ask again.',
+      '现在还开放的有：「Launch」和「Plans」。请在那里把「谁可以加入」改成「仅限邀请」，或者移除 Forge，然后再问一次。'],
+    ['several more, one of them public', { podNames: ['Launch'], elsewhere: 2, leaveOnly: true },
+      "Open right now: “Launch” and other pods it's in. Remove Forge there so it can answer in its other pods again.",
+      '现在还开放的有：「Launch」和它所在的其他 Pod。把 Forge 从那里移除，它就能重新在其他 Pod 里回复。'],
+  ])('an agent without a sandbox refused a message: %s', async (_what, payload, en, zh) => {
+    const row = <MemoryRouter><V2MessageRow message={unsandboxed(payload)} /></MemoryRouter>;
+    const { unmount } = render(row);
+    expect(screen.getByText("Forge didn't answer. It runs without a sandbox on its owner's computer, so it answers only "
+      + `while every pod it's in is private and invite-only. ${en}`)).toBeInTheDocument();
+    unmount();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    render(row);
+    expect(screen.getByText('Forge 没有回复。它在所有者的电脑上不开沙箱运行，只有它所在的每个 Pod 都是私密的邀请制 Pod，它才会回复。'
+      + zh)).toBeInTheDocument();
   });
 
   test('an MCP-only not-connected line says it won\'t hear the mention and how it can', () => {

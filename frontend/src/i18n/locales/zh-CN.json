@@ -1049,11 +1049,20 @@
     "firstTask": {
       "addFailed": "添加任务失败，请重试。"
     },
+    "unsandboxedPods": {
+      "here": "这里",
+      "named": "「{{name}}」",
+      "another": "它所在的另一个 Pod",
+      "others": "它所在的其他 Pod"
+    },
     "systemActions": {
       "agentStopped": "{{name}} 已停止，要等所有者启动后才能回复。",
       "agentRemoved": "{{name}} 已被移除，无法在这里回复。",
       "agentOffline": "{{name}} 似乎已离线，可能暂时不会回复。",
-      "agentUnsandboxedPod": "{{name}} 曾经不开沙箱运行。这样运行时，它只会在邀请制、不公开也未列入社区的 Pod 里回复，所以在这里可能不会回复。",
+      "agentUnsandboxedPod": "{{name, gap(side: end)}}曾经不开沙箱运行。这样运行时，只有它所在的每个 Pod 都是私密的邀请制 Pod，它才会回复，所以它在这里和别处都可能不会回复。现在还开放的有：{{pods}}。请在那里把「谁可以加入」改成「仅限邀请」，或者移除{{name, gap(side: start)}}。",
+      "agentUnsandboxedPodLeave": "{{name, gap(side: end)}}曾经不开沙箱运行。这样运行时，只有它所在的每个 Pod 都是私密的邀请制 Pod，它才会回复，所以它在这里和别处都可能不会回复。现在还开放的有：{{pods}}。把{{name, gap}}从那里移除，它就能在其他 Pod 里回复。",
+      "agentUnsandboxedRefused": "{{name, gap(side: end)}}没有回复。它在所有者的电脑上不开沙箱运行，只有它所在的每个 Pod 都是私密的邀请制 Pod，它才会回复。现在还开放的有：{{pods}}。请在那里把「谁可以加入」改成「仅限邀请」，或者移除{{name, gap(side: start)}}，然后再问一次。",
+      "agentUnsandboxedRefusedLeave": "{{name, gap(side: end)}}没有回复。它在所有者的电脑上不开沙箱运行，只有它所在的每个 Pod 都是私密的邀请制 Pod，它才会回复。现在还开放的有：{{pods}}。把{{name, gap}}从那里移除，它就能重新在其他 Pod 里回复。",
       "agentPaused": "{{name}} 已暂停，不会回复这条消息。",
       "runRequestRefused": "{{name}} 处理别人的请求前要先问所有者，这条请求没能送到所有者那里，所以不会运行。",
       "runRequestDeclined": "{{name}} 拒绝了 {{requester}} 的请求，{{agent}} 不会运行它。",

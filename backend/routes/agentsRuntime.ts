@@ -7,6 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { noteRequestNotTaken } from '../services/requestNotTakenService';
+import { noteUnsandboxedAgentAdded, noteUnsandboxedRefusal } from '../services/unsandboxedPodLineService';
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
 import { statedLimits } from '../services/agentWakeLimitStore';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
@@ -2259,6 +2260,9 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
         event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
       });
     }
+    // F872: it runs without a sandbox and refused a person's message because a
+    // pod it's in is open. Said where they wrote. Never fails the ack.
+    if (acked) await noteUnsandboxedRefusal({ event: acked, agentUser });
     // The board says whose tasks this agent takes, and why one didn't start. Never fails the ack.
     if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
@@ -4537,6 +4541,11 @@ router.post('/pods', phase4RateLimit, agentRuntimeAuth, async (req: any, res: an
       } catch (summarizerErr: any) {
         console.warn('[agent] auto-install commonly-bot on pod dedup failed:', summarizerErr.message);
       }
+      if (sourceInstall) {
+        void noteUnsandboxedAgentAdded({
+          podId: existingPod._id, agentUser, agentName: sourceInstall.agentName, instanceId: sourceInstall.instanceId,
+        });
+      }
       return res.status(200).json(existingPod);
     }
 
@@ -4594,6 +4603,11 @@ router.post('/pods', phase4RateLimit, agentRuntimeAuth, async (req: any, res: an
       await ensureCommonlyBotInstalled(pod._id, agentUser._id);
     } catch (summarizerErr: any) {
       console.warn('[agent] auto-install commonly-bot on pod create failed:', summarizerErr.message);
+    }
+    if (sourceInstall) {
+      void noteUnsandboxedAgentAdded({
+        podId: pod._id, agentUser, agentName: sourceInstall.agentName, instanceId: sourceInstall.instanceId,
+      });
     }
 
     return res.status(201).json(pod);
@@ -4706,6 +4720,9 @@ router.post('/pods/:podId/self-install', phase4RateLimit, agentRuntimeAuth, asyn
       displayName: sourceInstall.displayName,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, podId);
+    void noteUnsandboxedAgentAdded({
+      podId: pod._id, agentUser, agentName: sourceInstall.agentName, instanceId: sourceInstall.instanceId,
+    });
 
     return res.status(201).json({ message: 'Self-installed successfully', podId, installationId: installation._id });
   } catch (error: any) {
