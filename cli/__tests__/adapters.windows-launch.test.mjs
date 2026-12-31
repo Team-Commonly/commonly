@@ -1,8 +1,9 @@
 // Claude and Codex adapters on native Windows (#2141), simulated: the
 // resolver's platform, env and filesystem are injected through the
 // `_commandResolution` test seam, and child_process is mocked, so nothing is
-// launched. What is asserted is the argv each adapter hands to spawn: the
-// shim's real target, no shell, and the prompt as one verbatim element.
+// launched. What is asserted is what each adapter hands to spawn: the shim's
+// real target, no shell, and the prompt verbatim on standard input, in no
+// element of the command line (F873).
 
 import { jest } from '@jest/globals';
 import { EventEmitter } from 'events';
@@ -57,8 +58,9 @@ const COMMONLY_MCP = () => ({
   },
 });
 
-const fakeChild = ({ stdout = '', onSpawn } = {}) => {
+const fakeChild = ({ stdout = '', onSpawn, onInput = () => {} } = {}) => {
   const proc = new EventEmitter();
+  proc.stdin = Object.assign(new EventEmitter(), { end: onInput });
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
   proc.kill = jest.fn();
@@ -82,6 +84,7 @@ const recorder = ({ stdout = '', codexOutput = null } = {}) => {
     const oAt = args.indexOf('-o');
     return fakeChild({
       stdout,
+      onInput: (text) => { call.input = text; },
       onSpawn: () => { if (oAt !== -1 && codexOutput !== null) writeFileSync(args[oAt + 1], codexOutput); },
     });
   };
@@ -114,19 +117,19 @@ describe('claude adapter on Windows', () => {
     }
   });
 
-  test('spawn() launches node + cli.js, no shell, prompt verbatim as one argv element', async () => {
+  test('spawn() launches node + cli.js, no shell, prompt verbatim on standard input', async () => {
     const { impl, calls } = recorder({ stdout: 'ok' });
     await claude.spawn(INJECTION, {
       environment: { model: 'test-model' }, sessionId: null, _spawnImpl: impl,
-      _commandResolution: windows(),
+      _platform: 'win32', _commandResolution: windows(),
     });
     expect(calls).toHaveLength(1);
     const { cmd, args, opts } = calls[0];
     expect(cmd).toBe(NODE);
     expect(args[0]).toBe(CLAUDE_JS);
     expect(args[1]).toBe('-p');
-    expect(args.filter((a) => a.includes('& calc.exe'))).toHaveLength(1);
-    expect(args[2]).toContain(INJECTION);
+    expect(args.filter((a) => a.includes('& calc.exe'))).toEqual([]);
+    expect(calls[0].input).toContain(INJECTION);
     expect(opts.shell).toBeUndefined();
   });
 
@@ -184,19 +187,20 @@ describe('codex adapter on Windows', () => {
     expect(spawnSyncMock.mock.calls.map(([c]) => c)).not.toContain('which');
   });
 
-  test('spawn() launches codex.exe directly, no shell, prompt verbatim as the last element', async () => {
+  test('spawn() launches codex.exe directly, no shell, prompt verbatim on standard input', async () => {
     const { impl, calls } = recorder({ stdout: '{"type":"turn.completed"}\n', codexOutput: 'ok' });
     // A private Codex seat runs on native Windows only by its operator's
     // opt-in (F387), which the run hands the adapter as hostUnconfined.
     await codex.spawn(INJECTION, {
       environment: { model: 'test-model' }, sessionId: null, _spawnImpl: impl, hostUnconfined: true,
-      _commandResolution: windows(),
+      _platform: 'win32', _commandResolution: windows(),
     });
     const { cmd, args, opts } = calls[0];
     expect(cmd).toBe(CODEX_EXE);
     expect(args[0]).toBe('exec');
-    expect(args[args.length - 1]).toContain(INJECTION);
-    expect(args.filter((a) => a.includes('& calc.exe'))).toHaveLength(1);
+    expect(args[args.length - 1]).toBe('-');
+    expect(args.filter((a) => a.includes('& calc.exe'))).toEqual([]);
+    expect(calls[0].input).toContain(INJECTION);
     expect(opts.shell).toBeUndefined();
   });
 

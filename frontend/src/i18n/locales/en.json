@@ -1073,6 +1073,7 @@
       "agentUnsandboxedRefusedLeave": "{{name}} didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in is private and invite-only. Open right now: {{pods}}. Remove {{name}} there so it can answer in its other pods again.",
       "agentTurnNotStarted": "{{name}} couldn't start on its owner's computer. It will try again, one message at a time.",
       "agentTurnTooLong": "{{name}} couldn't start on its owner's computer: what it had to read was too long. It will try again, one message at a time.",
+      "agentTurnUpdate": "Updating Commonly on that computer may fix it: stop the agent there, then run <cmd/>",
       "agentTurnGivenUp": "{{name}} couldn't start on its owner's computer, so it didn't answer. A shorter message may work.",
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",

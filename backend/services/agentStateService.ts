@@ -36,7 +36,7 @@ import crypto from 'crypto';
 import { hostedRunsNative } from './hostedEngine';
 import { BYO_STALE_MS } from './agentConnectionStateService';
 import { newestPerInstall } from './newestPerInstall';
-import { CLI_NPX_COMMAND } from './cliNpxCommand';
+import { agentRunCommand } from './cliNpxCommand';
 
 export const AGENT_LISTENING_STALE_MS = 5 * 60 * 1000;
 
@@ -186,17 +186,11 @@ export function keepsPlacedLimits(installation: InstallationRow): boolean {
 export const WEBHOOK_RUN_INSTRUCTION = 'Run the program behind your webhook URL. '
   + 'A webhook agent has no `commonly` run command; see docs/agents/WEBHOOK_SDK.md.';
 
-// The CLI's own rule for an instance id (cli `agent run --instance-id`), which
-// becomes part of a file name there and of a pasted command here.
-const INSTANCE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-
 // What to tell an owner who must make an agent run. `commonly agent run` only
 // starts a polling BYO wrapper. A push webhook runs the owner's own endpoint,
 // and a native or hosted seat runs on Commonly, so neither gets that command.
 // An agent placed on a computer is started by that computer, whose copy of the
-// key the command wouldn't find.
-// A second instance holds its own key, so its command names the instance: the
-// name alone starts the default one. Null means there is no instruction to give.
+// key the command wouldn't find. Null means there is no instruction to give.
 export function runInstructionFor(installation: InstallationRow): string | null {
   const { isByo, isPushWebhook, isComputerPlaced } = classifyRuntime(installation);
   // A webhook URL wins over a host stamp: an install stamped host 'byo' that
@@ -205,10 +199,7 @@ export function runInstructionFor(installation: InstallationRow): string | null 
   if (!isByo || isComputerPlaced) return null;
   // Through npx, as the Bring your own page runs it: a bare `commonly` is
   // "command not found" after a global install fails (F582).
-  const command = `${CLI_NPX_COMMAND} agent run ${String(installation.agentName || '').toLowerCase()}`;
-  const instanceId = String(installation.instanceId || 'default');
-  return instanceId.toLowerCase() !== 'default' && INSTANCE_ID_RE.test(instanceId)
-    ? `${command} --instance-id ${instanceId}` : command;
+  return agentRunCommand(String(installation.agentName || ''), installation.instanceId);
 }
 
 // Whether Bring your own's Connect can help a never-connected agent. It can't

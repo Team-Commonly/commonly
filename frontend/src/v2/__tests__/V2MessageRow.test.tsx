@@ -493,6 +493,30 @@ describe('V2MessageRow', () => {
     expect(screen.getByText(zh)).toBeInTheDocument();
   });
 
+  // F873: an older CLI, so updating it may be the fix. The command stands apart, whole.
+  it.each([
+    ['en', 'It will try again, one message at a time. Updating Commonly on that computer may fix it: stop the agent there, then run '],
+    ['zh-CN', '它会重试，每次只处理一条消息。在那台电脑上更新 Commonly 可能就能解决：先停止这个智能体，再运行 '],
+  ])('an agent whose turn never started, on an older CLI: how to update it (%s)', async (language, said) => {
+    const command = 'npx.cmd -y @commonlyai/cli@latest agent run forge --unsandboxed';
+    await act(async () => { await i18n.changeLanguage(language); });
+    const { container } = render(
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '46', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-31T20:00:00.000Z',
+          payload: {
+            kind: 'system-action', action: 'agent-turn-not-started', actorName: 'Forge', tooLong: false, updateCommand: command,
+          },
+          user: { username: 'forge-agent', isBot: true },
+        }} />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('.v2-system-action-line__notice code')?.textContent).toBe(command);
+    expect(container.querySelector('.v2-system-action-line__notice')?.textContent).toMatch(new RegExp(`${said}${command}$`));
+  });
+
   // F449: the decline line rendered as an ordinary message from the owner,
   // because the row had no notice key for its action.
   test('renders run-request-declined as a quiet line naming the owner, who asked and the agent', () => {

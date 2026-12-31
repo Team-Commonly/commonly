@@ -94,6 +94,12 @@
   color: var(--v2-text-secondary);
 }
 
+/* F873: a command the owner runs. The mono font keeps it apart from the sentence. */
+.v2-system-action-line__notice code {
+  color: var(--v2-text-primary);
+  font: 400 12px/16px var(--v2-font-mono);
+}
+
 .v2-system-action-line--notice time {
   grid-column: 3;
 }
