@@ -1,5 +1,7 @@
 import { escapeRegExp } from '../utils/escape';
 import { logOutboundFailure } from '../utils/safeErrorLog';
+import { heldNotices } from '../services/heldWakeService';
+import type { HeldNotice } from '../services/heldWakeService';
 const mongoose = require('mongoose');
 const Post = require('../models/Post');
 const Pod = require('../models/Pod');
@@ -327,6 +329,8 @@ exports.addComment = async (req: any, res: any) => {
     // Return only the newly added comment with populated user information
     const newComment = updatedPost.comments[updatedPost.comments.length - 1];
 
+    // Agents an agent's comment didn't wake, because agents have woken each other too often there.
+    let mentionNotices: HeldNotice[] = [];
     // Enqueue agent mentions if applicable (thread context). The pod comes from
     // the post, never from the request body: a pod post was write-checked
     // above, and a global post falls back to a pod the commenter belongs to.
@@ -344,7 +348,7 @@ exports.addComment = async (req: any, res: any) => {
           const user = await User.findById(req.userId).select('username').lean();
           username = user?.username;
         }
-        await AgentMentionService.enqueueMentions({
+        const fanOut = await AgentMentionService.enqueueMentions({
           podId: mentionPodId,
           // No _id: payload.messageId means a Postgres chat row to its readers.
           message: {
@@ -371,6 +375,7 @@ exports.addComment = async (req: any, res: any) => {
           // explicit @mention is delivered from it.
           ...(post.podId ? {} : { onlyExplicitMentions: true }),
         });
+        mentionNotices = heldNotices(fanOut?.held);
       }
     } catch (mentionError: any) {
       console.warn('Failed to enqueue thread mentions:', mentionError.message);
@@ -408,7 +413,7 @@ exports.addComment = async (req: any, res: any) => {
       console.warn('Failed to create thread comment activity:', activityError.message);
     }
 
-    res.status(201).json(newComment);
+    res.status(201).json(mentionNotices.length ? { ...newComment.toJSON(), mentionNotices } : newComment);
   } catch (err: any) {
     if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
     res.status(400).json({ error: err.message });

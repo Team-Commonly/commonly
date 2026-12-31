@@ -50,6 +50,8 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
 const { emitTaskUpdated } = require('../services/taskEventService');
 // eslint-disable-next-line global-require
+const { agentSeat, heldAnswer } = require('../services/heldWakeService') as typeof import('../services/heldWakeService');
+// eslint-disable-next-line global-require
 const { emitSystemActionLine } = require('../services/systemActionLineService');
 // eslint-disable-next-line global-require
 const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
@@ -76,7 +78,7 @@ const {
 // Board change -> pod agents. Not part of `emitTaskUpdated`, which is a best-effort
 // socket emit: this one is saved with the change and sent in the background. It
 // never throws or rejects, so a failed wake can't turn a saved change into a 500.
-const { sendOwedWake } = require('../services/taskOwedWakes');
+const { sendNow } = require('../services/taskOwedWakes') as typeof import('../services/taskOwedWakes');
 
 /**
  * Who made this board change, for the agent fan-out.
@@ -91,30 +93,38 @@ const { sendOwedWake } = require('../services/taskOwedWakes');
 // req.agentUser, and a bot on a cm_ user token rides the human branch of auth,
 // which names it as req.botCaller (F501). Either way it is held to the agent
 // rules on the board: the lease, the freshness hold, and an agent's wake.
-const callerBotMetadata = (req: any): { agentName?: string; instanceId?: string } | null => {
-  if (req.agentUser?._id) return req.agentUser.botMetadata || {};
-  if (req.user?.isBot) return req.user.botMetadata || {};
-  if (req.botCaller) return req.botCaller.botMetadata || {};
-  return null;
+type BotAccount = { username?: string; botMetadata?: { agentName?: string; instanceId?: string } };
+const callerBot = (req: any): BotAccount | null => {
+  if (req.agentUser?._id) return req.agentUser;
+  if (req.user?.isBot) return req.user;
+  return req.botCaller || null;
 };
 
 const actorOf = (req: any) => {
-  const botMeta = callerBotMetadata(req);
-  const isAgent = botMeta !== null;
+  const bot = callerBot(req);
+  const isAgent = bot !== null;
   // Identity, not just a user id. The self-skip downstream keys on
   // (agentName, instanceId) because `installedBy` means the agent on a
   // self-install and the HUMAN on a human-install — supplying only userId let a
   // human-installed agent fail to match its own install and wake itself.
   // Both agent tokens carry the same metadata: agentRuntimeAuth sets
   // `req.agentUser`, and a cm_ user token names the bot as `req.botCaller`.
-  const meta = botMeta || {};
+  // Named as its token, its install and its events name it (agentSeat): the
+  // account's own fields can leave the name or the instance out. An instance
+  // keeps the case it is stored in, which some reads still compare.
+  const seat = bot && agentSeat({ isBot: true, username: bot.username, botMetadata: bot.botMetadata });
+  const stored = bot?.botMetadata?.instanceId;
+  const instanceId = stored && stored.toLowerCase() === seat?.instanceId ? stored : seat?.instanceId;
   return {
     userId: req.userId || req.user?._id || req.user?.id || req.agentUser?._id,
     isAgent,
-    agentName: isAgent ? (meta.agentName || undefined) : undefined,
-    instanceId: isAgent ? (meta.instanceId || 'default') : undefined,
+    agentName: seat?.agentName,
+    instanceId: isAgent ? (instanceId || 'default') : undefined,
   };
 };
+
+/** What an agent reads when its change woke nobody yet because of the wake limit. A person's change is never held. */
+const heldFrom = async (req: any, wakes: Promise<unknown> | undefined) => (actorOf(req).isAgent ? heldAnswer(wakes) : {});
 
 interface AuthReq {
   userId?: string;
@@ -608,7 +618,12 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
       { $set: LIST_ROW_HISTORY },
       ...(reader ? [{ $set: LIST_ROW_WORDS }] : []),
       // An aggregation reads past the schema's `select: false` (F820).
-      { $unset: ['claimDeliveries', 'claimNumbered', 'claimEnded', 'claimCopies', 'owedWakes', 'authorship', 'offerId', ...(reader ? [] : ['replacedWords'])] },
+      {
+        $unset: [
+          'claimDeliveries', 'claimNumbered', 'claimEnded', 'claimCopies', 'owedWakes', 'firstAgentWakeAt', 'firstAgentWakeFor',
+          'authorship', 'offerId', ...(reader ? [] : ['replacedWords']),
+        ],
+      },
     ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.
@@ -788,14 +803,16 @@ router.post('/:podId', rateLimit({
           if (!reopened) return res.status(409).json({ error: 'Task changed concurrently; retry' });
           const reopenedObj = reopened.toObject();
           emitTaskUpdated(podId, reopenedObj, 'updated');
-          sendOwedWake(podId, reopenedObj, owed);
+          const wakes = sendNow(podId, reopenedObj, owed);
           // `alreadyExists: true`, because it does: this request did not create
           // a row, it reopened one. It used to answer `false`, and
           // `alreadyExists` is the field a caller branches on to decide whether
           // its create landed — so a caller concluded it had created a task
           // while holding a different task's row (TASK-063). `reopened` carries
           // what happened instead.
-          return res.json({ task: await writeRow(req, access, reopenedObj), alreadyExists: true, reopened: true });
+          return res.json({
+            task: await writeRow(req, access, reopenedObj), alreadyExists: true, reopened: true, ...await heldFrom(req, wakes),
+          });
         }
         return res.json({ task: await writeRow(req, access, existing), alreadyExists: true });
       }
@@ -870,8 +887,8 @@ router.post('/:podId', rateLimit({
       return res.json({ task: await writeRow(req, access, existing), alreadyExists: true });
     }
     emitTaskUpdated(podId, task, 'created');
-    sendOwedWake(podId, task, owed);
-    return res.status(201).json({ task: await writeRow(req, access, task) });
+    const wakes = sendNow(podId, task, owed);
+    return res.status(201).json({ task: await writeRow(req, access, task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks error:', err);
@@ -987,10 +1004,10 @@ const liveLeaseHolder = (
 };
 
 // Seats hold leases; people do not, so only a seat is ever refused. A seat is
-// an agent on either of its tokens (callerBotMetadata, F501), or an outside
+// an agent on either of its tokens (callerBot, F501), or an outside
 // assignee whatever token it holds (F127), since a person may override a lease.
 const isSeatCaller = (req: AuthReq): boolean => (
-  callerBotMetadata(req) !== null || Boolean(req.outsideAssigneeCaller)
+  callerBot(req) !== null || Boolean(req.outsideAssigneeCaller)
 );
 
 type LeaseCheck = { refusal: Record<string, unknown> | null; overridesHolder: string | null };
@@ -1530,7 +1547,7 @@ const claimantOf = async (req: AuthReq): Promise<TaskClaimant> => {
   };
 };
 
-type TaskClaimResult = { status: 200; task: unknown } | { status: number; body: Record<string, unknown> };
+type TaskClaimResult = { status: 200; task: unknown; wakes?: Promise<unknown> } | { status: number; body: Record<string, unknown> };
 
 /**
  * F822: the answer to an agent claiming a row whose dependency isn't finished.
@@ -1802,8 +1819,9 @@ const claimTaskAs = async (
       leaseUntil: task.claimExpiresAt,
       renewal: preClaim?.status === 'claimed' && preClaim.claimedBy === claimedBy,
     });
+    let wakes: Promise<unknown> | undefined;
     if (owed) {
-      sendOwedWake(podId, task, owed);
+      wakes = sendNow(podId, task, owed);
       const { actorUser } = claimant;
       const actorName = actorUser?.isBot
         ? resolveAgentDisplayLabel(actorUser, author)
@@ -1821,7 +1839,7 @@ const claimTaskAs = async (
         taskId: String(task.taskId || taskId),
       }).catch((error: Error) => console.warn('[tasks] system action line failed:', error.message));
     }
-    return { status: 200, task };
+    return { status: 200, task, wakes };
 };
 
 router.post('/:podId/:taskId/claim', rateLimit({
@@ -1856,7 +1874,7 @@ router.post('/:podId/:taskId/claim', rateLimit({
       copy: copyOf(req.header?.(COPY_HEADER)),
     });
     if ('body' in result) return res.status(result.status).json(result.body);
-    return res.json({ task: await writeRow(req, access, result.task) });
+    return res.json({ task: await writeRow(req, access, result.task), ...await heldFrom(req, result.wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/claim error:', err);
@@ -1963,8 +1981,8 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     await onTaskClosed(task);
     await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    sendOwedWake(podId, task, owed);
-    return res.json({ task: await writeRow(req, access, task) });
+    const wakes = sendNow(podId, task, owed);
+    return res.json({ task: await writeRow(req, access, task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/complete error:', err);
@@ -2261,7 +2279,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     }
     await recordTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    sendOwedWake(podId, task, owed);
+    const wakes = sendNow(podId, task, owed);
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
@@ -2295,6 +2313,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
       } : {}),
       task: await writeRow(req, access, task),
       leaseRenewed,
+      ...await heldFrom(req, wakes),
     });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
@@ -2608,8 +2627,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     }
     if (released || (fieldUpdates.status !== undefined && fieldUpdates.status !== 'blocked')) await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    sendOwedWake(podId, task, change.owed);
-    return res.json({ task: await writeRow(req, access, task) });
+    const wakes = sendNow(podId, task, change.owed);
+    return res.json({ task: await writeRow(req, access, task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('PATCH /tasks error:', err);

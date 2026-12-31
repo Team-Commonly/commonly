@@ -13,6 +13,7 @@ const ROOM_NOTICE_ACTIONS: ReadonlySet<unknown> = new Set([
   'agent-not-connected',
   'agent-needs-new-key',
   'mention-unanswered',
+  'agents-waiting',
 ]);
 
 export const isRoomNotice = (row: Record<string, unknown>): boolean => {

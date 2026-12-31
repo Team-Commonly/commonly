@@ -28,6 +28,7 @@ const User = require('../models/User');
 const { validatePodParent } = require('../services/podParentService');
 const { mirrorMemberAdded, mirrorMemberRemoved } = require('../services/pgMirrorWrite');
 const roomGrantService = require('../services/roomGrantService');
+const { dropHeldOnLeaving } = require('../services/heldWakeService');
 const attentionItemService = require('../services/attentionItemService');
 // Add PGPod at the top level if it's available
 let PGPod: any;
@@ -897,6 +898,7 @@ exports.leavePod = async (req: any, res: any) => {
     await mirrorMemberRemoved(String(pod._id), String(req.userId));
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(req.userId) });
+    await dropHeldOnLeaving(pod._id, req.userId);
     await leaveUnviewablePodRooms(String(req.userId));
     await recheckDirectChatViewers({ agentIds: [String(req.userId)], podIds: [String(pod._id)] });
     // F675: a pending card that waited on them now waits on someone else, who
@@ -985,6 +987,7 @@ exports.removeMember = async (req: any, res: any) => {
     }
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(removedMember) });
+    await dropHeldOnLeaving(pod._id, removedMember);
     await leaveUnviewablePodRooms(memberId.toString());
     await recheckDirectChatViewers({ agentIds: [String(removedMember)], podIds: [String(pod._id)] });
     // F675: as on leave, the cards that waited on them are re-asked.

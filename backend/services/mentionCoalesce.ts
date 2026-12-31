@@ -38,7 +38,7 @@ const asText = (value: unknown): string => (typeof value === 'string' ? value : 
  * stranger's chosen text would otherwise sit inside a frame on someone else's
  * message. Same rule as refusedItemRef in cli/src/lib/content-refusal.js.
  */
-const asHandle = (value: unknown): string => (
+export const asHandle = (value: unknown): string => (
   asText(value).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || 'unknown'
 );
 
@@ -142,28 +142,124 @@ export const carriesMessage = (payload: Payload | undefined, messageId: unknown)
 );
 
 /**
- * The payload a turn reads. Joined messages render at delivery, so a row
- * holds structured entries and every delivery path shows the same text.
- * `rawContent` grows too: programs read it instead of `content` (F109), and a
- * message they cannot see would be a lost mention.
+ * What a row can carry besides messages, once held wakes go out as one
+ * (heldWakeService). It sits in the same list so that everything that reads who
+ * wrote a turn's text sees its author too.
  */
-export const withCoalesced = (payload: Payload | undefined): Payload | undefined => {
-  const entries = entriesOf(payload);
-  if (!payload || entries.length === 0) return payload;
-  const lead = entries.length === 1
+export const heldEntry = (kind: 'task' | 'question', fields: {
+  userId: unknown; username: unknown; createdAt: unknown; rawContent: string; taskId?: unknown; requestId?: unknown;
+}): Payload => ({ kind, ...fields, userId: String(fields.userId), notAnAsk: true });
+
+/**
+ * A joined entry whose text doesn't fit in the wake (heldWakeService). Who
+ * wrote it and where stay, for everything that reads who is behind a turn. The
+ * agent is told to read it, so it doesn't count as read (agentSendFreshness).
+ */
+export const withoutText = ({ handoffCue: _cue, ...entry }: Payload): Payload => ({ ...entry, rawContent: '', textLeftOut: true });
+
+const utcMinute = (at: unknown): string => {
+  const time = new Date(at as string | Date);
+  return Number.isNaN(time.getTime()) ? '' : time.toISOString().slice(0, 16).replace('T', ' ');
+};
+
+const sentText = (times: string[]): string => {
+  if (!times.length) return '';
+  const [first, last] = [times[0], times[times.length - 1]];
+  return first === last ? `, sent at ${first} UTC` : `, sent between ${first} and ${last} UTC`;
+};
+
+/** Names in a line about what was left out. Past this many it says how many more. */
+const NAMED_LEFT_OUT = 20;
+const listed = (names: string[]): string => {
+  const more = names.length - NAMED_LEFT_OUT;
+  return `${names.slice(0, NAMED_LEFT_OUT).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+};
+
+/** Tells the agent what else is waiting for it, and where it can read that. */
+const leftOutText = (entries: Payload[]): string[] => {
+  const tasks = entries.filter((entry) => entry.kind === 'task');
+  // Oldest first, so the agent knows where to read on from.
+  const messages = entries.filter((entry) => !entry.kind)
+    .map((entry) => ({ entry, sent: utcMinute(entry.createdAt) }))
+    .sort((a, b) => a.sent.localeCompare(b.sent));
+  const lines: string[] = [];
+  if (messages.length) {
+    const one = messages.length === 1;
+    const from = listed([...new Set(messages.map(({ entry }) => `@${asHandle(entry.username)}`))]);
+    lines.push(`[${messages.length} more ${one ? 'message' : 'messages'} for you here did not fit in this turn: from ${from}`
+      + `${sentText(messages.map(({ sent }) => sent).filter(Boolean))}. `
+      + `${one ? 'It is' : 'The first is'} message ${asText(messages[0].entry.messageId)}. Nothing else will wake you for `
+      + `${one ? 'it' : 'them'}. Read the pod's messages from there on before you answer.]`);
+  }
+  if (tasks.length) {
+    lines.push(`[${tasks.length} more ${tasks.length === 1 ? 'change' : 'changes'} on the task board did not fit in this turn: `
+      + `${listed(tasks.map((entry) => asText(entry.taskId)).filter(Boolean))}. Look at the board.]`);
+  }
+  return lines;
+};
+
+const entryText = (entry: Payload): string => {
+  if (entry.kind === 'task') return `[On the task board] ${asText(entry.rawContent)}`;
+  if (entry.kind === 'question') {
+    return [
+      `[@${asHandle(entry.username)} asks you privately. Answer by calling commonly_respond_to_ask with requestId `
+        + `${JSON.stringify(String(entry.requestId))}. Don't answer it in the pod or in your final response.]`,
+      asText(entry.rawContent),
+    ].join('\n');
+  }
+  // Absent when it is where the row's own message is.
+  const thread = entry.threadRootId ? `, in the thread under message ${asHandle(String(entry.threadRootId))}` : '';
+  const place = entry.threadRootId === null ? ', in the pod and not in a thread' : thread;
+  return [
+    `[From @${asHandle(entry.username)}, message ${asText(entry.messageId)}${place}]`,
+    ...(entry.handoffCue ? [asText(entry.handoffCue)] : []),
+    asText(entry.rawContent),
+  ].join('\n');
+};
+
+const joinedLead = (entries: Payload[]): string => {
+  if (entries.some((entry) => entry.kind)) {
+    return `[${entries.length === 1 ? 'One more thing was' : `${entries.length} more things were`} waiting for you here, `
+      + `so ${entries.length === 1 ? 'it is' : 'they are'} part of this turn. Look at each one on its own.]`;
+  }
+  return entries.length === 1
     ? '[One more message for you here arrived before this turn started, so it is part of this turn. '
       + 'Read it with the message above and answer both. It may ask something different.]'
     : `[${entries.length} more messages for you here arrived before this turn started, so they are part of `
       + 'this turn. Read them with the message above and answer all of them. They may ask different things.]';
-  const blocks = entries.map((entry) => [
-    `[From @${asHandle(entry.username)}, message ${asText(entry.messageId)}]`,
-    ...(entry.handoffCue ? [asText(entry.handoffCue)] : []),
-    asText(entry.rawContent),
-  ].join('\n'));
+};
+
+/** A held wake goes out late, and the agent can't tell from its text. */
+const heldFrame = (since: unknown): string => (
+  `[This has waited since ${asText(since).slice(0, 16).replace('T', ' ')} UTC, because agents had woken each other too `
+  + 'often here. Things may have changed since. Look at where it stands now before you act on it.]'
+);
+
+/**
+ * The payload a turn reads. Joined messages render at delivery, so a row
+ * holds structured entries and every delivery path shows the same text.
+ * `rawContent` grows too: programs read it instead of `content` (F109), and a
+ * message they cannot see would be a lost mention. A private question is read
+ * from `question`.
+ */
+export const withCoalesced = (payload: Payload | undefined): Payload | undefined => {
+  const entries = entriesOf(payload);
+  if (!payload || (entries.length === 0 && !payload.heldSince)) return payload;
+  const whole = entries.filter((entry) => !entry.textLeftOut);
+  const joined = [
+    ...(whole.length ? [joinedLead(whole), ...whole.map(entryText)] : []),
+    ...leftOutText(entries.filter((entry) => entry.textLeftOut)),
+  ];
+  const frame = payload.heldSince ? [heldFrame(payload.heldSince)] : [];
+  const shown = (text: unknown) => [...frame, asText(text), ...joined].join('\n\n');
   return {
     ...payload,
-    content: [`${asText(payload.content)}`, lead, ...blocks].join('\n\n'),
-    rawContent: [asText(payload.rawContent), ...entries.map((entry) => asText(entry.rawContent))].join('\n\n'),
+    content: shown(payload.content ?? payload.question),
+    ...(typeof payload.question === 'string' ? { question: shown(payload.question) } : {}),
+    ...(whole.length ? {
+      rawContent: [asText(payload.rawContent ?? payload.question ?? payload.content), ...whole.map((entry) => asText(entry.rawContent))]
+        .join('\n\n'),
+    } : {}),
   };
 };
 

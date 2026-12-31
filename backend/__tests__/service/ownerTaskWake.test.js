@@ -16,6 +16,21 @@ jest.mock('express-rate-limit', () => {
   return Object.assign(pass, actual, { default: pass, rateLimit: pass });
 });
 
+// This file has no Postgres, but for the counts of agents waking one another:
+// their shipped table, on pg-mem. A repository call takes its pool before it
+// waits for anything, so nothing else ever sees this one.
+const mockCounts = {};
+jest.mock('../../repositories/agentWakeLimitRepository', () => {
+  const actual = jest.requireActual('../../repositories/agentWakeLimitRepository');
+  const db = jest.requireActual('../../config/db-pg');
+  const counted = (run) => (...args) => {
+    const none = db.pool;
+    db.pool = mockCounts.pool;
+    try { return run(...args); } finally { db.pool = none; }
+  };
+  return Object.fromEntries(Object.entries(actual).map(([name, run]) => [name, counted(run)]));
+});
+
 // The real fan-out, kept so a test can wait for it: the routes don't.
 const mockFanOut = [];
 jest.mock('../../services/taskEventService', () => {
@@ -32,9 +47,11 @@ jest.mock('../../services/taskEventService', () => {
 const settled = async () => { while (mockFanOut.length) await mockFanOut.shift(); };
 
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const mongoose = require('mongoose');
+const { newDb } = require('pg-mem');
 const express = require('express');
 const request = require('supertest');
 const {
@@ -49,11 +66,13 @@ const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const SchedulerHeartbeatLease = require('../../models/SchedulerHeartbeatLease');
 const taskEvents = require('../../services/taskEventService');
+const wakeLimitRows = require('../../repositories/agentWakeLimitRepository');
 const AgentEventService = require('../../services/agentEventService');
 const { sendDueWakes, sendOwedWake } = require('../../services/taskOwedWakes');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
 const ownerTaskWakes = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
+const { runHeldWakePass } = require('../../services/heldWakePassService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
 const { notifyLeaseWarning } = taskEvents;
@@ -171,6 +190,8 @@ const refuse = (event, reason = 'account-not-owner') => request(app)
 beforeAll(async () => {
   await setupMongoDb();
   await Promise.all([Task.init(), AgentEvent.init()]);
+  mockCounts.pool = new (newDb().adapters.createPg().Pool)();
+  await mockCounts.pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0052_agent_wake_limits.sql'), 'utf8'));
   app = express();
   app.use(express.json());
   app.use('/api/registry', require('../../routes/registry'));
@@ -309,6 +330,43 @@ describe('a task the owner wrote for their agent', () => {
     await edit(as(ben), first, { status: 'pending' });
     await edit(as(ben), first, { status: 'done' });
     expect(started(await poll())).toHaveLength(0);
+  });
+
+  describe("whose dependency the owner's other agent finishes over the limit on agents waking one another", () => {
+    beforeEach(() => { process.env.AGENT_WAKES_PER_PAIR = '1'; });
+    afterEach(() => { delete process.env.AGENT_WAKES_PER_PAIR; });
+    // Every wait is over, and what was held goes out.
+    const waitsEnd = async () => {
+      const { rev, state } = await wakeLimitRows.findRow(String(pod._id));
+      const pairs = state.pairs.map((pair) => ({ ...pair, until: new Date(0), recent: [] }));
+      expect(await wakeLimitRows.saveRow(String(pod._id), rev, { ...state, pairs })).toBe(true);
+      return (await runHeldWakePass()).sent;
+    };
+
+    it('waits, says so to that agent, and then starts once for all of them', async () => {
+      const waits = [];
+      for (const title of ['Order the keys', 'Order the lock', 'Order the door']) {
+        const dep = await create(asSeat(otherToken), { title, assignee: undefined });
+        waits.push({ dep, task: await create(as(ana), { title: `After: ${title}`, dep: dep.taskId }) });
+      }
+      await clear();
+      await wakeLimitRows.deleteForPod(String(pod._id));
+      const finish = async ({ dep }) => (await request(app).post(`${board()}/${dep.taskId}/complete`)
+        .set(asSeat(otherToken)).send({}).expect(200)).body;
+      expect((await finish(waits[0])).held).toBeUndefined();
+      expect(started(await poll())).toHaveLength(1);
+      await AgentEvent.deleteMany({});
+      for (const wait of waits.slice(1)) {
+        expect((await finish(wait)).held).toEqual([expect.objectContaining({ code: 'WAKE_HELD', handle: 'nova' })]);
+      }
+      expect(await poll()).toEqual([]);
+      expect(await waitsEnd()).toBe(1);
+      const [event, ...more] = await poll();
+      expect([event.verdict, more]).toEqual(['run', []]);
+      expect(event.text).toContain('[This has waited since ');
+      expect(event.text).toContain('ana, your owner, has work for you');
+      for (const { task } of waits.slice(1)) expect(event.text).toContain(`${task.taskId}: ${task.title}`);
+    });
   });
 
   it('starts it when a claim it took back with a note runs out', async () => {

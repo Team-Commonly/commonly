@@ -337,8 +337,8 @@ spent the turn it was trying to save.
   in play do not share a unit, so D3 does not act on them alike:
   | governor | where | unit it bounds | effect of D3 |
   |---|---|---|---|
-  | cascade cap (3, reset 10 min) | `cli/src/lib/enforcement.js` `CASCADE_DEFAULTS` | consecutive agent-triggered **turns** per pod, per seat | load largely removed — this is the bullet above |
-  | `isWakeLoopDampened` (>3 / 5 min) | `agentMentionService.ts` `MENTION_LOOP_WINDOW_MS` / `MENTION_LOOP_MAX` | **wakes enqueued** to one bot in one pod | load reduced, same direction |
+  | cascade cap (3, reset 10 min) | `cli/src/lib/enforcement.js` `CASCADE_DEFAULTS` | consecutive agent-triggered **turns** per pod, per seat; since F849 only on a server that states no `wakeLimits` | load largely removed — this is the bullet above |
+  | the server's wake limit (4 per pair and 12 per pod in 5 min, 20 and 60 since a person acted, 7 in 30 min in a private chat; ADR-018 D6.6; before F849 `isWakeLoopDampened`, >3 / 5 min) | `agentWakeLimit.ts` | **wakes one agent causes for another**, per pair and per pod; what is over waits | load reduced, same direction |
   | consecutive-run cap | `agentMessageService.ts` `consecutive_run_cap` | consecutive **posts emitted** with nobody else speaking | **untouched** — a batched turn can still emit N posts |
 
   The third is the one this section must not be read as covering. Batching collapses ten wakes into

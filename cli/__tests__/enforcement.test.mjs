@@ -544,6 +544,125 @@ describe('createClaimKeeper', () => {
     expect(keeper.isLost()).toBe(false);
   });
 
+  // A computer that slept in the middle of a turn: the timer never fired, and the
+  // lease ran out long ago.
+  describe('asked whether the message is still ours before posting', () => {
+    const at = (post) => {
+      const clock = { ms: 0 };
+      const log = jest.fn();
+      const keeper = createClaimKeeper({ post }, keeperOpts({ now: () => clock.ms, log }));
+      return { clock, keeper, log };
+    };
+
+    test('a renewal is overdue and somebody else has it: lost, and it says to whom', async () => {
+      const post = jest.fn()
+        .mockResolvedValueOnce({ claimed: true })
+        .mockResolvedValueOnce({ claimed: false, claimedBy: 'nova' });
+      const { clock, keeper, log } = at(post);
+      await keeper.acquire();
+      clock.ms = 10 * 60_000;
+      expect(await keeper.lostNow()).toBe(true);
+      expect(keeper.getHolder()).toBe('nova');
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('lost mid-turn to nova'));
+      expect(await keeper.lostNow()).toBe(true);
+      expect(post).toHaveBeenCalledTimes(2);
+    });
+
+    test('a renewal is overdue and nobody took it: ours again, for another lease', async () => {
+      const post = jest.fn().mockResolvedValue({ claimed: true });
+      const { clock, keeper } = at(post);
+      await keeper.acquire();
+      clock.ms = 10 * 60_000;
+      expect(await keeper.lostNow()).toBe(false);
+      expect(await keeper.lostNow()).toBe(false);
+      expect(post).toHaveBeenCalledTimes(2);
+    });
+
+    test('the timer\'s renewal is still out: it waits for that answer and asks nothing itself', async () => {
+      let tick;
+      let answer;
+      const post = jest.fn()
+        .mockResolvedValueOnce({ claimed: true })
+        .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const clock = { ms: 0 };
+      const keeper = createClaimKeeper({ post }, keeperOpts({
+        now: () => clock.ms, setIntervalImpl: (fn) => { tick = fn; return 42; },
+      }));
+      await keeper.acquire();
+      keeper.startRenewal();
+      clock.ms = 10 * 60_000;
+      tick();
+      const lost = keeper.lostNow();
+      answer({ claimed: false, claimedBy: 'nova' });
+      expect(await lost).toBe(true);
+      expect(post).toHaveBeenCalledTimes(2);
+    });
+
+    test('the answer it waited for is from before the computer slept: it asks again', async () => {
+      let tick;
+      let answer;
+      const post = jest.fn()
+        .mockResolvedValueOnce({ claimed: true })
+        .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+        .mockResolvedValueOnce({ claimed: false, claimedBy: 'nova' });
+      const clock = { ms: 0 };
+      const keeper = createClaimKeeper({ post }, keeperOpts({
+        now: () => clock.ms, setIntervalImpl: (fn) => { tick = fn; return 42; },
+      }));
+      await keeper.acquire();
+      keeper.startRenewal();
+      clock.ms = 45_000;
+      tick();
+      clock.ms = 10 * 60_000;
+      const lost = keeper.lostNow();
+      answer({ claimed: true });
+      expect(await lost).toBe(true);
+      expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    test('the computer sleeps before its own question is answered: it asks again', async () => {
+      let sleep;
+      const post = jest.fn()
+        .mockResolvedValueOnce({ claimed: true })
+        .mockImplementationOnce(async () => { sleep(); return { claimed: true }; })
+        .mockResolvedValueOnce({ claimed: false, claimedBy: 'nova' });
+      const { clock, keeper } = at(post);
+      sleep = () => { clock.ms = 20 * 60_000; };
+      await keeper.acquire();
+      clock.ms = 10 * 60_000;
+      expect(await keeper.lostNow()).toBe(true);
+      expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    test('no renewal is overdue: nothing is asked', async () => {
+      const post = jest.fn().mockResolvedValue({ claimed: true });
+      const { clock, keeper } = at(post);
+      await keeper.acquire();
+      clock.ms = 45_000;
+      expect(await keeper.lostNow()).toBe(false);
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+
+    test('the server can\'t be asked: the reply still goes out', async () => {
+      const post = jest.fn().mockResolvedValueOnce({ claimed: true }).mockRejectedValue(new Error('ECONNRESET'));
+      const { clock, keeper } = at(post);
+      await keeper.acquire();
+      clock.ms = 10 * 60_000;
+      expect(await keeper.lostNow()).toBe(false);
+      // Tried twice, not for ever.
+      expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    test('it never held the message: nothing is asked', async () => {
+      const post = jest.fn().mockRejectedValue(new Error('Not found'));
+      const { clock, keeper } = at(post);
+      await keeper.acquire();
+      clock.ms = 10 * 60_000;
+      expect(await keeper.lostNow()).toBe(false);
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('release DELETEs only a held, un-lost claim; misses are swallowed', async () => {
     const post = jest.fn().mockResolvedValue({ claimed: true });
     const del = jest.fn().mockRejectedValue(new Error('gone'));

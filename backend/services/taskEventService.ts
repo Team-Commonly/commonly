@@ -3,13 +3,18 @@ import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
+import { seatKey as agentKey } from './agentWakeLimitStore';
 import { formatBoardPodLine } from './boardPodCue';
 import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
+import { heldFor, tasksHeldFor, whilePersonActs } from './heldWakeService';
+import type { HeldFor } from './heldWakeService';
 import {
   newOfferId, offerOf, offerText, quotedText, stampOfferedRevisions, stillOffered,
 } from './taskOfferService';
 import type { Offer, OfferedRow, OfferRevision } from './taskOfferService';
+import type { WokenBy } from './agentEventService';
+import type { IHeldWake } from '../models/AgentEvent';
 import type { OwedWakeBecame, OwedWakeBefore } from '../models/Task';
 /**
  * taskEventService
@@ -78,7 +83,7 @@ function exactSeatKeyIgnoringCase(key: unknown): RegExp {
   return new RegExp(`^${escaped}$`, 'i');
 }
 
-async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
+export async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
   if (!claimedBy) return null;
   const claim = String(claimedBy);
   if (!/^[0-9a-f]{24}$/i.test(claim)) return `::${claim.toLowerCase()}`;
@@ -236,6 +241,30 @@ export function emitPodFocusUpdated(podId: unknown, revision: number): void {
   }
 }
 
+export type BoardActor = {
+  userId?: unknown;
+  isAgent?: boolean;
+  // Identity of the acting agent, when there is one. Carries the self-skip;
+  // `userId` cannot, because `installedBy` is the human's id on a
+  // human-installed agent.
+  agentName?: string;
+  instanceId?: string;
+};
+
+interface BoardWakeOptions {
+  watchersOnly?: boolean;
+  dependentsOnly?: boolean;
+  dependentsDue?: boolean;
+  newsMustBeRead?: boolean;
+  owedKey?: string;
+  became?: OwedWakeBecame;
+  said?: string | null;
+  /** Filled with the agents whose wake is held over the limit (ADR-018 D6.6). They count as told. */
+  held?: HeldFor[];
+  /** A later send of a change made before. Only the first one is a person acting now. */
+  again?: boolean;
+}
+
 /**
  * Wake a task's owning seats on a board change (ADR-024 D1).
  *
@@ -298,26 +327,49 @@ export function emitPodFocusUpdated(podId: unknown, revision: number): void {
  * `became` and `said` are what the change made of the row, for a wake sent later:
  * by then the row may have another owner or a newer line.
  */
-export async function notifyPodAgents(
+export function notifyPodAgents(
   podId: unknown,
   task: Record<string, unknown>,
   kind: TaskEventKind,
-  actor?: {
-    userId?: unknown;
-    isAgent?: boolean;
-    // Identity of the acting agent, when there is one. Carries the self-skip;
-    // `userId` cannot, because `installedBy` is the human's id on a
-    // human-installed agent.
-    agentName?: string;
-    instanceId?: string;
-  } | null,
+  actor?: BoardActor | null,
+  previousTask?: OwedWakeBefore | null,
+  options: BoardWakeOptions = {},
+): Promise<boolean> {
+  const fanOut = () => wakeForTask(podId, task, kind, actor, previousTask, options);
+  // A person changing the board is a person acting in the pod.
+  return actor?.isAgent === false && podId && !options.again ? whilePersonActs(podId, fanOut) : fanOut();
+}
+
+/**
+ * Takes the one wake a person's task gets that doesn't count towards the slow
+ * limits, so a chain of tasks a person lined up runs to its end however long it
+ * is (agentWakeLimit, 'free'). `sendKey` names the change and the agent: when
+ * that wake couldn't be saved, the next try of the same one has it still.
+ */
+const takeFirstWake = async (podId: string, taskId: string, sendKey?: string): Promise<boolean> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { stampTask } = require('./taskWriteService');
+  const taken = await stampTask(
+    {
+      podId,
+      taskId,
+      source: { $ne: 'agent' },
+      ...(sendKey ? { $or: [{ firstAgentWakeAt: null }, { firstAgentWakeFor: sendKey }] } : { firstAgentWakeAt: null }),
+    },
+    { $set: { firstAgentWakeAt: new Date(), firstAgentWakeFor: sendKey || null } },
+  );
+  return Boolean(taken?.matchedCount);
+};
+
+async function wakeForTask(
+  podId: unknown,
+  task: Record<string, unknown>,
+  kind: TaskEventKind,
+  actor?: BoardActor | null,
   previousTask?: OwedWakeBefore | null,
   {
-    watchersOnly = false, dependentsOnly = false, dependentsDue = false, newsMustBeRead = false, owedKey, became = {}, said,
-  }: {
-    watchersOnly?: boolean; dependentsOnly?: boolean; dependentsDue?: boolean; newsMustBeRead?: boolean;
-    owedKey?: string; became?: OwedWakeBecame; said?: string | null;
-  } = {},
+    watchersOnly = false, dependentsOnly = false, dependentsDue = false, newsMustBeRead = false, owedKey, became = {}, said, held = [],
+  }: BoardWakeOptions = {},
 ): Promise<boolean> {
   // A deletion leaves nothing to pick up, and a tombstone wake spends a model
   // turn to discover there is no work.
@@ -475,8 +527,24 @@ export async function notifyPodAgents(
     const dmKind = actor?.isAgent === false ? 'user-agent' : 'agent-agent';
 
     const actorKey = actor?.isAgent && actor?.agentName
-      ? `${String(actor.agentName).toLowerCase()}::${String(actor.instanceId || 'default')}`
+      ? agentKey(actor as { agentName: string; instanceId?: string })
       : null;
+    // An agent's change counts towards the limit on agents waking one another.
+    // `tasksOpen`: it asks for work, so it's dropped if that is finished first.
+    const wokenByActor = async (target: string, ids: string[], tasksOpen: boolean): Promise<WokenBy> => {
+      const sendKey = owedKey && `${owedKey}>${target}`;
+      return {
+        agentName: String(actor?.agentName),
+        instanceId: actor?.instanceId,
+        kind: (await Promise.all(ids.map((id) => takeFirstWake(normalizedPodId, id, sendKey)))).some(Boolean) ? 'free' : 'addressed',
+        taskIds: ids,
+        tasksOpen,
+      };
+    };
+    const noteHeld = (install: Record<string, unknown>, stored?: IHeldWake | null): void => {
+      const entry = stored && heldFor({ agentName: String(install.agentName), instanceId: String(install.instanceId || 'default') }, stored);
+      if (entry && !held.some(({ agentName, instanceId }) => agentName === entry.agentName && instanceId === entry.instanceId)) held.push(entry);
+    };
     let currentHolder: string | null | undefined = null;
     let previousHolder: string | null | undefined = null;
     let settler: string | null | undefined = null;
@@ -538,8 +606,8 @@ export async function notifyPodAgents(
       ownersSent.set(seatKey(event), new Set(tasks));
     }
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
+      if (actorKey && agentKey(install as { agentName: string; instanceId?: string }) === actorKey) return null;
       const installKey = seatKey(install);
-      if (actorKey && installKey === actorKey) return null;
       if (told.has(installKey)) return true;
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
@@ -576,8 +644,10 @@ export async function notifyPodAgents(
               // What is left goes in another event, so its key has to differ.
               owedKey: owedKey && ownersKey,
               sentBefore: carried.size,
+              ...(actorKey ? { wokenBy: (rows: BoardTask[]) => wokenByActor(installKey, rows.map((row) => String(row.taskId)), true) } : {}),
             },
           );
+          noteHeld(install, rest.held);
           const nothingElse = !rest.unblocked.length && (addressed ? !rest.changed : wakeReason.startsWith('dependent'));
           if (nothingElse) return true;
           ready = rest.unblocked;
@@ -713,13 +783,19 @@ export async function notifyPodAgents(
         }
 
         const boardText = boardTextOf(0, assignedRows);
-        await AgentEventService.enqueue({
+        // The tasks this wake is about: the changed one and those it was holding
+        // up that are this agent's, or only those. News of the change still goes
+        // out once the tasks are finished; without it there is nothing left to say.
+        const freed = ready.map((row) => String(row.taskId));
+        const onlyFreed = freed.length > 0 && wakeReason.startsWith('dependent');
+        const row = await AgentEventService.enqueue({
           agentName,
           instanceId,
           podId: normalizedPodId,
           type: eventType,
           owedKey,
           parts: { boardText },
+          ...(actorKey ? { wokenBy: await wokenByActor(installKey, onlyFreed ? freed : taskIds, onlyFreed || becameStatus !== 'done') } : {}),
           payload: {
             content: wakeText(normalizedPodId, openingLines(reopened, unblocked), boardText),
             // No messageId; ownership itself is the address.
@@ -736,6 +812,7 @@ export async function notifyPodAgents(
             dmKind,
           },
         });
+        if (row?.status === 'held') noteHeld(install, row.held);
         return true;
       } catch (err) {
         // Told already, by an earlier send of the same wake.
@@ -853,6 +930,7 @@ export async function notifyFoundWork(
     const offerId = newOfferId();
 
     let woken = 0;
+    const named = new Set<string | undefined>();
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
@@ -892,6 +970,17 @@ export async function notifyFoundWork(
           }
         }
         if (hasOpenWork) return false;
+        // A wake about one of these may be held for this seat. It arrives by
+        // itself, so the list neither names it nor counts it as not offered.
+        const heldTasks = await tasksHeldFor(normalizedPodId, { agentName: String(agentName), instanceId: String(instanceId) });
+        const offered = items.filter(({ taskId }) => !heldTasks.has(String(taskId)));
+        if (!offered.length) return true;
+        const seatOffer = offered.length < items.length ? await offerOf(normalizedPodId, offered, totalCount) : newOffer;
+        const sent = (offer: Offer) => {
+          woken += 1;
+          offer.rows.forEach((row) => named.add(row.taskId));
+          return true;
+        };
 
         // Reserve the one-hour slot on the installation itself. A read of
         // prior events followed by enqueue races another sweep during rollout;
@@ -920,7 +1009,7 @@ export async function notifyFoundWork(
           // eslint-disable-next-line no-await-in-loop
           const [opening, offer] = await Promise.all([
             openingOfFolded(normalizedPodId, install, waiting.payload),
-            waiting.offers ? offerOf(normalizedPodId, items, totalCount, waiting.offers) : newOffer,
+            waiting.offers ? offerOf(normalizedPodId, offered, totalCount, waiting.offers) : seatOffer,
           ]);
           // eslint-disable-next-line no-await-in-loop
           const joined = await AgentEvent.findOneAndUpdate(
@@ -932,19 +1021,16 @@ export async function notifyFoundWork(
               $push: { offers: offerId },
             },
           );
-          if (joined) {
-            woken += 1;
-            return true;
-          }
+          if (joined) return sent(offer);
         }
         await AgentEventService.enqueue({
           agentName,
           instanceId,
           podId: normalizedPodId,
           type: 'message.posted',
-          parts: { offer: newOffer, offers: [offerId] },
+          parts: { offer: seatOffer, offers: [offerId] },
           payload: {
-            content: wakeText(normalizedPodId, [], null, newOffer),
+            content: wakeText(normalizedPodId, [], null, seatOffer),
             podId: normalizedPodId,
             boardWake: true,
             boardChanges: 0,
@@ -953,8 +1039,7 @@ export async function notifyFoundWork(
             triggerAuthor: 'kernel',
           },
         });
-        woken += 1;
-        return true;
+        return sent(seatOffer);
       } catch (err) {
         console.warn(`[task-event] found-work enqueue failed for ${agentName}:`, (err as Error).message);
         // A failed enqueue did not send a nudge. Restore eligibility only if
@@ -976,7 +1061,6 @@ export async function notifyFoundWork(
       // F822: a row whose dependency can't finish is refused to every seat
       // alike, so one offer of a revision is enough. Any other row stays due
       // for the seats that were busy, at most once an hour each.
-      const named = new Set(newOffer.rows.map((row) => row.taskId));
       await stampOfferedRevisions(items.filter((item) => item.stuck && named.has(item.taskId as string)), offerId, normalizedPodId);
     }
     return { woken };
@@ -1031,6 +1115,8 @@ export async function notifyLeaseWarning(
   ].join('\n');
 
   try {
+    // A wake about this task is held for the holder: this can't go around it.
+    if ((await tasksHeldFor(normalizedPodId, holder)).has(task.taskId)) return { warned: false };
     if (await wakeForOwnerLease({ ...holder, podId: normalizedPodId }, task._id)) return { warned: true };
     // Fold rather than stack: three deferrals on one task must not become three
     // pending events. Keyed on the task, so a seat holding two lapsed rows is

@@ -646,13 +646,15 @@ describe('a task change and the wake it owes (F846)', () => {
     expect(Object.keys(body.events[0])).not.toEqual(expect.arrayContaining([expect.stringMatching(/owedKeys|silenceEndsNonce/)]));
   });
 
-  test('no answer and no board event carries what is owed', async () => {
+  test('no answer and no board event carries what is owed, or who was woken first', async () => {
     const sent = [];
     const to = () => ({ emit: (_name, payload) => sent.push(JSON.stringify(payload)) });
     taskEvents.bindSocketIO({ to });
     try {
       const { answered } = await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
       const bodies = [(await answered).body];
+      const first = { firstAgentWakeAt: new Date(), firstAgentWakeFor: 'change:rivet:default' };
+      await Task.updateOne({ taskId: 'TASK-001' }, { $set: first }, { timestamps: false });
       for (const [who, method, path, body] of [
         ['owner', 'get', ''], ['owner', 'get', '/TASK-001'], ['owner', 'patch', '/TASK-001', { priority: 'P1' }],
         ['rivet', 'post', '/TASK-001/claim', { continueAnyway: true }], ['rivet', 'post', '/TASK-001/updates', { text: 'on it' }],
@@ -665,8 +667,8 @@ describe('a task change and the wake it owes (F846)', () => {
       }
       expect(await owedRows()).toHaveLength(1);
       expect(sent.length).toBeGreaterThanOrEqual(4);
-      expect(JSON.stringify(bodies)).not.toContain('owedWakes');
-      expect(sent.join()).not.toContain('owedWakes');
+      expect(JSON.stringify(bodies)).not.toMatch(/owedWakes|firstAgentWake/);
+      expect(sent.join()).not.toMatch(/owedWakes|firstAgentWake/);
     } finally {
       taskEvents.bindSocketIO(null);
     }

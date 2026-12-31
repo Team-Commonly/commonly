@@ -1,6 +1,6 @@
 // F714: deleting a pod removes its decision cards, the attention rows raised
 // in it and its hand-back records, and leaves another pod's alone. Real Mongo;
-// the hand_backs table is the shipped migration on pg-mem.
+// the Postgres tables are the shipped migrations on pg-mem.
 jest.mock('../../config/db-pg', () => {
   // eslint-disable-next-line global-require
   const { newDb } = require('pg-mem');
@@ -22,10 +22,13 @@ const { pool } = require('../../config/db-pg');
 const Pod = require('../../models/Pod');
 const DecisionRequest = require('../../models/DecisionRequest');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentAsk = require('../../models/AgentAsk');
+const wakeLimitRows = require('../../repositories/agentWakeLimitRepository');
+const { emptyPodWakes } = require('../../services/agentWakeLimit');
 const { deletePodCascade } = require('../../services/podDeletionService');
 
 // 0041 (F765) adds the work snapshot columns the hand-back writes clear.
-const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql']
+const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql', '0052_agent_wake_limits.sql']
   .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 const ownerId = new mongoose.Types.ObjectId();
 const makePod = (name) => Pod.create({ name, type: 'chat', createdBy: ownerId, members: [ownerId] });
@@ -66,6 +69,7 @@ describe('deleting a pod removes its decision records (F714)', () => {
   afterEach(async () => {
     await clearMongoDb();
     await pool.query('DELETE FROM hand_backs');
+    await pool.query('DELETE FROM agent_wake_limits');
   });
 
   test('its cards, attention rows and hand-back records go; another pod keeps its own', async () => {
@@ -78,6 +82,22 @@ describe('deleting a pod removes its decision records (F714)', () => {
 
     expect(await countFor(doomed)).toEqual({ decisions: 0, attention: 0, handBacks: 0 });
     expect(await countFor(kept)).toEqual({ decisions: 2, attention: 2, handBacks: 1 });
+  });
+
+  test('its agents\' questions to each other and its wake counts go; another pod keeps its own', async () => {
+    const doomed = await makePod('Doomed');
+    const kept = await makePod('Kept');
+    await Promise.all([doomed, kept].map(({ _id }) => Promise.all([
+      AgentAsk.create({
+        requestId: `ask-${_id}`, podId: _id, fromAgent: 'aria', targetAgent: 'cody', question: 'is it ready?',
+      }),
+      wakeLimitRows.insertRow(String(_id), emptyPodWakes(), []),
+    ])));
+
+    await deletePodCascade(String(doomed._id));
+
+    expect((await AgentAsk.find().lean()).map(({ podId }) => String(podId))).toEqual([String(kept._id)]);
+    expect((await pool.query('SELECT pod_id FROM agent_wake_limits')).rows).toEqual([{ pod_id: String(kept._id) }]);
   });
 
   // A hosted agent's one spend-cap row for the day moves between pods, and

@@ -1035,6 +1035,8 @@ class AgentIdentityService {
       await require('./roomGrantService').endMemberPodGrants({ podId: String(pod._id), userId: agentId });
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       await require('./sessionSocketService').recheckDirectChatViewers({ agentIds: [agentId], podIds: [pod._id] });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      await require('./heldWakeService').dropHeldOnLeaving(pod._id, agentId);
     }
 
     if (process.env.PG_HOST && PGPod) {

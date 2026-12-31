@@ -1,4 +1,5 @@
 import { reopenIfClosed } from './agentRoomCloseService';
+import { heldNotices } from './heldWakeService';
 
 // eslint-disable-next-line global-require
 const AgentMentionService = require('./agentMentionService');
@@ -92,8 +93,9 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
 
   if (AgentMentionService.isAutoRoutedDmPod(podType)) {
     if (suppressImplicitReply) return mentionNotices.length ? { ...message, mentionNotices } : message;
-    await AgentMentionService.enqueueDmEvent({ podId, message, userId, username });
-    return mentionNotices.length ? { ...message, mentionNotices } : message;
+    const sent = await AgentMentionService.enqueueDmEvent({ podId, message, userId, username });
+    const notices = [...mentionNotices, ...heldNotices(sent?.held)];
+    return notices.length ? { ...message, mentionNotices: notices } : message;
   }
 
   const mentionOptions = {
@@ -118,7 +120,8 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
       handle,
       message: `${handle} didn't get this message. Send it again in a moment.`,
     }));
-  const notices = [...mentionNotices, ...undeliveredNotices];
+  // An agent posting with a user token over the wake limit. A person's message is never held.
+  const notices = [...mentionNotices, ...undeliveredNotices, ...heldNotices(mentionResult.held)];
   let agentsInPod = 0;
   try {
     agentsInPod = await AgentInstallation.countDocuments({ podId, status: 'active' });

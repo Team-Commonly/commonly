@@ -42,7 +42,7 @@ jest.mock('../../../config/db-pg', () => {
 });
 
 jest.mock('../../../models/AgentRegistry', () => ({
-  AgentInstallation: { findOne: jest.fn() },
+  AgentInstallation: { findOne: jest.fn(), exists: jest.fn().mockResolvedValue({ _id: 'installed' }) },
 }));
 
 // This suite mocks the pod model; the write fence's own cases run on real
@@ -337,6 +337,52 @@ describe('reactionController.addReaction — agent runtime path', () => {
         payload: expect.objectContaining({ dmKind: 'agent-agent' }),
       }),
     );
+  });
+
+  test.each([
+    ['its runtime token', { agentUser: { _id: 'agent-reactor', isBot: true, botMetadata: { agentName: 'nova', instanceId: 'default' } } }],
+    ['its user token', { userId: 'agent-reactor', botCaller: { username: 'nova', botMetadata: { agentName: 'nova', instanceId: 'default' } } }],
+  ])("an agent's reaction with %s counts toward how often agents may wake one another (F849)", async (_token, caller) => {
+    pool.query.mockResolvedValueOnce(messageLookup('pod-loop', 'author-bot'));
+    podListing('agent-reactor');
+    MessageReaction.add.mockResolvedValueOnce(true);
+    User.findById.mockReturnValue({
+      select: () => ({
+        lean: () => Promise.resolve({ isBot: true, username: 'looper', botMetadata: { agentName: 'openclaw' } }),
+      }),
+    });
+
+    await reactionController.addReaction({
+      params: { messageId: '78' },
+      body: { emoji: '🎉' },
+      ...caller,
+      agentInstallations: [{ podId: 'pod-loop', status: 'active' }],
+    }, buildRes());
+    await new Promise((r) => { setImmediate(r); });
+
+    expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      wokenBy: { agentName: 'nova', instanceId: 'default', kind: 'ambient' },
+      payload: expect.objectContaining({ dmKind: 'agent-agent' }),
+    }));
+  });
+
+  test("a person's reaction counts toward nothing", async () => {
+    pool.query.mockResolvedValueOnce(messageLookup('pod-loop', 'author-bot'));
+    podListing('human-reactor');
+    MessageReaction.add.mockResolvedValueOnce(true);
+    User.findById.mockReturnValue({
+      select: () => ({
+        lean: () => Promise.resolve({ isBot: true, username: 'looper', botMetadata: { agentName: 'openclaw' } }),
+      }),
+    });
+
+    await reactionController.addReaction({
+      params: { messageId: '79' }, body: { emoji: '🎉' }, user: { _id: 'human-reactor' },
+    }, buildRes());
+    await new Promise((r) => { setImmediate(r); });
+
+    expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+    expect(AgentEventService.enqueue.mock.calls[0][0]).not.toHaveProperty('wokenBy');
   });
 
   test('derives the same instance suffix that a token-authenticated recipient polls', async () => {

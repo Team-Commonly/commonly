@@ -16,7 +16,7 @@ jest.mock('../../../models/User', () => ({
   findOne: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve(null) }) })),
 }));
 jest.mock('../../../services/agentTypingService', () => ({ emitAgentTypingStart: jest.fn(), emitAgentTypingStop: jest.fn() }));
-jest.mock('../../../services/agentMessageService', () => ({ postMessage: jest.fn() }));
+jest.mock('../../../services/agentMessageService', () => ({ postMessage: jest.fn(), sanitizeAgentContent: (text) => text }));
 jest.mock('../../../services/agentMentionService', () => ({ enqueueAgentPost: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../../services/messageClaimService', () => ({
   claim: jest.fn().mockResolvedValue({ claimed: true, expiresAt: new Date() }),
@@ -97,6 +97,28 @@ describe("a hosted agent's post reaches the agents it names", () => {
     expect(AgentMentionService.enqueueAgentPost).toHaveBeenCalledWith({
       podId: POD, message: posted(HANDOFF), userId: BOT, username: 'scout',
     });
+  });
+
+  test.each([
+    ['commonly_post_message', { content: HANDOFF }],
+    ['commonly_offer_hosted_agent', { content: HANDOFF }],
+    ['commonly_offer_own_agent', { lead: HANDOFF }],
+  ])('the result of %s names an agent the wake limit held, so the model does not repeat it (F821)', async (tool, args) => {
+    AgentMentionService.enqueueAgentPost.mockResolvedValueOnce({
+      held: [{
+        handle: 'claude-code', agentName: 'claude-code', instanceId: 'default', limit: 'pod', until: null,
+      }],
+    });
+    axios.post
+      .mockResolvedValueOnce(callsTool(tool, args))
+      .mockResolvedValueOnce(says('NO_REPLY'));
+
+    await runAgent({ ...scout, config: { ...scout.config, tools: [tool] } }, ask);
+
+    const { messages } = axios.post.mock.calls[1][1];
+    const toolResult = messages.find((message) => message.role === 'tool');
+    expect(toolResult.content).toContain('@claude-code was not woken: agents have woken each other too often here');
+    expect(toolResult.content).toContain("when a person writes here. Don't send it again.");
   });
 
   test('a reply the model wrote without the tool goes through it too', async () => {

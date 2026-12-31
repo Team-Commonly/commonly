@@ -234,7 +234,7 @@ export const createTasks = async (rows: Array<Record<string, unknown>>): Promise
  * lease's end, a reminder's last note. It leaves `updatedAt` alone, so the row
  * isn't offered or announced again because of it.
  */
-export const stampTask = async (filter: Filter, update: Update): Promise<{ modifiedCount: number }> => (
+export const stampTask = async (filter: Filter, update: Update): Promise<{ modifiedCount: number; matchedCount: number }> => (
   Task.updateOne(filter, update, { timestamps: false })
 );
 

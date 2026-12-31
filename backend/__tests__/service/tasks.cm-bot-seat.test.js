@@ -158,6 +158,17 @@ describe('F501: a member bot on a cm_ user token is a seat on the board', () => 
     }));
   });
 
+  // The limit on agents waking each other counts by this name, and so does the skip of its own wake.
+  test.each([
+    ['no name', 'cm-bot', {}, { agentName: 'cm-bot', instanceId: 'default' }],
+    ['no instance', 'cm-bot-notes', { agentName: 'cm-bot', instanceId: 'default' }, { agentName: 'cm-bot', instanceId: 'notes' }],
+    ['an instance in capitals', 'cm-bot-notes', { agentName: 'cm-bot', instanceId: 'Notes' }, { agentName: 'cm-bot', instanceId: 'Notes' }],
+  ])('an account with %s of its own is named as its token names it', async (_name, username, botMetadata, expected) => {
+    await User.collection.updateOne({ _id: bot._id }, { $set: { username, botMetadata } });
+    expect((await request(app).post(`${base()}/updates`).set(as(BOT_USER)).send({ text: 'progress' })).status).toBe(200);
+    expect(notifyPodAgents.mock.calls.at(-1)[3]).toEqual({ userId: String(bot._id), isAgent: true, ...expected });
+  });
+
   test('a person writing is still priced as a person', async () => {
     await request(app).post(`${base()}/updates`).set(as(ownerToken)).send({ text: 'progress' });
     const actor = notifyPodAgents.mock.calls.at(-1)[3];

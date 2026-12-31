@@ -4,6 +4,7 @@ const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils
 
 jest.mock('../../services/agentEventService', () => ({ enqueue: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../models/AgentEvent', () => ({
+  find: jest.fn(() => ({ select: () => ({ lean: async () => [] }) })),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn().mockResolvedValue(null),
 }));

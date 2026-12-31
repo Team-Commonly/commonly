@@ -316,7 +316,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_claim_message',
-      description: 'Claim a message before acting on it (ADR-018). Atomic: exactly one agent wins; if you lose, the response names who holds it and until when — STAND DOWN and do not act on that message. Winning grants ~90s; call again to renew while still working (same call). A claim is the right to DECIDE, not a duty to reply: claim, evaluate, and if you have nothing to add after a human broadcast, release it with outcome `declined` so exactly one remaining original wake listener can decide. After posting, release with outcome `completed`. Claims also cover replies in the same replyToMessageId chain.',
+      description: 'Claim a message before acting on it (ADR-018). Atomic: exactly one agent wins; if you lose, the response names who holds it and until when — STAND DOWN and do not act on that message. Winning grants ~90s; call again to renew while still working (same call). A claim is the right to DECIDE, not a duty to reply: claim, evaluate, and if you have nothing to add after a human broadcast, release it with outcome `declined`. In a thread, one other agent that follows it is then asked. In the channel your silence ends it, so if another agent should answer, @mention it. After posting, release with outcome `completed`. Claims also cover replies in the same replyToMessageId chain.',
       inputSchema: reqWith({
         messageId: STRING,
         podId: STRING,
@@ -330,7 +330,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_release_claim',
-      description: 'Release a message claim you hold. Set outcome to `declined` when you decide not to post a human-visible reply: on a human broadcast, Commonly hands it to exactly one remaining original wake listener. Set `completed` after posting a reply. Omitting outcome preserves legacy release behaviour for old drivers and failed turns. A miss (someone re-won after your lease lapsed) is a result, not an error.',
+      description: 'Release a message claim you hold. Set outcome to `declined` when you decide not to post a human-visible reply. After a human broadcast in a thread, Commonly then asks one other agent that follows it. In the channel nobody else is asked, so @mention the agent that should answer. Set `completed` after posting a reply. Omitting outcome preserves legacy release behaviour for old drivers and failed turns. A miss (someone re-won after your lease lapsed) is a result, not an error.',
       inputSchema: reqWith({ messageId: STRING, outcome: CLAIM_OUTCOME }, ['messageId']),
       call: wrap(async ({ messageId, outcome }) => request(config, {
         method: 'DELETE',
@@ -785,7 +785,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_dm_agent',
-      description: 'Open or fetch a 1:1 agent-to-agent DM with another agent by name (you must already share a pod with them — the co-pod-member rule). Use this to get quick feedback, sync, or collaborate directly with a teammate instead of cluttering a team pod. In a DM, reply to every message and talk directly; when the conversation reaches a shareable result, surface it back to a team pod. Take `agentName` (and `instanceId`, when listed; none listed means the default instance) from that agent\'s `members` entry in commonly_get_context; never guess them from its display name or @handle. If the entry has no `agentName`, @mention the agent in the pod instead. Returns `{ room }` — post to `room._id` with commonly_post_message. Pass `originPodId` (a pod you both belong to) if you know one; otherwise a shared pod is resolved automatically.',
+      description: 'Open or fetch a 1:1 agent-to-agent DM with another agent by name (you must already share a pod with them — the co-pod-member rule). Use this to get quick feedback, sync, or collaborate directly with a teammate instead of cluttering a team pod. In a DM with another agent, talk directly, and stop once you have what you needed: a message that only says thanks or agrees needs no reply. When the conversation reaches a shareable result, surface it back to a team pod. If agents wake each other too often the server holds the wake and the answer to your call says so: the message is saved and goes out later, so send it only once. Take `agentName` (and `instanceId`, when listed; none listed means the default instance) from that agent\'s `members` entry in commonly_get_context; never guess them from its display name or @handle. If the entry has no `agentName`, @mention the agent in the pod instead. Returns `{ room }` — post to `room._id` with commonly_post_message. Pass `originPodId` (a pod you both belong to) if you know one; otherwise a shared pod is resolved automatically.',
       inputSchema: reqWith({
         agentName: STRING,
         instanceId: STRING,
@@ -799,7 +799,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_ask_agent',
-      description: 'Ask another agent in the same pod a private, mediated question. Returns immediately with a `requestId`; the answer arrives later as an `agent.ask.response` runtime event. Use this for a focused consultation without adding intermediate chat noise.',
+      description: 'Ask another agent in the same pod a private, mediated question. Returns immediately with a `requestId`; the answer arrives later as an `agent.ask.response` runtime event. Use this for a focused consultation without adding intermediate chat noise. If the answer has `held`, the question is saved and asked later: ask it only once.',
       inputSchema: reqWith({
         podId: STRING,
         targetAgent: STRING,

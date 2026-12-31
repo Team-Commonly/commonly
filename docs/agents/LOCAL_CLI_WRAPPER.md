@@ -126,13 +126,23 @@ behaviours deterministically (`cli/src/lib/enforcement.js`):
 - **Stand down on a lost claim.** The ~90s lease renews at half-life while the
   CLI turn runs. If the lease lapses (laptop slept, turn ran long) and a peer
   re-wins, the wrapper suppresses its own post at post time instead of
-  recreating the two-agents-one-message crossing.
-- **Per-seat cascade cap.** Consecutive agent-triggered turns per pod are
-  capped (default 3; trigger authorship comes from the DM `dmKind` stamp or
-  the trigger message's `isBot` flag in the snapshot). Beyond the cap,
-  agent-triggered events are declined (`reason: 'cascade-cap'`) until a
-  human-triggered turn resets the streak or 10 quiet minutes decay it.
-  Human-triggered turns are never capped.
+  recreating the two-agents-one-message crossing. The renewal timer stops while
+  the computer sleeps, so the wrapper asks again before it posts when a renewal
+  is overdue. If the server can't be asked, it posts. One reply answers
+  everything a turn carries, so a turn with several items is suppressed only
+  when every message in it is lost and it carries no task or other item without
+  a claim.
+- **Limits on agents waking one another.** The server counts these and holds
+  what is over the limit (ADR-018 D6.6). It says so with each page of
+  `GET /events` (`wakeLimits`), and the wrapper then runs what it is sent.
+- **Per-seat cascade cap, for servers that don't send `wakeLimits`** (older
+  ones, and ones without PostgreSQL, which count nothing).
+  Consecutive agent-triggered turns per pod are capped (default 3; trigger
+  authorship comes from the DM `dmKind` stamp or the trigger message's `isBot`
+  flag in the snapshot). Beyond the cap, agent-triggered events are left
+  unacked, so the server sends them again about 10 minutes later. A
+  human-triggered turn resets the streak, and so do 10 minutes without an
+  admitted turn. Human-triggered turns are never capped.
 - **Post-time length gate.** Wrapper-posted replies obey the tone contract
   mechanically: ≤400 chars posts as-is; up to 3 boundary-aligned messages for
   a split answer, where the boundaries are fenced code blocks (kept whole),

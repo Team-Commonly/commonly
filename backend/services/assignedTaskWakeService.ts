@@ -7,12 +7,13 @@ import { stampTask } from './taskWriteService';
 import User from '../models/User';
 import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
-import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityService';
 import { formatBoardPodLine } from './boardPodCue';
 import { ownerSeatFor, queueOwnerTaskWake, type OwnerSeat } from './ownerTaskWakeService';
 import {
   AUTHORSHIP_FIELDS, dependencySetBySeat, holdLiftedByAnother, ownerWroteTask, type TaskAuthorship,
 } from './taskAuthorship';
+import { tasksHeldFor } from './heldWakeService';
+import { anyPerson, personPostedOrChangedTaskSince, taskAuthorsSince } from './personActivityService';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
   clearRowWakeStamps, countRowOutcome, findRowWakeStates, recordRowWakes, resetRowWake, rowWakeKey, seatKey,
@@ -83,25 +84,6 @@ function selfCreated(row: Row, install: Installation, principalId: string): bool
   return Boolean(minted) && normalized(minted?.[1]) === normalized(install.agentName);
 }
 
-// Agent rows written before `isBot` existed carry only the install markers
-// (the derived address, botType, agentName), so a person is a row with neither
-// the flag nor any of those markers. The address is checked as a domain here,
-// not through isAgentOwnedRow: that guards adoption, where only this seat's own
-// address counts. Erring toward "agent" only keeps a self-set row quiet.
-async function anyHuman(ids: unknown[]): Promise<boolean> {
-  const unique = [...new Set(ids.map((id) => String(id || '')))].filter((id) => Types.ObjectId.isValid(id));
-  if (!unique.length) return false;
-  const users = await User.find({ _id: { $in: unique }, isBot: { $ne: true } })
-    .select('email botType botMetadata.agentName').lean() as Array<{
-      email?: string | null; botType?: string | null; botMetadata?: { agentName?: string | null } | null;
-    }>;
-  return users.some((user) => !isReservedAgentEmail(user.email) && !carriesAgentMarkers(user));
-}
-
-const updatedSince = (row: Row, since: Date): unknown[] => (row.updates || [])
-  .filter((update) => update.createdAt && new Date(update.createdAt) > since)
-  .map((update) => update.authorId);
-
 // F42: what a completed run on this row has not seen yet. Every API change to a
 // row (a note, status, reassignment, dep, title) records its author, so any
 // update from someone other than this seat counts. Of the writes that record no
@@ -119,30 +101,12 @@ const seenByCompletedRun = (state: RowState): boolean => Boolean(state.lastWakeA
   && state.lastVerdict === 'succeeded'
   && String(state.countedEventId ?? '') === String(state.lastWakeEventId ?? '');
 
-// A person posted in the pod, or created or updated any row in it, after `since`.
-async function humanActedInPodSince(podId: Types.ObjectId, since: Date): Promise<boolean> {
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const AgentMessageService = require('./agentMessageService');
-  const rows = await Task.find({ podId, 'updates.createdAt': { $gt: since } })
-    .select('updates.authorId updates.createdAt').lean() as Row[];
-  if (await anyHuman(rows.flatMap((row) => updatedSince(row, since)))) return true;
-  try {
-    return await anyHuman(await AgentMessageService.authorIdsSince(podId, since));
-  } catch (error) {
-    // Fails closed: re-arming on an unreadable pod would bring back the
-    // thirty-minute loop for as long as the read keeps failing. A missed re-arm
-    // costs one delayed wake; the next update to a row re-arms it.
-    console.warn('[assigned-task-wake] pod activity unreadable:', String(podId), (error as Error).message);
-    return false;
-  }
-}
-
 // 'open' until the wake's run settles; a run that did nothing for its own
 // reason is neither a success nor a failure.
 function verdictOf(event: WakeEvent | undefined): 'open' | 'failed' | 'succeeded' | 'neutral' {
   if (!event) return 'neutral';
   if (event.status === 'failed' || event.delivery?.outcome === 'error') return 'failed';
-  if (event.status !== 'acked') return ['pending', 'folding', 'delivered'].includes(String(event.status)) ? 'open' : 'neutral';
+  if (event.status !== 'acked') return ['held', 'pending', 'folding', 'delivered'].includes(String(event.status)) ? 'open' : 'neutral';
   const outcome = event.delivery?.outcome;
   if (outcome === 'posted' || outcome === 'acknowledged') return 'succeeded';
   return outcome === 'no_action' && !event.delivery?.reason ? 'succeeded' : 'neutral';
@@ -243,7 +207,7 @@ async function wakeableRows(
   // Every row here is in the install's pod; read its activity once per cutoff.
   const actedSince = new Map<number, Promise<boolean>>();
   const humanActedSince = (since: Date): Promise<boolean> => {
-    if (!actedSince.has(since.getTime())) actedSince.set(since.getTime(), humanActedInPodSince(install.podId, since));
+    if (!actedSince.has(since.getTime())) actedSince.set(since.getTime(), personPostedOrChangedTaskSince(install.podId, since));
     return actedSince.get(since.getTime()) as Promise<boolean>;
   };
   const movedOn = new Map<string, Promise<boolean>>();
@@ -275,7 +239,7 @@ async function wakeableRows(
     }
     const failing = Boolean(state.stoppedAt) || (state.failures || 0) > 0;
     // eslint-disable-next-line no-await-in-loop
-    if (failing && state.lastWakeAt && await anyHuman(updatedSince(row, new Date(state.lastWakeAt)))) {
+    if (failing && state.lastWakeAt && await anyPerson(taskAuthorsSince(row, new Date(state.lastWakeAt)))) {
       // eslint-disable-next-line no-await-in-loop
       await resetRowWake(state._id);
       wakeable.push(row);
@@ -432,8 +396,22 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
   for (const { install, key, principalId, ownerSeat, assigned } of candidates) {
     if (visited.has(key)) continue;
     const fromOwner = (row: Row): boolean => Boolean(ownerSeat) && ownerWroteTask(row, ownerSeat as OwnerSeat);
+    let waiting: Set<string>;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      waiting = await tasksHeldFor(install.podId, install);
+    } catch (error) {
+      // As for the floor below: this install waits for the next sweep, and the rest go on.
+      console.warn('[assigned-task-wake] held wakes unreadable:', String(install.podId), (error as Error).message);
+      logSkip(install, assigned, 'held-unreadable', now);
+      continue;
+    }
+    const held = assigned.filter((row) => waiting.has(row.taskId));
+    if (held.length) logSkip(install, held, 'held', now);
     // eslint-disable-next-line no-await-in-loop
-    let owned = await wakeableRows(assigned, install, principalId, key, now, ownerSeat);
+    let owned = await wakeableRows(
+      assigned.filter((row) => !waiting.has(row.taskId)), install, principalId, key, now, ownerSeat,
+    );
     if (!owned.length) continue;
     // Historical webhook rows lost their reasons. Silent completions require
     // durable writer provenance, independent of mutable runtime configuration.
@@ -485,7 +463,7 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       // eslint-disable-next-line no-await-in-loop
       floor = await holdsFloor(install, principalId);
     } catch (error) {
-      // Fails closed for this install only, like humanActedInPodSince: an
+      // Fails closed for this install only, like personPostedOrChangedTaskSince: an
       // unreadable pod skips its own wake and the sweep moves on to the rest.
       console.warn('[assigned-task-wake] floor unreadable:', String(install.podId), (error as Error).message);
       logSkip(install, owned, 'floor-unreadable', now);

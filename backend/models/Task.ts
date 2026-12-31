@@ -132,6 +132,9 @@ export interface ITask extends Document {
   // F846: the offer that marked it (services/taskOfferService.ts), so the mark can
   // come off when no agent got that offer. Never selected by default.
   offerId?: string;
+  firstAgentWakeAt?: Date | null;
+  // Which change that was, and for whom: `owedWakes.id`, then the agent.
+  firstAgentWakeFor?: string | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
   // is deferred rather than rescued, at most three times. The counter lives on
   // the row so the sweep stays stateless; it resets on every claim, so a seat
@@ -240,6 +243,9 @@ const TaskSchema = new Schema<ITask>(
       default: undefined,
     },
     owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
+    // When an agent first woke another about this task (taskEventService, takeFirstWake).
+    firstAgentWakeAt: { type: Date, select: false },
+    firstAgentWakeFor: { type: String, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     offerId: { type: String, select: false },

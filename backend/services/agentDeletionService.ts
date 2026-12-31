@@ -242,7 +242,7 @@ const waitingAnywhere = async (agent: Agent, spellings: string[]): Promise<Waiti
   const events = await AgentEvent.find({
     agentName: { $in: AgentIdentityService.identityNames(agent.name) },
     instanceId: { $in: spellings },
-    status: { $in: ['pending', 'delivered'] },
+    status: { $in: ['pending', 'delivered', 'held'] },
   }).select('agentName instanceId podId').lean() as Array<Identity & { podId: unknown }>;
   const places = new Map(events.map((event) => [
     `${event.agentName}\n${event.instanceId}\n${String(event.podId)}`, event,

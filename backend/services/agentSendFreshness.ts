@@ -256,7 +256,9 @@ async function unseenFromMongo(
 // another agent's event names nothing.
 // An exempt id is dropped whatever its revision, so an edit to the trigger
 // after delivery no longer holds the reply; the agent already answered it.
-type CarriedPayload = { messageId?: unknown; threadRootId?: unknown; coalesced?: Array<{ messageId?: unknown }> };
+type Carried = { messageId?: unknown; threadRootId?: unknown };
+// A joined message whose text didn't fit was named, not shown, so it isn't read yet.
+type CarriedPayload = Carried & { coalesced?: Array<Carried & { textLeftOut?: boolean }> };
 async function deliveredTriggerIds({
   agentName, instanceId, podId, candidateIds,
 }: { agentName: string; instanceId?: string | null; podId: unknown; candidateIds: unknown[] }): Promise<string[]> {
@@ -277,16 +279,21 @@ async function deliveredTriggerIds({
       { 'payload.messageId': { $in: ids } },
       { 'payload.coalesced.messageId': { $in: ids } },
       { 'payload.threadRootId': { $in: roots } },
+      { 'payload.coalesced.threadRootId': { $in: roots } },
     ],
-  }).select('payload.messageId payload.threadRootId payload.coalesced.messageId').lean();
+  }).select('payload.messageId payload.threadRootId payload.coalesced.messageId payload.coalesced.threadRootId '
+    + 'payload.coalesced.textLeftOut').lean();
   const named = new Set<string>();
   for (const row of rows as Array<{ payload?: CarriedPayload }>) {
-    const carried = [row.payload?.messageId, ...(row.payload?.coalesced || []).map((entry) => entry?.messageId)]
-      .filter((id) => id !== null && id !== undefined).map(String);
-    // Joined mentions share their row's place (mentionCoalesce samePlaceFilter),
-    // so a row inside the named thread carried only messages from that thread.
-    const inThread = row.payload?.threadRootId != null && ids.includes(String(row.payload.threadRootId));
-    carried.filter((id) => inThread || ids.includes(id)).forEach((id) => named.add(id));
+    // A joined message is where the row's own is, unless it says its own place:
+    // held wakes go out as one from anywhere in the pod (heldWakeService).
+    const shown = (row.payload?.coalesced || []).filter((entry) => !entry?.textLeftOut);
+    const carried = [row.payload, ...shown].filter((entry) => entry?.messageId != null);
+    for (const entry of carried) {
+      const root = entry?.threadRootId === undefined ? row.payload?.threadRootId : entry.threadRootId;
+      const id = String(entry?.messageId);
+      if (ids.includes(id) || (root != null && ids.includes(String(root)))) named.add(id);
+    }
   }
   return [...named];
 }
