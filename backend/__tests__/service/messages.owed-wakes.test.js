@@ -78,6 +78,9 @@ describe('a chat message and the wake it owes (F856)', () => {
       systemLines: require('../../services/systemActionLineService'),
       notStarted: require('../../services/turnNotStartedLineService'),
       handoffs: require('../../services/askFallbackService'),
+      reach: require('../../services/neverConnectedMentionService'),
+      hostedTurns: require('../../services/nativeRuntimeService'),
+      heldWakes: require('../../services/heldWakePassService'),
       passOn: require('../../services/messageClaimHandoffService'),
       wakeLimits: require('../../repositories/agentWakeLimitRepository'),
       owedWakes: require('../../repositories/messageOwedWakeRepository'),
@@ -218,19 +221,21 @@ describe('a chat message and the wake it owes (F856)', () => {
       return instead();
     });
   };
-  // The delivery can't read who wrote the message. Everything else can.
-  const authorUnread = () => {
+  // Reading these fields of a person fails. Every other read works.
+  const readFailsFor = (unread) => {
     const real = models.User.findById.bind(models.User);
     return jest.spyOn(models.User, 'findById').mockImplementation((...args) => {
       const query = real(...args);
       const select = query.select.bind(query);
       query.select = (fields) => {
-        if (fields === 'isBot username displayName botMetadata') throw new Error('the read failed');
+        if (fields === unread) throw new Error('the read failed');
         return select(fields);
       };
       return query;
     });
   };
+  // The delivery can't read who wrote the message.
+  const authorUnread = () => readFailsFor('isBot username displayName botMetadata');
 
   const STOPS = {
     'right after the message is stored': (_agentName, action) => stopAt(
@@ -659,6 +664,36 @@ describe('a chat message and the wake it owes (F856)', () => {
     });
 
     it.each([
+      ['nobody', 'how is TASK-001 going?'],
+      ['a person', '@owed-keeper how is TASK-001 going?'],
+    ])('starts the hosted agent whose task it is about when the first look at who can answer fails (it names %s)', async (_whom, content) => {
+      await models.Pod.updateOne({ _id: pod._id }, { $addToSet: { members: keeper._id } });
+      await models.Task.create({
+        podId: pod._id, taskNum: 1, taskId: 'TASK-001', title: 'the parser', status: 'pending', assignee: 'rivet',
+      });
+      await configure('rivet', { runtime: { runtimeType: 'hosted' }, hosted: { engine: 'native', provisionedAt: new Date() } });
+      const runs = jest.spyOn(services.hostedTurns, 'runAgent').mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 1 });
+      const reads = jest.spyOn(services.reach, 'agentReach').mockRejectedValueOnce(new Error('the read failed'));
+
+      const res = await say(content);
+
+      expect(reads).toHaveBeenCalled();
+      expect(res.body.deliveryNotice?.code).toBe('AGENTS_NOT_TOLD_YET');
+      // Nobody has a copy: a hosted agent that had one would only read it later.
+      expect(await models.AgentEvent.countDocuments()).toBe(0);
+      await sendDue(later(2));
+
+      const messageId = await lastId();
+      expect(await models.AgentEvent.find({ agentName: 'rivet' }).lean())
+        .toMatchObject([{ type: 'chat.mention', deliveryMode: 'wake', payload: { messageId } }]);
+      expect(await woken('marlow')).toEqual([]);
+      expect(await told('marlow', true)).toEqual([messageId]);
+      expect(await owed()).toEqual([]);
+      await waitFor(() => runs.mock.calls.length === 1);
+      await waitFor(() => services.events.inProcessWork.size === 0);
+    });
+
+    it.each([
       ['the agent that spoke just before it', {}, 'The parser is in lib/parse.'],
       ['the agent whose question it answers', { wakeOnMessage: { enabled: true } }, '@owed-owner which parser do you mean?'],
     ])('isn\'t given to %s as well, once that can be read again', async (_who, config, spoken) => {
@@ -776,6 +811,29 @@ describe('a chat message and the wake it owes (F856)', () => {
     expect(await owed()).toEqual([]);
   });
 
+  it('an agent named by the person\'s own word for it is woken when the first look at their contacts fails', async () => {
+    const setting = process.env.ENABLE_MENTION_AUTOJOIN;
+    process.env.ENABLE_MENTION_AUTOJOIN = 'true';
+    try {
+      await models.User.updateOne(
+        { _id: owner._id }, { $set: { contacts: [{ alias: 'helper', agentName: 'rivet', instanceId: 'default' }] } },
+      );
+      const down = readFailsFor('contacts');
+      const res = await say('@helper is the parser done?');
+      down.mockRestore();
+      expect(res.body.deliveryNotice?.code).toBe('AGENTS_NOT_TOLD_YET');
+      expect(await woken('rivet')).toEqual([]);
+
+      await sendDue(later(2));
+      await sendDue(later(200));
+
+      expect(await woken('rivet')).toEqual([await lastId()]);
+      expect(await owed()).toEqual([]);
+    } finally {
+      if (setting === undefined) delete process.env.ENABLE_MENTION_AUTOJOIN; else process.env.ENABLE_MENTION_AUTOJOIN = setting;
+    }
+  });
+
   it('a deleted message wakes nobody', async () => {
     await beforeTheWake('rivet', () => say('@rivet is the parser done?'));
     await pool.query('DELETE FROM messages');
@@ -852,19 +910,20 @@ describe('a chat message and the wake it owes (F856)', () => {
 
   describe('an agent that another one has woken too often (F849)', () => {
     const PAIR = 'marlow:default>rivet:default';
-    const limits = () => services.wakeLimits.findRow(String(pod._id));
-    const setLimits = async (pairs) => {
-      const row = await limits();
+    const limits = (where = pod) => services.wakeLimits.findRow(String(where._id));
+    const setLimits = async (pairs, { where = pod, privateAgents = [] } = {}) => {
+      const row = await limits(where);
       const state = {
         since: new Date(), pod: { recent: [], total: 20, waits: 0 }, pairs, releases: [], lineDue: false, lineAt: null, told: true,
       };
-      const podId = String(pod._id);
-      expect(await (row ? services.wakeLimits.saveRow(podId, row.rev, state) : services.wakeLimits.insertRow(podId, state, []))).toBe(true);
+      const podId = String(where._id);
+      expect(await (row ? services.wakeLimits.saveRow(podId, row.rev, state)
+        : services.wakeLimits.insertRow(podId, state, privateAgents))).toBe(true);
     };
     // Only a person can let marlow wake rivet again.
-    const overLimit = () => setLimits([{
+    const overLimit = (chat) => setLimits([{
       key: PAIR, recent: [], total: 20, waits: 5, until: null, stopped: true,
-    }]);
+    }], chat);
     const rivetEvents = (filter = {}) => models.AgentEvent.find({ agentName: 'rivet', ...filter }).lean();
 
     it.each(Object.keys(STOPS))('gets the message once a person writes when the server stopped %s', async (stop) => {
@@ -884,6 +943,41 @@ describe('a chat message and the wake it owes (F856)', () => {
         .flatMap(({ payload }) => [payload, ...(payload.coalesced || [])]).map((entry) => String(entry.messageId));
       expect(carried.filter((id) => id === messageId)).toEqual([messageId]);
       expect(await rivetEvents({ status: 'held' })).toEqual([]);
+    });
+
+    // The owner's message ends the wait in the two agents' private chat. A server that
+    // stops owes the agent that message and, from the minute's pass, what was held there.
+    it.each([
+      ['right after the owner\'s message is stored', STOPS['right after the message is stored']],
+      ['after the agent is woken for it, before the private chat is looked for', (_agentName, action) => stopAt(
+        pool, 'query', (sql) => /FROM agent_wake_limits\s+WHERE private_agent_1/.test(sql), action,
+      )],
+    ])('hears its owner and the news held in a private chat, once each, when the server stops %s', async (_when, stop) => {
+      const chat = await makePod('agent-dm', [agents.marlow, agents.rivet]);
+      await Promise.all([install('rivet', chat), install('marlow', chat)]);
+      await overLimit({ where: chat, privateAgents: ['marlow:default', 'rivet:default'] });
+      await agentSays('marlow', 'the parser is in lib/parse.', chat);
+      await settled();
+      const news = await lastId();
+      expect(await rivetEvents()).toMatchObject([{ status: 'held', podId: chat._id, payload: { messageId: news } }]);
+
+      await stop('rivet', () => say('@rivet is the parser done?'));
+      const question = await lastId();
+      expect(await owed()).toHaveLength(1);
+      expect(await rivetEvents({ podId: chat._id })).toMatchObject([{ status: 'held' }]);
+
+      for (const minutes of [2, 200]) {
+        /* eslint-disable no-await-in-loop -- the restarted server's jobs, twice */
+        await sendDue(later(minutes));
+        await services.heldWakes.runHeldWakePass();
+        /* eslint-enable no-await-in-loop */
+      }
+
+      expect(await rivetEvents({ podId: pod._id })).toMatchObject([{ status: 'pending', payload: { messageId: question } }]);
+      const fromTheChat = await rivetEvents({ podId: chat._id });
+      expect(fromTheChat).toMatchObject([{ status: 'pending', payload: { messageId: news } }]);
+      expect(await woken('rivet')).toEqual([news, question]);
+      expect(await owed()).toEqual([]);
     });
 
     it('is named in the answer to the post, and the post owes nothing more', async () => {
@@ -1077,6 +1171,49 @@ describe('a chat message and the wake it owes (F856)', () => {
         .toMatchObject([{ status: 'flagged', messageId: String(asked[0].id) }]);
       expect(await lines('run-request-refused')).toEqual([]);
       expect(await owed()).toEqual([]);
+    });
+
+    it.each([
+      ['the look for its card fails', () => jest.spyOn(models.PGMessage, 'findApprovalCards')],
+      ['its request can\'t be read', () => jest.spyOn(models.ApprovalAction, 'findById')],
+    ])('isn\'t refused by a later try when %s: the card is up', async (_what, theRead) => {
+      await beforeItsCardIsNoted(() => say('@rivet is the parser done?'));
+      const request = String((await messages())[0].id);
+      const read = theRead().mockImplementationOnce(() => { throw new Error('the read failed'); });
+
+      await sendDue(later(2));
+
+      expect(read).toHaveBeenCalled();
+      expect(await lines('run-request-refused')).toEqual([]);
+      expect(await owed()).toHaveLength(1);
+      await sendDue(later(10));
+
+      expect(await lines('run-request-refused')).toEqual([]);
+      const asked = await cards();
+      expect(asked).toHaveLength(1);
+      expect((await theRequest()).messageId).toBe(String(asked[0].id));
+      expect(await owed()).toEqual([]);
+      expect(await answer('approved')).toBe(200);
+      expect(await woken('rivet')).toEqual([request]);
+    });
+
+    it('stays open when a second server put its card up and the first one couldn\'t', async () => {
+      const post = services.posts.postMessage.bind(services.posts);
+      jest.spyOn(services.posts, 'postMessage').mockImplementation(post).mockImplementationOnce(async () => {
+        await sendDue(later(2));
+        throw new Error('the post failed');
+      });
+
+      expect((await say('@rivet is the parser done?')).status).toBe(200);
+      const request = String((await messages())[0].id);
+
+      expect(await lines('run-request-refused')).toEqual([]);
+      const asked = await cards();
+      expect(asked).toHaveLength(1);
+      expect(await models.ApprovalAction.find({ actionType: 'run_request' }).lean())
+        .toMatchObject([{ status: 'flagged', messageId: String(asked[0].id), params: { request: '@rivet is the parser done?' } }]);
+      expect(await answer('approved')).toBe(200);
+      expect(await woken('rivet')).toEqual([request]);
     });
 
     it('that it won\'t run is said by a later try when the first couldn\'t write it', async () => {

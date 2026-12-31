@@ -144,6 +144,51 @@ describe('V2Thread decision cards', () => {
     expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
   });
 
+  // F856: the line is a reply in the settled card's thread, which isn't drawn.
+  test('shows that not every agent could be told about the ruling, and the ruling once', async () => {
+    const settled = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      title: 'Choose the workspace cutover', detail: 'Which implementation should ship?',
+      options: [{ label: 'Ship the rebuilt workspace' }], status: 'ruled',
+      ruling: {
+        value: 'Ship the rebuilt workspace', by: 'Lily', messageId: '43', at: '2026-09-05T12:01:00.000Z',
+      },
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [settled] } });
+      return Promise.resolve({ data: {} });
+    });
+    const reply = {
+      pod_id: 'pod-1', user_id: 'human-1', user: { username: 'lily', isBot: false }, thread_root_id: '42',
+    };
+    const messages = [
+      ...detail.messages,
+      {
+        ...reply, id: '43', content: 'Ship the rebuilt workspace', message_type: 'text', created_at: '2026-09-05T12:01:00.000Z',
+      },
+      {
+        ...reply,
+        id: '44',
+        content: 'stored server text',
+        message_type: 'system',
+        created_at: '2026-09-06T12:01:00.000Z',
+        reply_to_message_id: 43,
+        payload: { kind: 'system-action', action: 'wake-gave-up', actorName: 'lily' },
+      },
+    ];
+
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={{ ...detail, messages }} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByTestId('decision-ruling-row')).toHaveTextContent('Ship the rebuilt workspace');
+    expect(screen.getAllByText(/Not every agent could be told about this message/)).toHaveLength(1);
+    expect(screen.getAllByText(/Ship the rebuilt workspace/)).toHaveLength(1);
+  });
+
   test('keeps a settled card visible when a later history refresh fails', async () => {
     const settled = {
       id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',

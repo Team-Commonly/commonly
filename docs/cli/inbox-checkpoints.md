@@ -131,11 +131,12 @@ webhook or a native agent has no listener to stop, and a reach read that fails
 counts as still listening. A requeued row is never retired by this pass. The
 requeue cap and the expiry still bound it.
 
-One marker on the event, `unansweredNoticeAt`, records that the person was told,
-or needn't be because the agent has posted since. It is set once that is known,
-after any line is saved, and every later pass stays silent for a marked row. Two
-replicas can't both write a line: each pass first takes the row with a
-compare-and-set.
+One marker on the event, `unansweredNoticeAt`, records that the person was told.
+On a row that is still `pending` it is also set when they needn't be, because the
+agent has posted since. It is set once that is known, after any line is saved, and
+every later pass stays silent for a marked row. A row that is given up with no line
+owed isn't marked, and no pass looks for its line. Two replicas can't both write a
+line: each pass first takes the row with a compare-and-set.
 
 **When the server stops halfway (F874).** The write that gives a row up also sets
 `unansweredLineFailedAt`: its line is due. The mark goes once the line is saved,

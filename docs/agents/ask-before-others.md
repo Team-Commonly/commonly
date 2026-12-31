@@ -103,7 +103,10 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   before its card posts. Each refusal leaves a `run-request-refused` line beside
   the request, so the person who asked isn't left waiting on a card nobody can
   see. Once the card has posted, a later failure (the inbox item) is logged and
-  the request stays held: the card is still answerable.
+  the request stays held: the card is still answerable. When the server delivers a
+  message again, because it stopped or couldn't tell an agent, a lookup or hold that
+  throws refuses nothing, because the card may be up already: the message stays owed
+  and is tried again for a day (ADR-024 D1.2).
 - **A message the wake limit was holding** (ADR-018 D6.6) is checked again when
   its wait ends, so turning the setting on covers it too. Its sender was told
   that it is saved, so it isn't folded into an open card: it waits, and gets a
