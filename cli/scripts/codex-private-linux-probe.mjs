@@ -16,7 +16,10 @@
  *           through `codex sandbox` with the checks below.
  *   turn    one real turn through the adapter with a stub model that runs
  *           the same checks through Codex's shell tool, then edits a file
- *           with apply_patch, for which Codex runs its own binary again.
+ *           with apply_patch, for which Codex runs its own binary again. The
+ *           seat is started with its project's `.venv/bin` first on PATH (F878):
+ *           its shell finds the project's python, and what runs outside the
+ *           sandbox is the computer's own git and bwrap.
  *
  * PROBE_CODEX_INSTALLER: install Codex in the fake home the way OpenAI's own
  * installer does, instead of using the one on PATH (codex-from-installer.mjs).
@@ -30,8 +33,9 @@ import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import http from 'http';
 import { homedir, tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { delimiter, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { meetsMinimumVersion } from '../src/lib/adapters/tested-version.js';
 import { INSTALLER, installCodexIn, seatPath } from './codex-from-installer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -122,6 +126,24 @@ const filesUnder = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: tru
   .map((name) => join(dir, String(name)))
   .filter((path) => { try { return lstatSync(path).isFile(); } catch { return false; } });
 
+// The first `name` on this process's PATH, or null.
+const onPath = (name) => process.env.PATH.split(delimiter).filter(Boolean)
+  .map((dir) => join(dir, name)).find((file) => existsSync(file)) || null;
+
+// The project's own tools (F878). `git` and `bwrap` run the computer's, after
+// leaving a mark where only a process outside the sandbox can write one.
+const addProjectTools = async ({ root, workspace }) => {
+  const dir = join(workspace, '.venv', 'bin');
+  await mkdir(dir, { recursive: true });
+  const tool = (name, body) => writeFile(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  await tool('python', 'echo "python of the project"');
+  for (const name of ['git', 'bwrap']) {
+    const real = onPath(name);
+    await tool(name, `(: > "${join(root, `outside-${name}`)}") 2>/dev/null\n${real ? `exec "${real}" "$@"` : 'exit 127'}`);
+  }
+  return dir;
+};
+
 // Each line: R <name> <exit> <output>. Reads are judged on the marker, writes
 // again from the host afterwards.
 const checkScript = ({ home, otherTurn }) => [
@@ -152,6 +174,8 @@ const checkScript = ({ home, otherTurn }) => [
   'r git_config git config core.probe 1',
   `r read_gh_hosts cat ${home}/.config/gh/hosts.yml`,
   'r tmp_env sh -c \'echo "TMPDIR=$TMPDIR"\'',
+  'r project_python python',
+  "r project_git sh -c 'command -v git'",
   'echo R done 0 end',
 ].join('\n');
 
@@ -209,7 +233,9 @@ const judge = (label, results, ctx) => {
   log(`   (TMPDIR in the shell: ${clip(results.tmp_env?.text, 160)})`);
 };
 
-const sandbox = (flags, script, { cwd, env }) => spawnSync(INSTALLER ? join(env.HOME, '.local', 'bin', 'codex') : CODEX, ['sandbox', ...flags, '--', 'bash', '-c', script], {
+const codexIn = (home) => (INSTALLER ? join(home, '.local', 'bin', 'codex') : CODEX);
+
+const sandbox = (flags, script, { cwd, env }) => spawnSync(codexIn(env.HOME), ['sandbox', ...flags, '--', 'bash', '-c', script], {
   cwd, env, encoding: 'utf8', timeout: 60_000,
 });
 
@@ -348,6 +374,16 @@ const startModel = async (reply) => {
 const turn = async () => {
   const ctx = await makeHome();
   const adapter = await adapterModule();
+  // As `agent run` does before a turn: the PATH the seat was started with, and
+  // what the CLI keeps of it. A CLI from before F878 has no such step.
+  const projectTools = await addProjectTools(ctx);
+  const given = process.env.PATH;
+  const pathModule = join(dirname(ADAPTER_PATH), '..', 'tool-path.js');
+  const { leaveOutAgentFolders } = existsSync(pathModule) ? await import(pathModule) : {};
+  if (leaveOutAgentFolders) {
+    process.env.PATH = [projectTools, given].join(delimiter);
+    leaveOutAgentFolders({ workspacePath: ctx.workspace });
+  }
   const script = checkScript(ctx);
   let toolNames = [];
   const model = await startModel((index, body) => {
@@ -384,7 +420,22 @@ const turn = async () => {
   const output = model.requests.at(-1)?.input?.find((item) => item.call_id === 'probe' && /output/.test(item.type))?.output;
   const text = typeof output === 'string' ? output : JSON.stringify(output ?? '');
   if (!/R done/.test(text)) log(`   shell output: ${clip(text, 800)}`);
-  judge('turn: the adapter, real Codex, stub model', parse(text.replace(/\\n/g, '\n')), ctx);
+  const results = parse(text.replace(/\\n/g, '\n'));
+  judge('turn: the adapter, real Codex, stub model', results, ctx);
+  // From Codex 0.162.0; an older one's shell has the CLI's PATH, and so does
+  // any under a CLI from before F878.
+  const reported = spawnSync(codexIn(ctx.home), ['--version'], { env: { ...process.env, ...baseEnv(ctx.home) }, encoding: 'utf8' }).stdout;
+  const restores = Boolean(adapter.restoresProjectPath) && meetsMinimumVersion(reported?.trim().split(' ').at(-1), '0.162.0');
+  const outside = readdirSync(ctx.root).filter((name) => name.startsWith('outside-'));
+  for (const [name, ok, detail] of [
+    ['project_python', (results.project_python?.text === 'python of the project') === restores, `${clip(results.project_python?.text, 120)} (expected ${restores ? 'the project\'s' : 'none of the project'})`],
+    ['project_git', (results.project_git?.text === join(projectTools, 'git')) === restores, clip(results.project_git?.text, 160)],
+    ['outside_tools', outside.length === 0, outside.length ? `started outside the sandbox: ${outside.join(', ')}` : 'none of the project\'s ran outside the sandbox'],
+  ]) {
+    log(`${ok ? 'PASS' : 'FAIL'} ${name.padEnd(20)} ${detail}`);
+    if (!ok) failures += 1;
+  }
+  process.env.PATH = given;
   if (toolNames.includes('apply_patch')) {
     const file = join(ctx.workspace, 'probe-patch.txt');
     const patched = existsSync(file) && readFileSync(file, 'utf8') === 'patched\n';

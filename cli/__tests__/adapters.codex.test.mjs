@@ -544,6 +544,34 @@ describe('codex adapter — spawn()', () => {
     expect(cFlags.filter((f) => f.startsWith('default_permissions='))).toEqual([]);
   });
 
+  test.each(['darwin', 'linux', 'win32'])('a private seat\'s profile always denies folders of the host, on %s', async (platform) => {
+    const home = await mkdtemp(join(tmpdir(), 'commonly-codex-private-home-'));
+    await mkdir(join(home, '.codex'));
+    await writeFile(join(home, '.codex', 'auth.json'), '{"test":true}', 'utf8');
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    const env = { ...process.env, HOME: home, CODEX_HOME: join(home, '.codex') };
+    delete env.COMMONLY_CODEX_TRUSTED_PERIMETER;
+    delete env.XDG_STATE_HOME;
+
+    await codex.spawn('work', {
+      sessionId: null,
+      cwd: join(home, 'project'),
+      environment: { model: 'test-model' },
+      env,
+      agentName: 'private-denies',
+      _homeDir: home,
+      _platform: platform,
+      _codexTempRoot: NOT_CODEX_TEMP,
+      _spawnImpl: impl,
+    });
+
+    const { args } = calls[0];
+    expect(args).toContain('default_permissions="commonly_private"');
+    const filesystem = args.find((arg) => arg.startsWith('permissions.commonly_private.filesystem='));
+    const denied = [...filesystem.matchAll(/"([^"]+)"="deny"/g)].map(([, path]) => path);
+    expect(denied).toEqual(expect.arrayContaining(['~/.commonly', '~/.claude', '~/.ssh', '~/.aws']));
+  });
+
   test('F387: a native Windows private seat without the opt-out gets no POSIX-only keys', async () => {
     const operatorHome = await mkdtemp(join(tmpdir(), 'commonly-codex-operator-home-'));
     await writeFile(join(operatorHome, 'auth.json'), '{"test":true}', 'utf8');

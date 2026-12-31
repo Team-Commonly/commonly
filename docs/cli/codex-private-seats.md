@@ -12,7 +12,7 @@ enforces it with bubblewrap. A cloud-codex pod keeps its own policy.
 | Read the disk | yes, all of it except the denied folders | only Codex's minimal set, the workspace, and on a Mac the folder OpenAI's installer keeps Codex in (below) |
 | Write | the workspace; what a commit writes in `.git` (below); one temp folder of the turn's own | the workspace |
 | Network | on | off |
-| Shell environment | inherited, with Codex's secret-name filter on; `TMPDIR`, `TMPPREFIX` and `xcrun_db` point at the turn's temp folder | an allowlist (`PATH`, `HOME`, `LANG` …) |
+| Shell environment | inherited, with Codex's secret-name filter on; `TMPDIR`, `TMPPREFIX` and `xcrun_db` point at the turn's temp folder; `PATH` has the project's own entries back, from Codex 0.162.0 ([the CLI README](README.md#an-agent-says-its-tool-is-in-a-folder-an-agent-can-change)) | an allowlist (`PATH`, `HOME`, `LANG` …); `PATH` as on the left when it can write in its workspace |
 | Denied | `~/.commonly` (every seat's tokens and state; the seat's own workspace stays open), `~/.claude`, the Codex home (`~/.codex`, and `$CODEX_HOME` when it is elsewhere; on Linux the seat runs from a home of its own instead, below), other seats' Codex homes, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.config/gcloud`, the temp roots (`$TMPDIR`, `/private/tmp`) | the same secret folders, plus `~/.config` and everything not admitted |
 | Approvals | never asked; a denied action goes back to the model | the same |
 | Its own `config.toml` | kept (the profile's `-c` keys still win over it) | ignored |

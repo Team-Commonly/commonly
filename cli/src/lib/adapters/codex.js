@@ -90,6 +90,7 @@ import { describeMcpCommand } from '../mcp-server-version.js';
 import { BACKGROUND_PROCESS_CUE, buildMemoryPreamble, ROW_SLICING_CUE } from '../memory-bridge.js';
 import { resolveSkillSource, skillsAsText } from '../skill-prompt.js';
 import { isLegacySandboxTrust, normalizeSandboxTrust, refuseWorkspaceTrust } from '../environment.js';
+import { projectShellPath } from '../tool-path.js';
 import { contains, realpathOfNearest, refuseWorkspaceHoldingTurnDirs } from '../sandbox/turn-dir.js';
 import { refuseCodeRunningGitSetup } from '../sandbox/workspace-git-config.js';
 import { codexTrustedPerimeter } from '../sandbox/codex-perimeter.js';
@@ -930,6 +931,18 @@ const commitHookReadPaths = (commitAttributionEnv) => {
   return { commitHooksPath, originalHookPaths };
 };
 
+// F878: whether a seat's own shell gets its project's PATH entries back. Only a
+// shell inside Codex's sandbox that can write in the project, and from the
+// Codex version on whose sandbox reads its own PATH apart from the shell's.
+const SHELL_PATH_CODEX_MIN_VERSION = '0.162.0';
+const givesShellProjectPath = ({ publicSandboxMode, privateProfile, version, platform }) => (
+  platform !== 'win32' && (privateProfile || publicSandboxMode === 'workspace')
+  && meetsMinimumVersion(version, SHELL_PATH_CODEX_MIN_VERSION)
+);
+// Codex sets it again after the shell's own startup files. Codex itself, its
+// sandbox and its MCP servers keep the PATH they were started with.
+const shellPathSet = (shellPath) => (shellPath ? [`${toml('PATH')}=${toml(shellPath)}`] : []);
+
 // Codex's default name filter treats GIT_CONFIG_KEY_n as sensitive, so the
 // attribution keys are set again after filtering. Their values stay in the
 // environment instead of riding argv.
@@ -944,6 +957,7 @@ const publicPermissionProfileFlags = (
   codexHelperReadPaths = [],
   platform = process.platform,
   workspacePath = null,
+  shellPath = null,
 ) => {
   if (!PUBLIC_SANDBOX_MODES.has(mode)) {
     throw new Error(
@@ -967,7 +981,7 @@ const publicPermissionProfileFlags = (
   const shellTmpDir = workspaceAccess === 'write' && workspacePath
     ? [`${toml('TMPDIR')}=${toml(workspacePath)}`, `${toml('TMPPREFIX')}=${toml(join(workspacePath, 'zsh'))}`]
     : [];
-  const shellSet = [...gitConfigKeySet, ...shellTmpDir];
+  const shellSet = [...gitConfigKeySet, ...shellTmpDir, ...shellPathSet(shellPath)];
   const filesystem = [
     '":minimal"="read"',
     '"~/.commonly"="deny"',
@@ -1027,6 +1041,7 @@ const publicPermissionProfileFlags = (
 // codex-cli 0.164.0, a write key inside a denied folder works there). The
 // Codex home is privateCodexHomeDenies'. gh keeps working: on macOS its
 // login is in the keychain, which a credential the seat itself uses has to be.
+// Never empty, on any platform: adapters.codex.test.mjs holds it to that.
 const PRIVATE_SECRET_DENIES = Object.freeze([
   '~/.commonly', '~/.claude', '~/.ssh', '~/.aws', '~/.gnupg',
   '~/.kube', '~/.docker', '~/.netrc', '~/.config/gcloud',
@@ -1207,6 +1222,7 @@ const privatePermissionProfileFlags = ({
   home = homedir(),
   otherCodexHomes = [],
   codexHomeLinks = [],
+  shellPath = null,
 } = {}) => {
   const { commitHooksPath, originalHookPaths } = commitHookReadPaths(commitAttributionEnv);
   const posix = platform !== 'win32';
@@ -1247,6 +1263,7 @@ const privatePermissionProfileFlags = ({
         `${toml('xcrun_db')}=${toml(join(shellTemp, 'xcrun_db'))}`,
       ]
       : []),
+    ...shellPathSet(shellPath),
   ];
   return [
     '-c', `default_permissions=${toml(PRIVATE_PERMISSION_PROFILE)}`,
@@ -1655,6 +1672,7 @@ const buildArgs = ({
   privateHome = homedir(),
   privateOtherCodexHomes = [],
   privateCodexHomeLinks = [],
+  shellPath = null,
   loginFileStore = false,
   // Only the microVM turn passes false: its host writes the Codex home's
   // config.toml fresh each turn (microvmGuestCodexConfig).
@@ -1703,6 +1721,7 @@ const buildArgs = ({
         codexHelperReadPaths,
         platform,
         workspacePath,
+        shellPath,
       ),
       ...providerRouteFlags(providerProxy),
       ...PUBLIC_BUILTIN_TOOL_FLAGS,
@@ -1721,6 +1740,7 @@ const buildArgs = ({
         home: privateHome,
         otherCodexHomes: privateOtherCodexHomes,
         codexHomeLinks: privateCodexHomeLinks,
+        shellPath,
       });
   const common = [
     '--json',
@@ -2601,6 +2621,20 @@ const codexAdapter = {
     return { found: version, required: PUBLIC_CODEX_MIN_VERSION };
   },
 
+  async restoresProjectPath({
+    environment, env = process.env, unconfined = false, platform = process.platform, ...opts
+  } = {}) {
+    if (unconfined || platform === 'win32') return false;
+    const sandbox = normalizeSandboxTrust(environment?.sandbox);
+    const publicSandboxMode = sandbox?.trust === 'public' ? sandbox.mode ?? 'workspace' : null;
+    return givesShellProjectPath({
+      publicSandboxMode,
+      privateProfile: publicSandboxMode === null && !codexTrustedPerimeter(env),
+      version: await readCodexVersion(opts, env),
+      platform,
+    });
+  },
+
   async startNotice({ env = process.env, unconfined = false, ...opts } = {}) {
     if (unconfined || codexTrustedPerimeter(env)) return null;
     let version;
@@ -2970,6 +3004,9 @@ const codexAdapter = {
           ])]
           : [],
         privateCodexHomeLinks: privateCodexHome?.links || [],
+        shellPath: givesShellProjectPath({
+          publicSandboxMode, privateProfile, version: codexVersion, platform: ctx._platform || process.platform,
+        }) ? projectShellPath(envValue(childEnv, 'PATH'), ctx.cwd) : null,
         // F450: a seat with a home of its own keeps the person's login in
         // auth.json, linked to theirs. Codex's file store writes a refreshed
         // login through that link (open + truncate, codex-rs login

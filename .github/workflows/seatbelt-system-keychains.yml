@@ -4,7 +4,10 @@ on:
   pull_request:
     paths:
       - 'cli/src/lib/sandbox/seatbelt.js'
+      - 'cli/src/lib/adapters/claude.js'
       - 'cli/src/lib/adapters/opencode.js'
+      - 'cli/src/lib/tool-path.js'
+      - 'cli/__tests__/adapters.claude.project-path.seatbelt.smoke.test.mjs'
       - 'cli/__tests__/adapters.opencode.seatbelt.smoke.test.mjs'
       - 'cli/__tests__/seatbelt.system-keychains.smoke.test.mjs'
       - 'cli/__tests__/seatbelt.claude-keychain-read.smoke.test.mjs'
@@ -45,6 +48,7 @@ jobs:
             __tests__/seatbelt.system-keychains.smoke.test.mjs \
             __tests__/seatbelt.claude-keychain-read.smoke.test.mjs \
             __tests__/seatbelt.claude-keychain-save.smoke.test.mjs \
+            __tests__/adapters.claude.project-path.seatbelt.smoke.test.mjs \
             __tests__/adapters.opencode.seatbelt.smoke.test.mjs \
             __tests__/adapters.qwen.seatbelt.smoke.test.mjs \
             __tests__/seatbelt.claude-runtime.smoke.test.mjs \
