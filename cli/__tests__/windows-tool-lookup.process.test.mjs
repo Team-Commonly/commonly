@@ -6,11 +6,12 @@
 import { expect, test } from '@jest/globals';
 import { execFileSync, spawnSync } from 'child_process';
 import {
-  copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { windowsServicePaths } from '../src/lib/daemon-service-windows.js';
 
 const windowsTest = process.platform === 'win32' ? test : test.skip;
 const source = (path) => new URL(`../src/lib/${path}`, import.meta.url);
@@ -58,6 +59,10 @@ windowsTest('`daemon stop` asks Windows\' own task scheduler, whatever folder it
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'cli-f877-')));
   try {
     const mark = join(folder, 'started');
+    // The daemon counts as installed once its task's definition is there.
+    const definition = windowsServicePaths(folder).file;
+    mkdirSync(dirname(definition), { recursive: true });
+    writeFileSync(definition, '');
     copyFileSync(process.execPath, join(folder, 'schtasks.exe'));
     // Every Node loads this first, so the copy would leave its mark.
     writeFileSync(join(folder, 'mark.cjs'), `if (/schtasks\\.exe$/i.test(process.execPath)) require('fs').writeFileSync(${JSON.stringify(mark)}, '');`);

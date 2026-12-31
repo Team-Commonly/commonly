@@ -863,17 +863,13 @@ describe('codex adapter — spawn()', () => {
   });
 
   // F877. The jest setup gives every suite a home with no build in it.
-  const withCommonlyTools = (sandbox) => ({
+  const withCommonlyTools = {
     model: 'test-model',
-    ...(sandbox ? { sandbox } : {}),
     mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'] }],
-  });
-  test.each([
-    ['with no sandbox settings', null],
-    ['in private pods only', { trust: 'workspace' }],
-  ])('a private agent %s doesn\'t start a turn until its tools are prepared', async (_label, sandbox) => {
+  };
+  test('a private agent doesn\'t start a turn until its tools are prepared', async () => {
     const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
-    const turn = () => codex.spawn('hi', { environment: withCommonlyTools(sandbox), env: spawnEnv(), _spawnImpl: impl });
+    const turn = () => codex.spawn('hi', { environment: withCommonlyTools, env: spawnEnv(), _spawnImpl: impl });
     await expect(turn()).rejects.toMatchObject({ code: 'public_mcp_unavailable' });
     expect(calls).toHaveLength(0);
     const bin = await withPreparedTools(async (file) => { await turn(); return file; });
@@ -886,16 +882,17 @@ describe('codex adapter — spawn()', () => {
     ['in its own container', { env: { ...spawnEnv(), COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }],
   ])('an agent that runs %s starts its tools as before', async (_label, ctx) => {
     const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
-    await codex.spawn('hi', { environment: withCommonlyTools(), env: spawnEnv(), _spawnImpl: impl, ...ctx });
+    await codex.spawn('hi', { environment: withCommonlyTools, env: spawnEnv(), _spawnImpl: impl, ...ctx });
     expect(calls[0].args).toContain('mcp_servers.commonly.args=["-y","@commonlyai/mcp@latest"]');
   });
 
   test.each([
-    ['with no sandbox settings', { environment: {} }, true],
-    ['in private pods only', { environment: { sandbox: { trust: 'workspace' } } }, true],
+    ['as a private agent', { environment: {} }, true],
     ['with the whole environment', { environment: {}, unconfined: true }, false],
     ['in its own container', { environment: {}, env: { COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }, false],
-  ])('an agent that runs %s says whether its tools have to be prepared first', (_label, given, expected) => {
+    // Its trust already says so (mcp-first-run.js).
+    ['as a public agent', { environment: { sandbox: { trust: 'public' } } }, false],
+  ])('an agent that runs %s says whether it asks for prepared tools', (_label, given, expected) => {
     expect(codex.needsPreparedTools({ env: {}, ...given })).toBe(expected);
   });
 
