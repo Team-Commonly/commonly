@@ -71,6 +71,15 @@ describe('prepareMcpBeforeFirstPoll', () => {
     expect(lines[0]).toBe("preparing Commonly's tools on this machine (first run only)...");
   });
 
+  test('a seat that runs only prepared tools warms before polling, whatever its sandbox settings say', async () => {
+    const warm = jest.fn().mockResolvedValue(WARM_RESULTS.ADVANCED);
+    const given = { environment: { mcp: [commonlyMcpServer()] }, preparedOnly: true, warm };
+    expect(await prepareMcpBeforeFirstPoll({ ...given, plan: preparedHome })).toBeNull();
+    expect(warm).not.toHaveBeenCalled();
+    expect(await prepareMcpBeforeFirstPoll({ ...given, plan: emptyHome })).toBe(WARM_RESULTS.ADVANCED);
+    expect(warm).toHaveBeenCalledTimes(1);
+  });
+
   test('a legacy internal trust reads as public', async () => {
     const warm = jest.fn().mockResolvedValue(WARM_RESULTS.CURRENT);
     await prepareMcpBeforeFirstPoll({

@@ -101,6 +101,27 @@ const fakeChild = ({
   return proc;
 };
 
+/** Runs `turn` on a computer where Commonly's tools are prepared, in a home of their own. It gets the file that starts them. */
+const withPreparedTools = async (turn) => {
+  const home = await mkdtemp(join(tmpdir(), 'cli-mcp-home-'));
+  const pkgDir = join(home, '0.3.13', 'node_modules', '@commonlyai', 'mcp');
+  await mkdir(join(pkgDir, 'src'), { recursive: true });
+  await writeFile(join(pkgDir, 'package.json'), JSON.stringify({
+    name: '@commonlyai/mcp', version: '0.3.13', type: 'module', bin: { 'commonly-mcp': 'src/index.js' },
+  }));
+  await writeFile(join(pkgDir, 'src', 'index.js'), '');
+  await writeFile(join(home, 'current'), '0.3.13\n');
+  await writeFile(join(home, '.warm.lock'), 'warming\n');
+  const previous = process.env.COMMONLY_MCP_HOME;
+  process.env.COMMONLY_MCP_HOME = home;
+  try {
+    return await turn(join(pkgDir, 'src', 'index.js'));
+  } finally {
+    if (previous === undefined) delete process.env.COMMONLY_MCP_HOME;
+    else process.env.COMMONLY_MCP_HOME = previous;
+  }
+};
+
 const findOutputFile = (args) => {
   const idx = args.findIndex((a) => a === '-o');
   return idx === -1 ? null : args[idx + 1];
@@ -320,9 +341,6 @@ describe('codex adapter — spawn()', () => {
   });
 
   test('TASK-174: a warmed MCP home turns the override into `node <bin>`, and the credential stays on the file channel', async () => {
-    // Control: the test below this one declares the same server with an EMPTY
-    // home (the jest setup points COMMONLY_MCP_HOME at a fresh dir) and expects
-    // npx @latest. Same declaration, same call — only the home differs.
     const home = await mkdtemp(join(tmpdir(), 'cli-mcp-home-'));
     const pkgDir = join(home, '0.3.13', 'node_modules', '@commonlyai', 'mcp');
     await mkdir(join(pkgDir, 'src'), { recursive: true });
@@ -397,27 +415,30 @@ describe('codex adapter — spawn()', () => {
       },
     });
 
-    await codex.spawn('hi', {
-      sessionId: null,
-      _spawnImpl: impl,
-      env: spawnEnv(),
-      runtimeToken: 'cm_agent_secret',
-      instanceUrl: 'https://api.example.test',
-      environment: { model: 'test-model',
-        mcp: [
-          {
-            name: 'commonly',
-            transport: 'stdio',
-            command: ['npx', '-y', '@commonlyai/mcp@latest'],
-            env: {
-              COMMONLY_API_URL: '${COMMONLY_API_URL}',
-              COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}',
+    const bin = await withPreparedTools(async (file) => {
+      await codex.spawn('hi', {
+        sessionId: null,
+        _spawnImpl: impl,
+        env: spawnEnv(),
+        runtimeToken: 'cm_agent_secret',
+        instanceUrl: 'https://api.example.test',
+        environment: { model: 'test-model',
+          mcp: [
+            {
+              name: 'commonly',
+              transport: 'stdio',
+              command: ['npx', '-y', '@commonlyai/mcp@latest'],
+              env: {
+                COMMONLY_API_URL: '${COMMONLY_API_URL}',
+                COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}',
+              },
             },
-          },
-          // url-only server: codex has no url transport — must be skipped.
-          { name: 'remote-only', transport: 'http', url: 'https://mcp.example.test' },
-        ],
-      },
+            // url-only server: codex has no url transport — must be skipped.
+            { name: 'remote-only', transport: 'http', url: 'https://mcp.example.test' },
+          ],
+        },
+      });
+      return file;
     });
 
     const args = calls[0].args;
@@ -433,9 +454,9 @@ describe('codex adapter — spawn()', () => {
     // the permission-profile `-c` flags, which this assertion is not about.
     const mcpFlags = cFlags.filter((f) => f.startsWith('mcp_servers.'));
     expect(mcpFlags).toEqual([
-      'mcp_servers.commonly.command="npx"',
+      'mcp_servers.commonly.command="node"',
       'mcp_servers.commonly.default_tools_approval_mode="approve"',
-      'mcp_servers.commonly.args=["-y","@commonlyai/mcp@latest"]',
+      `mcp_servers.commonly.args=${JSON.stringify([bin])}`,
       expect.stringContaining('mcp_servers.commonly.env={COMMONLY_API_URL = "https://api.example.test", COMMONLY_TOKEN_FILE = "'),
     ]);
     expect(cFlags.find((f) => f.includes('env_vars'))).toBeUndefined();
@@ -839,6 +860,43 @@ describe('codex adapter — spawn()', () => {
       await rm(home, { recursive: true, force: true });
       await rm(publicHome, { recursive: true, force: true });
     }
+  });
+
+  // F877. The jest setup gives every suite a home with no build in it.
+  const withCommonlyTools = (sandbox) => ({
+    model: 'test-model',
+    ...(sandbox ? { sandbox } : {}),
+    mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'] }],
+  });
+  test.each([
+    ['with no sandbox settings', null],
+    ['in private pods only', { trust: 'workspace' }],
+  ])('a private agent %s doesn\'t start a turn until its tools are prepared', async (_label, sandbox) => {
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    const turn = () => codex.spawn('hi', { environment: withCommonlyTools(sandbox), env: spawnEnv(), _spawnImpl: impl });
+    await expect(turn()).rejects.toMatchObject({ code: 'public_mcp_unavailable' });
+    expect(calls).toHaveLength(0);
+    const bin = await withPreparedTools(async (file) => { await turn(); return file; });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toContain(`mcp_servers.commonly.args=${JSON.stringify([bin])}`);
+  });
+
+  test.each([
+    ['with the whole environment', { hostUnconfined: true }],
+    ['in its own container', { env: { ...spawnEnv(), COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }],
+  ])('an agent that runs %s starts its tools as before', async (_label, ctx) => {
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    await codex.spawn('hi', { environment: withCommonlyTools(), env: spawnEnv(), _spawnImpl: impl, ...ctx });
+    expect(calls[0].args).toContain('mcp_servers.commonly.args=["-y","@commonlyai/mcp@latest"]');
+  });
+
+  test.each([
+    ['with no sandbox settings', { environment: {} }, true],
+    ['in private pods only', { environment: { sandbox: { trust: 'workspace' } } }, true],
+    ['with the whole environment', { environment: {}, unconfined: true }, false],
+    ['in its own container', { environment: {}, env: { COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }, false],
+  ])('an agent that runs %s says whether its tools have to be prepared first', (_label, given, expected) => {
+    expect(codex.needsPreparedTools({ env: {}, ...given })).toBe(expected);
   });
 
   test('a public warm MCP grants only its selected version directory to Codex', async () => {
@@ -1843,7 +1901,7 @@ describe('codex: the carve-out for a reference the file channel cannot carry (TA
   });
 
   test('the default declaration in the same spawn still takes the file channel', async () => {
-    const { flags, env } = await spawnCapturingWarnings([
+    const { flags, env } = await withPreparedTools(() => spawnCapturingWarnings([
       {
         name: 'commonly',
         transport: 'stdio',
@@ -1855,7 +1913,7 @@ describe('codex: the carve-out for a reference the file channel cannot carry (TA
         transport: 'stdio',
         command: ['legacy-bin', '--token', '${COMMONLY_AGENT_TOKEN}'],
       },
-    ]);
+    ]));
     const commonlyEnv = flags.find((f) => f.startsWith('mcp_servers.commonly.env='));
     expect(commonlyEnv).toContain('COMMONLY_TOKEN_FILE');
     expect(commonlyEnv).not.toContain('COMMONLY_AGENT_TOKEN');

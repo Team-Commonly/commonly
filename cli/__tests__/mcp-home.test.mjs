@@ -373,7 +373,7 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
         home, publicSeat: true, spawnImpl, warn, childPath: '/tmp/warm-child.mjs',
       })).toBeNull();
       expect(calls).toHaveLength(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this public turn'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this turn'));
       // A pinned declaration is also a package runner; it must not bypass the
       // public-seat rule simply because the shared home planner leaves it alone.
       expect(prepareMcpSpawn(['npx', '-y', '@commonlyai/mcp@0.3.13'], {
@@ -383,6 +383,23 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
       process.chdir(priorCwd);
       rmSync(workspace, { recursive: true, force: true });
     }
+  });
+
+  // F877: a private Codex agent.
+  test('a seat that runs only prepared tools waits for them; any other server starts as declared', () => {
+    const home = makeHome();
+    const { calls, spawnImpl } = warmSpy();
+    const warn = jest.fn();
+    const options = { home, preparedOnly: true, spawnImpl, warn, childPath: '/tmp/warm-child.mjs' };
+    expect(prepareMcpSpawn(SHIPPED_COMMAND, options)).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this turn'));
+    for (const declared of [['npx', '-y', '@commonlyai/mcp@0.3.13'], ['npx', '-y', 'some-other-server'], ['notes-server']]) {
+      expect(prepareMcpSpawn(declared, options)).toEqual(declared);
+    }
+    const bin = installVersion(home, '0.3.13');
+    pointAt(home, '0.3.13');
+    expect(prepareMcpSpawn(SHIPPED_COMMAND, options)).toEqual(['node', bin]);
   });
 
   test('a public warm seat still executes the selected bin', () => {
