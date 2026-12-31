@@ -20,6 +20,7 @@ export function merge(reports, expected) {
     kills: addKills(good.map((r) => killsOf(r.results || []))),
     skipped: good.flatMap((r) => r.skipped || []),
     polls: addPolls(good.map((r) => r.polls).filter(Boolean)),
+    held: addHeld(good.map((r) => r.held).filter(Boolean)),
     // A missed fault is listed too: it's what the reader needs to see.
     ...(reports.some((r) => r.faults) ? { faults: reports.flatMap((r) => r.faults || []) } : {}),
   };
@@ -42,6 +43,8 @@ export function addPolls(parts) {
   for (const [status, n] of parts.flatMap((p) => Object.entries(p.failed))) failed[status] = (failed[status] || 0) + n;
   return { sent: parts.reduce((n, p) => n + p.sent, 0), failed };
 }
+/** All parts' owed wakes to an agent for whom the server held one. */
+export const addHeld = (parts) => ({ owed: parts.reduce((n, p) => n + p.owed, 0), came: parts.reduce((n, p) => n + p.came, 0) });
 const countsOf = (byStatus) => Object.entries(byStatus).map(([status, n]) => `${n} with ${status}`).join(', ');
 
 function loadLine({ open = [], tooQuiet = 0, slowestMs = 0, traffic = {} }) {
@@ -123,6 +126,8 @@ export function toMarkdown(report) {
   const good = report.random ? `${count('nothing lost')} with nothing lost` : `${count('kept') - quiet} kept`;
   lines.push(`${good}, ${count('broken')} broken, ${count('not tested')} not tested${quiet ? `, ${quiet} kept without a kill (the case has none)` : ''}. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
   if (report.polls?.sent) lines.push(`The agents sent ${report.polls.sent} polls while waiting; ${countsOf(report.polls.failed) || 'none'} failed.`, '');
+  if (report.held?.owed) lines.push(`${report.held.owed} owed wakes were for an agent for whom the server held one, because agents woke one another too often. ${report.held.came} of them came, some after a longer wait.`, '');
+  else if (report.held) lines.push('The server held none of the owed wakes.', '');
   if (report.skipped?.length) lines.push(`No kill in: ${report.skipped.join('; ')}.`, '');
   lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | after something was saved | kills that put it at risk | reminders |', '|---|---|---|---|---|---|---|---|---|---|');
   for (const r of report.rows) {

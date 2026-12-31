@@ -2,18 +2,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { call, pace } from '../lib/api.mjs';
-import { actions } from '../lib/actions.mjs';
+import { actions, CLAIM_LINE } from '../lib/actions.mjs';
 import { killsOf, summarize } from '../lib/judge.mjs';
 import { HOURS } from '../lib/ageing.mjs';
 import { Runner } from '../lib/runner.mjs';
 import { standIn } from './stand-in.mjs';
 
 pace.factor = 0.02;
-async function brokenRules(breaks, cases = actions, how = {}) {
+async function brokenRules(breaks, cases = actions, { waitMs = 3000, heldMs, repeats = 1, ...how } = {}) {
   const stack = await standIn({ breaks, ...how });
   try {
-    const found = await new Runner({ stack, waitMs: 3000, say() {} }).gaps(cases, { repeats: 1 });
-    return { found, rows: summarize(found, { repeats: 1 }), broken: [...new Set(found.filter((f) => f.verdict === 'broken').map((f) => f.rule))].sort() };
+    const runner = new Runner({ stack, waitMs, heldMs, say() {} });
+    const found = await runner.gaps(cases, { repeats });
+    return { found, held: runner.held, rows: summarize(found, { repeats }), broken: [...new Set(found.filter((f) => f.verdict === 'broken').map((f) => f.rule))].sort() };
   } finally { stack.stop(); }
 }
 
@@ -29,6 +30,7 @@ for (const [breaks, rule, cases] of [
   // The delivery cases start from such a wake, so they can't run without it.
   ['message wake', ['saved message and its wake'], actions.filter((a) => !a.keepsEvents).map((a) => ({ ...a, variants: ['new agents'] }))],
   ['chat line', ['saved change and its line in the chat']],
+  ['line once', ['told once']],
   ['result', ['saved whole']],
   ['creator told', ['the creator is told']],
   ['comes back', ['an unanswered delivery comes back']],
@@ -50,9 +52,9 @@ const only = (text) => actions.filter((a) => a.name.includes(text));
 // `how`: with every asked kill landing.
 const killed = { killable: true, landEvery: 1 };
 const quiet = async (how, cases) => {
-  const { found, rows } = await brokenRules([], cases, how);
+  const { found, rows, held } = await brokenRules([], cases, how);
   assert.deepEqual(found.filter((f) => f.verdict === 'broken').map((f) => [f.action, f.rule, f.missing]), []);
-  return { found, rows };
+  return { found, rows, held };
 };
 
 test('a delivery that waits and is never handed over again is neither closed nor back', async () => {
@@ -100,8 +102,41 @@ test('the same news under another event id is told twice', async () => {
 });
 
 test('history and chat lines may use any words, and there may be more than one line', async () => {
-  const { found } = await quiet({ does: ['other words'] }, actions.filter((a) => !a.keepsEvents));
+  const { found, rows } = await quiet({ does: ['other words'] }, actions.filter((a) => !a.keepsEvents));
   assert.ok(found.some((f) => f.rule === 'saved change and its line in the chat'));
+  const once = rows.find((r) => r.part === CLAIM_LINE);
+  assert.deepEqual([once.verdict, once.doubt], ['not tested', true]);
+});
+
+test('a claim is killed between its wakes and its line, ten times after each wake', async () => {
+  const { rows, found } = await quiet({ ...killed, does: ['tells of claims'], repeats: 2 }, only('claim a task'));
+  const at = (gap) => found.filter((f) => f.at === gap && f.rule === 'saved change and its line in the chat').map((f) => f.atRisk);
+  // As the server saves them, the line comes first, so these kills put nothing at risk.
+  for (const n of [1, 2]) assert.deepEqual(at(`after:mongo:agentevents:insert:${n}`), [false, false]);
+  for (const n of [1, 2]) assert.deepEqual(at(`after:mongo:agentevents:insert:${n} before:pg:messages:insert:1`), Array(10).fill(true));
+  for (const r of rows.filter((x) => /line/.test(x.rule + x.part))) assert.deepEqual([r.verdict, r.killsAtRisk], ['kept', 22]);
+});
+
+test('a line that is lost only there is caught there', async () => {
+  const { rows } = await brokenRules(['repair'], only('claim a task'), { ...killed, does: ['tells of claims'], repeats: 2 });
+  const line = rows.find((r) => r.rule === 'saved change and its line in the chat');
+  assert.deepEqual([line.verdict, line.brokenGaps.filter((gap) => gap.includes(' before:')).map((gap) => /\((.*)\)$/.exec(gap)[1])], ['broken', ['10 of 10', '10 of 10']]);
+});
+
+test('a wake that the server holds is owed all the same: it may come after a longer wait', async () => {
+  const how = { ...killed, does: ['holds'], waitMs: 400, heldMs: 5000 };
+  const { rows, held, found } = await quiet(how, only('an agent\'s message names'));
+  assert.deepEqual(rows.map((r) => [r.rule, r.verdict]), [['saved message and its wake', 'kept'], ['told once', 'kept']]);
+  assert.ok(held.owed >= 3 && held.came === held.owed, JSON.stringify(held));
+  assert.ok(found.some((f) => f.held));
+});
+
+test('a wake that is held and never sent is lost', async () => {
+  const { rows, held } = await brokenRules(['held wake'], only('an agent\'s message names'), { ...killed, does: ['holds'], waitMs: 400, heldMs: 1000 });
+  const [wake] = rows;
+  assert.match(wake.verdict, /^broken/);
+  assert.match(wake.missing, /^the wake never came, though the server holds one for this agent \(not within 1(\.\d)? s\)$/);
+  assert.ok(held.owed > 0 && held.came === 0, JSON.stringify(held));
 });
 
 test('a repair after the wait is reported with how long the test waited', async () => {

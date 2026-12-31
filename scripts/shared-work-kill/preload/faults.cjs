@@ -66,6 +66,23 @@ function createFault(name, log = () => {}) {
         return mine;
       },
     }),
+    // The driver gets the pushed wake as a Mongoose document, and would save that as `toBSON` gives it.
+    'claim line not owed': () => ({
+      mongoWrite(cmd, run) {
+        if (cmd.insert || tableOf(cmd) !== 'tasks') return run();
+        let found = false;
+        const changed = changeUpdates(cmd, (q, u) => {
+          const pushed = u && u.$push && u.$push.owedWakes;
+          if (!pushed || !pushed.claimLine) return { q, u };
+          found = true;
+          const { claimLine, ...rest } = typeof pushed.toBSON === 'function' ? pushed.toBSON() : pushed;
+          return { q, u: { ...u, $push: { ...u.$push, owedWakes: rest } } };
+        });
+        if (!found) return run();
+        hit();
+        return run(changed);
+      },
+    }),
     'silent delivery kept': () => onUpdate('agentevents', (q, set) => q.status === 'delivered' && q.deliveredAt && set.status === 'pending',
       (q, u) => ({ q: never(q), u })),
     'old delivery accepted': () => onUpdate('agentevents', (q, set) => closes(q, set) && q.deliveryNonce, (q, u) => {

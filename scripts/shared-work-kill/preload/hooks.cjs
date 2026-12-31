@@ -22,12 +22,14 @@ function hookMongo(Connection, tracker, fault = {}) {
     let sent = cmd;
     const run = (changed = cmd) => { sent = changed; return original.call(this, ns, changed, ...rest); };
     if (!write) return fault.mongoRead ? fault.mongoRead(cmd, run) : run();
+    const wait = tracker.hold(write);
+    if (wait) await wait;
     const finish = tracker.begin(write);
     try {
       const reply = await (fault.mongoWrite ? fault.mongoWrite(cmd, run) : run());
       // A planted fault may have changed whom an event is for. The log says what was written.
-      const { agent, digest } = sent === cmd ? write : mongoWrite(sent);
-      finish({ ...mongoOutcome(reply), agent: agent || null, digest: Boolean(digest) });
+      const { agent, digest, held } = sent === cmd ? write : mongoWrite(sent);
+      finish({ ...mongoOutcome(reply), agent: agent || null, digest: Boolean(digest), held: Boolean(held) });
       return reply;
     } catch (error) {
       finish({ ok: false });
@@ -43,6 +45,11 @@ function hookPgClient(Client, tracker, fault = {}) {
     const text = typeof config === 'string' ? config : config && config.text;
     const word = pgTransactionWord(text);
     const write = pgWrite(text);
+    const wait = write && !(config && typeof config.submit === 'function') && tracker.hold(write);
+    if (wait) {
+      const later = wait.then(() => query.call(this, config, values, callback));
+      return typeof values === 'function' || callback ? undefined : later;
+    }
     const inTransaction = Boolean(this.killTestTransaction);
     if (word === 'begin') this.killTestTransaction = true;
     if (word === 'commit' || word === 'rollback') this.killTestTransaction = false;

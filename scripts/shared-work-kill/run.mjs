@@ -14,7 +14,7 @@ import { age } from './lib/ageing.mjs';
 import { Runner } from './lib/runner.mjs';
 import { faults, judgeFault, judgeNoKill, judgeNoLoad, judgeTooEarly } from './lib/faults.mjs';
 import { randomReport, summarize } from './lib/judge.mjs';
-import { addPolls, toMarkdown } from './lib/report.mjs';
+import { addHeld, addPolls, toMarkdown } from './lib/report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: args } = parseArgs({
@@ -59,7 +59,7 @@ const env = {
 
 const named = actions.filter((a) => a.name.includes(args.only));
 const mine = (list) => list.filter((_, i) => i % shards === shard - 1);
-const report = { mode: args.mode, shard: args.shard, repeats: args.repeats, waitMs: WAIT_MS, faulty: null, polls: { sent: 0, failed: {} }, serverStartMs: [], skipped: [], rows: [], results: [] };
+const report = { mode: args.mode, shard: args.shard, repeats: args.repeats, waitMs: WAIT_MS, faulty: null, polls: { sent: 0, failed: {} }, held: { owed: 0, came: 0 }, serverStartMs: [], skipped: [], rows: [], results: [] };
 
 // Results that failed polls made worthless: this part is at fault then.
 const unsure = [];
@@ -75,6 +75,7 @@ async function withServers(name, fault, work) {
     return await work(runner, stack);
   } finally {
     report.polls = addPolls([report.polls, runner.polls]);
+    report.held = addHeld([report.held, runner.held]);
     unsure.push(...runner.unsure);
     report.skipped.push(...runner.skipped);
     report.serverStartMs.push(...stack.servers.flatMap((s) => s.startMs));
@@ -105,13 +106,16 @@ const modes = {
     report.faults = [];
     for (const fault of mine(faults)) {
       const cases = named.filter(fault.cases || (() => true)).map((a) => (fault.newAgentsOnly ? { ...a, variants: ['new agents'] } : a));
+      // It shows only when the server stops right after the action's own write, so the runs without the fault need that kill too.
+      const afterOwn = async (runner) => summarize(await runner.gaps(cases, { repeats: 1, onlyAt: 'own' }), { repeats: 1 });
+      const base = fault.afterOwn ? await withServers(`${fault.name.replaceAll(' ', '-')}-without`, null, afterOwn) : before;
       const verdict = await withServers(fault.name.replaceAll(' ', '-'), fault.loadOff || fault.tooEarly ? null : fault.name, async (runner, stack) => {
         const lines = (kind) => stack.servers.reduce((sum, s) => sum + s.log().filter((l) => l.t === kind).length, 0);
         if (fault.loadOff) return judgeNoLoad(fault, randomReport(await runner.random(cases, { wanted: 3, seed: 1, loadOff: true })));
         if (fault.tooEarly) return judgeTooEarly(fault, summarize(await runner.gaps(cases, { repeats: 1, onlyAt: 'before' }), { repeats: 1 }));
         if (fault.kills) return judgeNoKill(fault, summarize(await runner.gaps(cases, { repeats: 1 }), { repeats: 1 }), lines('kill'));
-        const now = await runner.plain(cases);
-        return judgeFault(fault, before, now, lines('fault'));
+        const now = await (fault.afterOwn ? afterOwn(runner) : runner.plain(cases));
+        return judgeFault(fault, base, now, lines('fault'));
       });
       say(`${verdict.caught ? 'caught' : 'MISSED'}: ${fault.what}${verdict.problems.length ? ` (${verdict.problems.join('. ')})` : ''}`);
       report.faults.push(verdict);

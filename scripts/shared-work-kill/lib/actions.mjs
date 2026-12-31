@@ -6,6 +6,7 @@
 // own      the write that saves what the action is about. A kill before it puts
 //          nothing at risk. `after` sees through the API whether it was saved;
 //          with `ownInLog` it can't, and the write must be confirmed in the log
+// apart    two owed things that the server saves side by side: see gapsOf
 // onEvent  answers one delivery itself; without it every delivery is closed
 // after    reads through the API what was saved, and lists what is owed for it
 //
@@ -13,7 +14,7 @@
 import { randomBytes } from 'node:crypto';
 import { must, sleep } from './api.mjs';
 import {
-  aboutMessage, aboutTask, chatLine, eventFor, judgeActivity, judgeWhole, LATER, names, ownWrite,
+  aboutMessage, aboutTask, chatLine, eventFor, judgeActivity, judgeLines, judgeWhole, LATER, names, ownWrite,
 } from './judge.mjs';
 import { ack, poll, record } from './world.mjs';
 
@@ -44,6 +45,7 @@ const whole = (checks) => state('saved whole', 'the change', { ...judgeWhole(che
 const BOTH = ['new agents', 'agents that finished a turn'];
 const WAKE = 'saved change and its wake';
 const CREATOR = 'the creator is told';
+export const CLAIM_LINE = 'the line about the claim';
 
 /** Everything a person's activity page is built from, one entry per item. */
 async function activityOf(base, who) {
@@ -163,14 +165,18 @@ const taskActions = [
       return { task, before: (await linesAbout(base, w, task)).map((m) => m.id) };
     },
     own: 'mongo:tasks:update',
+    // The wakes and the line. A server that stops between them owes the line alone.
+    apart: { first: 'mongo:agentevents:insert', then: 'pg:messages:insert:1' },
     request: (w, c) => ({ who: w.b1, method: 'POST', path: `${tasks(w.podId)}/${c.task.taskId}/claim`, body: { continueAnyway: true } }),
     async after(base, w, c) {
       const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
       if (task?.status !== 'claimed') return null;
       const fresh = (await linesAbout(base, w, task)).filter((m) => !c.before.includes(m.id));
+      const { told, once } = judgeLines(fresh.map((m) => String(m.content)));
       return [
         whole({ 'who holds it': Boolean(task.claimedBy), 'when the claim ends': Boolean(task.claimExpiresAt) }),
-        state('saved change and its line in the chat', 'the claim', { ...(fresh.length ? { verdict: 'kept' } : { verdict: 'broken', never: true, missing: 'the line never came' }), owed: chatLine }),
+        state('saved change and its line in the chat', 'the claim', { ...told, owed: chatLine }),
+        state('told once', CLAIM_LINE, { ...once, owed: chatLine }),
       ];
     },
   },

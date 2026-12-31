@@ -24,6 +24,9 @@ const write = async (tracker, what, outcome) => { const finish = tracker.begin(w
 test('kill points are read strictly', () => {
   assert.deepEqual(parseKillAt('done:3+12'), { type: 'done', count: 3, delayMs: 12 });
   assert.equal(parseKillAt(undefined), null);
+  assert.deepEqual(parseKillAt('after:mongo:a:insert:1'), { type: 'after', key: 'mongo:a:insert:1' });
+  assert.deepEqual(parseKillAt('after:mongo:a:insert:1 before:pg:b:insert:1'), { type: 'after', key: 'mongo:a:insert:1', before: 'pg:b:insert:1' });
+  assert.throws(() => parseKillAt('after:'));
   assert.throws(() => parseKillAt('done:0'));
   assert.throws(() => parseKillAt('soon'));
 });
@@ -69,6 +72,33 @@ test('a delayed kill comes after its count, and only once', async () => {
   assert.equal(state.kills, 0);
   await sleep(40);
   assert.equal(state.kills, 1);
+});
+
+test('the write named by "before" waits for the kill, in either database', async () => {
+  class Client { query(text, values, cb) { if (cb) { setImmediate(cb, null, { rowCount: 1 }); return undefined; } return Promise.resolve({ rowCount: 1 }); } }
+  class Connection { async command() { return { ok: 1, n: 1 }; } }
+  const { tracker, lines } = setup({ holdMs: 60 });
+  hooks.hookPgClient(Client, tracker);
+  hooks.hookMongo(Connection, tracker);
+  const [pg, mongo] = [new Client(), new Connection()];
+  const line = 'INSERT INTO messages VALUES (1)';
+  const wake = { insert: 'agentevents', documents: [{ agentName: 'b' }] };
+  const order = (req) => lines.filter((l) => l.req === req).map((l) => (l.t === 'kill' ? 'kill' : `${l.t} ${l.key}`));
+  const [first, second] = ['pg:messages:insert:1', 'mongo:agentevents:insert:1'];
+  const expected = ['sent ' + second, 'done ' + second, 'kill', 'sent ' + first, 'done ' + first];
+  await tracker.runRequest('promise', `after:${second} before:${first}`, () => Promise.all([pg.query(line), mongo.command('db', wake)]));
+  assert.deepEqual(order('promise'), expected);
+  await tracker.runRequest('callback', `after:${second} before:${first}`, () => Promise.all([
+    new Promise((resolve) => { assert.equal(pg.query(line, [], resolve), undefined); }), mongo.command('db', wake)]));
+  assert.deepEqual(order('callback'), expected);
+  await tracker.runRequest('mongo', `after:${first} before:${second}`, () => Promise.all([mongo.command('db', wake), pg.query(line)]));
+  assert.deepEqual(order('mongo'), ['sent ' + first, 'done ' + first, 'kill', 'sent ' + second, 'done ' + second]);
+  // Without the other write it goes out after its time, and only the first of its kind waits.
+  const started = Date.now();
+  await tracker.runRequest('alone', `after:mongo:tasks:update:1 before:${first}`, async () => { await pg.query(line); await pg.query(line); });
+  const took = Date.now() - started;
+  assert.ok(took >= 55 && took < 115, `took ${took} ms`);
+  assert.ok(!order('alone').includes('kill'));
 });
 
 test('work outside requests is armed by the control file', async () => {
@@ -140,6 +170,15 @@ test('a start that fails leaves no server behind', async (t) => {
   t.after(() => fs.rmdirSync(dir));
   await assert.rejects(startStack({ dir, env: {} }), (thrown) => thrown === error);
   assert.deepEqual(stopped, ['jobs', 'web']);
+});
+
+test('the log says which event is held', async () => {
+  const { tracker, lines } = setup();
+  class Connection { async command() { return { ok: 1, n: 1 }; } }
+  hooks.hookMongo(Connection, tracker);
+  const insert = (status) => new Connection().command('db', { insert: 'agentevents', documents: [{ agentName: 'b', status }] });
+  await tracker.runRequest('r', undefined, async () => { await insert('held'); await insert('pending'); });
+  assert.deepEqual(lines.map((l) => [l.t, l.held]), [['sent', true], ['done', true], ['sent', undefined], ['done', undefined]]);
 });
 
 test('Postgres hook: callback and promise forms, transactions, errors', async () => {

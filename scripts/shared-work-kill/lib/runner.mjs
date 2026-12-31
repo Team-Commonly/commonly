@@ -5,11 +5,14 @@ import { call, newId, sleep } from './api.mjs';
 import { Load } from './load.mjs';
 import { HOURS } from './ageing.mjs';
 import {
-  atRisk, brokenByLoad, cutAfterEventOf, gapsOf, isReminder, LOAD_NEEDED, OWN_LAST, ownWrite, toldAndOnce, worthKilling,
+  APART_REPEATS, atRisk, brokenByLoad, cutAfterEventOf, gapsOf, heldAgents, isReminder, LOAD_NEEDED, OWN_LAST, ownGap, ownWrite, toldAndOnce, worthKilling,
 } from './judge.mjs';
 
 const BATCH = 24;
 const TRIES = 2;
+// How long a held wake may take, on top of the normal wait: the five minutes in which
+// wakes are counted, the first wait of five more, and the job that runs every minute.
+const HELD_MS = 12 * 60_000;
 // Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
 const MOST_SENT = 6;
 
@@ -37,14 +40,16 @@ const casesOf = (actions) => actions.flatMap((action) => (action.variants || ['n
 const owesOf = (found) => [...new Map(found.map((f) => [`${f.rule}/${f.part}`, [f.rule, f.part]])).values()];
 
 export class Runner {
-  constructor({ stack, waitMs, say }) {
-    Object.assign(this, { stack, waitMs, say });
+  constructor({ stack, waitMs, heldMs = HELD_MS, say }) {
+    Object.assign(this, { stack, waitMs, heldMs, say });
     this.kills = 0;
     this.runs = 0;
     this.slowestMs = 0;
     // The polls while waiting, and the results that failed polls made worthless.
     this.polls = { sent: 0, failed: {} };
     this.unsure = [];
+    // Owed wakes to an agent for whom the server held one, and how many of them came.
+    this.held = { owed: 0, came: 0 };
     // The cases in which an outage kills nothing, and why.
     this.skipped = [];
   }
@@ -126,9 +131,9 @@ export class Runner {
   }
 
   /** Every agent of every run polls, on both servers in turn, until the time is up. */
-  async observe(runs) {
-    const until = Date.now() + this.waitMs;
-    for (const run of runs) run.observedAt = Date.now();
+  async observe(runs, ms = this.waitMs) {
+    const until = Date.now() + ms;
+    for (const run of runs) Object.assign(run, { observedAt: run.observedAt || Date.now(), observedMs: (run.observedMs || 0) + ms });
     const bases = this.stack.servers.map((s) => s.base);
     await Promise.all(runs.flatMap((run) => run.world.agents.map(async (who) => {
       await sleep(Math.random() * 2500);
@@ -150,6 +155,32 @@ export class Runner {
     })));
   }
 
+  /**
+   * When agents wake one another too often, the server may hold a wake and send it on some
+   * minutes later. It's owed all the same, so a run that misses such a wake is watched for longer.
+   */
+  async observeHeld(runs) {
+    const until = Date.now() + this.heldMs;
+    for (let open = runs; ;) {
+      const lines = this.stack.servers.flatMap((s) => s.log());
+      const waiting = [];
+      for (const run of open) {
+        run.held = heldAgents(lines.filter((l) => l.ms >= run.sentAt));
+        if (run.world.agents.some((who) => run.held.has(who.name)) && await this.missesHeld(run)) waiting.push(run);
+      }
+      const left = until - Date.now();
+      if (!waiting.length || left <= 0) return;
+      this.say(`${waiting.length} runs miss a wake that the server holds; waiting on, for ${Math.ceil(left / 1000)} s at most`);
+      await this.observe(waiting, Math.min(this.waitMs, left));
+      open = waiting;
+    }
+  }
+
+  async missesHeld(run) {
+    const owed = await run.action.after(this.up, run.world, run.context, run) || [];
+    return owed.some((item) => item.type === 'wake' && run.held.has(item.to.name) && toldAndOnce(item.to.events, item.matches).told.never);
+  }
+
   async judge(run) {
     const found = [];
     let owed = await run.action.after(this.up, run.world, run.context, run);
@@ -169,12 +200,12 @@ export class Runner {
       return { ...result, verdict: null, never: false, missing: 'can\'t tell: polls failed' };
     };
     const add = (rule, thing, result) => found.push({
-      rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required,
+      rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, repeats: run.repeats,
       server: run.server.name, run: run.number, landed: run.landed, saved, writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
       ...(run.action.request ? {} : { nothingToCut: true }),
       ...(whose ? { whose } : {}),
       ...result,
-      ...(result.never && result.missing ? { missing: `${result.missing} (not within ${this.waitMs / 1000} s)` } : {}),
+      ...(result.never && result.missing ? { missing: `${result.missing} (not within ${Math.round(run.observedMs / 100) / 10} s)` } : {}),
     });
     const cut = run.landed && saved ? run.writes.find((l) => l.t === 'kill') : undefined;
     const lines = cut ? this.stack.servers.flatMap((s) => s.log()).filter((l) => l.ms >= run.sentAt) : [];
@@ -192,11 +223,17 @@ export class Runner {
         continue;
       }
       const { told, once } = toldAndOnce(item.to.events, item.matches);
+      const held = Boolean(run.held?.has(item.to.name));
+      if (held) {
+        this.held.owed += 1;
+        if (told.verdict === 'kept') this.held.came += 1;
+        else told.missing += ', though the server holds one for this agent';
+      }
       const seen = sure(item.to, item.thing, told);
-      const risk = riskOf(item, told.verdict);
+      const risk = { ...riskOf(item, told.verdict), ...(held ? { held } : {}) };
       add(item.rule, item.thing, { ...seen, ...risk });
       const times = [...item.to.events.values()].filter(({ event }) => item.matches(event) && !isReminder(event)).map((entry) => entry.deliveries[0].at);
-      if (times.length) this.slowestMs = Math.max(this.slowestMs, Math.min(...times) - run.observedAt);
+      if (times.length && !held) this.slowestMs = Math.max(this.slowestMs, Math.min(...times) - run.observedAt);
       add('told once', item.thing, { ...(seen === told ? once : { ...once, verdict: null, missing: seen.missing }), ...risk });
     }
     return found;
@@ -222,11 +259,14 @@ export class Runner {
       }
       this.say(`${runs.length} runs done, ${runs.filter((r) => r.landed).length} kills landed; waiting ${this.waitMs / 1000} s`);
       const counted = runs.filter((run) => !run.gap || run.landed);
-      if (counted.length) await this.observe(counted);
+      if (counted.length) {
+        await this.observe(counted);
+        await this.observeHeld(counted);
+      }
       for (const run of runs) {
         run.found = counted.includes(run) ? await this.judge(run)
           : run.owes.map(([rule, part]) => ({
-            rule, part, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, landed: false, verdict: null,
+            rule, part, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, repeats: run.repeats, landed: false, verdict: null,
           }));
         results.push(...run.found);
         delete run.world;
@@ -236,7 +276,7 @@ export class Runner {
     return results;
   }
 
-  /** `onlyAt` leaves out every other gap (lib/faults.mjs). */
+  /** `onlyAt` leaves out every other gap; 'own' is the one after the action's own write (lib/faults.mjs). */
   async gaps(actions, { repeats, onlyAt }) {
     const cases = casesOf(actions);
     const { jobs, web } = this.stack;
@@ -247,9 +287,12 @@ export class Runner {
     cases.forEach((c, i) => {
       const [one, two] = [controls[2 * i], controls[2 * i + 1]];
       const owes = owesOf(one.found);
-      const gaps = worthKilling([...one.found, ...two.found]) ? gapsOf(one.writes, two.writes).filter((gap) => !onlyAt || gap.at === onlyAt) : [];
+      const wanted = onlyAt === 'own' ? ownGap(one.writes, c.action.own) : onlyAt;
+      const gaps = worthKilling([...one.found, ...two.found]) ? gapsOf(one.writes, two.writes, c.action.apart).filter((gap) => !onlyAt || gap.at === wanted) : [];
       for (const gap of gaps) {
-        for (let n = 0; n < repeats; n += 1) plans.push({ ...c, gap: gap.at, required: gap.required, owes, server: n % 2 ? web : jobs });
+        // A short run stays short.
+        const times = gap.apart && repeats > 1 ? Math.max(repeats, APART_REPEATS) : repeats;
+        for (let n = 0; n < times; n += 1) plans.push({ ...c, gap: gap.at, required: gap.required, repeats: times, owes, server: n % 2 ? web : jobs });
       }
     });
     this.say(`${cases.length} cases, ${plans.length} kills planned`);
@@ -258,7 +301,7 @@ export class Runner {
       const missed = plans.filter((run) => !run.landed);
       // Only the last try of a kill that never lands is reported.
       results.push(...(attempt === TRIES ? found : found.filter((f) => f.landed)));
-      plans = attempt === TRIES ? [] : missed.map(({ action, variant, gap, required, owes, server }) => ({ action, variant, gap, required, owes, server }));
+      plans = attempt === TRIES ? [] : missed.map(({ action, variant, gap, required, repeats: times, owes, server }) => ({ action, variant, gap, required, repeats: times, owes, server }));
     }
     return results;
   }
@@ -278,16 +321,15 @@ export class Runner {
     results.push(...(await this.batch(aged, { off })).map((f) => (f.verdict === 'kept' ? f
       : { ...f, doubt: f.verdict !== 'broken', missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
     for (const [i, { action, variant, writes, found }] of controls.entries()) {
-      const own = writes.filter((l) => l.t === 'done' && l.ok)[ownWrite(writes, action.own) - 1];
+      const gap = ownGap(writes, action.own);
       const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && 'nothing it owes came without a kill')
-        || (!worthKilling(aged[i].found) && `nothing it owes came after ${HOURS} hours without a kill`) || (!own && 'its own write isn\'t in the log');
+        || (!worthKilling(aged[i].found) && `nothing it owes came after ${HOURS} hours without a kill`) || (!gap && 'its own write isn\'t in the log');
       if (noKill) {
         for (const one of found) one.noKill = noKill;
         this.skipped.push(`${action.name} (${variant}): ${noKill}`);
         this.say(`no kill in ${this.skipped.at(-1)}`);
         continue;
       }
-      const gap = `after:${own.key}`;
       for (let n = 0; n < repeats; n += 1) {
         for (let attempt = 0; attempt <= TRIES; attempt += 1) {
           const plans = [{ action, variant, wakesOnly: true, off, gap, label: `${gap}, then off for ${HOURS} hours`, required: true, owes: owesOf(found), server: n % 2 ? web : jobs }];

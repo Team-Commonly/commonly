@@ -71,6 +71,36 @@ test('at risk: after the change, before what it owes was saved', () => {
   assert.equal(atRisk([line(20, 'pg:messages:insert:1', { req: null })], cut, chatLine, true), true);
   assert.equal(atRisk([event(20, { agent: 'b' })], undefined, eventFor('b'), true), false);
 });
+test('the same line twice is one too many; other words are not for the test to judge', () => {
+  const verdicts = (...texts) => { const { told, once } = judge.judgeLines(texts); return [told.verdict, once.verdict, Boolean(once.doubt)]; };
+  assert.deepEqual(verdicts(), ['broken', null, false]);
+  assert.deepEqual(verdicts('a'), ['kept', 'kept', false]);
+  assert.deepEqual(verdicts('a', 'b'), ['kept', null, true]);
+  assert.deepEqual(verdicts('a', 'b', 'a'), ['kept', 'broken', false]);
+});
+test('kills between two things that are saved side by side', () => {
+  const done = (key) => ({ t: 'done', ok: true, key });
+  const apart = { first: 'mongo:agentevents:insert', then: 'pg:messages:insert:1' };
+  const [line, one, two] = [done('pg:messages:insert:1'), done('mongo:agentevents:insert:1'), done('mongo:agentevents:insert:2')];
+  assert.deepEqual(gapsOf([line, one, two], [one, line], apart).filter((gap) => gap.apart), [
+    { at: 'after:mongo:agentevents:insert:1 before:pg:messages:insert:1', required: true, apart: true },
+    { at: 'after:mongo:agentevents:insert:2 before:pg:messages:insert:1', required: false, apart: true },
+  ]);
+  assert.deepEqual(gapsOf([line], [line], apart).filter((gap) => gap.apart), []);
+});
+test('a gap that names its own number of kills needs that many', () => {
+  const one = (gap, repeats) => ({ rule: 'r', part: 'p', action: 'a', variant: 'v', gap, required: true, repeats, landed: gap !== null, saved: true, atRisk: true, verdict: 'kept' });
+  const verdict = (n, repeats) => summarize([one(null), ...Array.from({ length: n }, () => one('x', repeats))], { repeats: 3 })[0].verdict;
+  assert.deepEqual([verdict(3), verdict(2), verdict(9, 10), verdict(10, 10)], ['kept', 'not tested', 'not tested', 'kept']);
+});
+test('the kill right after an action\'s own write, and the agents with a held wake', () => {
+  const line = (key, extra) => ({ t: 'done', ok: true, key, ...extra });
+  const lines = [line('mongo:users:update:1'), line('mongo:tasks:update:1', { ok: false }), line('mongo:tasks:update:2', { changed: 0 }), line('mongo:tasks:update:3', { changed: 1 })];
+  assert.equal(judge.ownGap(lines, 'mongo:tasks:update'), 'after:mongo:tasks:update:3');
+  assert.equal(judge.ownGap(lines, 'mongo:tasks:insert'), null);
+  const event = (agent, extra) => line('mongo:agentevents:insert:1', { agent, held: true, ...extra });
+  assert.deepEqual([...judge.heldAgents([event('a'), event('b', { held: undefined }), event('c', { ok: false }), event('d', { t: 'sent' })])], ['a']);
+});
 test('a half-saved change names what is missing', () => {
   assert.equal(judgeWhole({ status: true, result: false }).missing, 'saved without: result');
 });
@@ -215,6 +245,8 @@ test('the summary counts "kept" and "kept without a kill" apart, and shows faile
   const { merge, toMarkdown } = await import('../lib/report.mjs');
   const part = { mode: 'gaps', rows: [{ rule: 'a', verdict: 'kept', killsLanded: 5, killsSaved: 2, killsAtRisk: 1 }, { rule: 'b', verdict: 'kept (no kill in this case)' }], polls: { sent: 10, failed: { 503: 1 } } };
   const table = toMarkdown(merge([part, part], 2));
+  assert.match(table, /The server held none of the owed wakes\./);
+  assert.match(toMarkdown(merge([{ ...part, held: { owed: 3, came: 2 } }, part], 2)), /^3 owed wakes were .* 2 of them came/m);
   assert.match(table, /^2 kept, 0 broken, 0 not tested, 2 kept without a kill/m);
   assert.match(table, /\| \*\*kept\*\* \|  \| 5 \| 2 \| 1 \|/);
   assert.match(table, /20 polls while waiting; 2 with 503 failed/);

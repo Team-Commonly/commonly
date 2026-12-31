@@ -1,6 +1,8 @@
 // The test's own check: planted faults, and the one rule that must catch each.
 // A fault runs in its own two servers (preload/faults.cjs) and is compared with
 // a run of the same cases without it, so what is broken anyway doesn't count.
+import { CLAIM_LINE } from './actions.mjs';
+
 const WAKE = 'saved change and its wake';
 const BACK = 'an unanswered delivery comes back';
 const notWaiting = (action) => !action.keepsEvents;
@@ -9,9 +11,11 @@ export const faults = [
   { name: 'task wake lost', what: 'the wake for a task change is never saved', where: 'saving an event', rule: WAKE },
   // The delivery cases start from such a wake, and so do agents that finished a turn.
   { name: 'message wake lost', what: 'the wake for a message is never saved', where: 'saving an event', rule: 'saved message and its wake', cases: notWaiting, newAgentsOnly: true },
-  { name: 'wake saved twice', what: 'a wake is saved twice under two ids', where: 'saving an event', rule: 'told once' },
+  { name: 'wake saved twice', what: 'a wake is saved twice under two ids', where: 'saving an event', rule: 'told once', scope: (r) => r.part !== CLAIM_LINE },
   { name: 'result lost', what: 'a finish saves its state but not its result', where: 'changing a task', rule: 'saved whole', scope: (r) => r.action.startsWith('finish') },
   { name: 'chat line lost', what: 'the line about a claim is never saved', where: 'saving a chat line (Postgres)', rule: 'saved change and its line in the chat' },
+  // Without a kill nothing is missing: the server that made the claim writes the line itself.
+  { name: 'claim line not owed', what: 'a claim is saved without the line that it owes', where: 'changing a task', rule: 'saved change and its line in the chat', afterOwn: true, cases: (action) => action.name === 'claim a task' },
   { name: 'silent delivery kept', what: 'a silent agent\'s delivery is never taken back', where: 'the clean-up job', rule: BACK },
   { name: 'old delivery accepted', what: 'closing an old delivery is accepted', where: 'closing an event', rule: 'only the latest delivery counts', scope: (r) => r.part === 'the old delivery' },
   // Elsewhere, events left open by the setup would come back and look like a second wake.

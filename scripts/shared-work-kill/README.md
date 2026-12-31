@@ -20,7 +20,9 @@ The test's own unit tests run anywhere, on Node 22:
 `node --test scripts/shared-work-kill/test/*.test.mjs`.
 
 ## The modes
-- **gaps**: every action, killed in every gap between two of its writes.
+- **gaps**: every action, killed in every gap between two of its writes. The server saves a
+  claim's wakes and its line in the chat side by side, so chance decides which comes first.
+  Ten more kills after each wake hold the line back, so that the server stops between the two.
 - **outage**: every action that owes a wake, killed right after its own write. Then the
   servers are off for 25 hours, and both start again. It has its own table, so the
   numbers of the gaps stay comparable.
@@ -29,6 +31,7 @@ The test's own unit tests run anywhere, on Node 22:
   show a loss, but they don't prove a rule.
 - **faults**: does the test notice? It breaks one rule at a time on purpose, in its own
   servers. Each fault must be caught by its own rule and no other. A missed one fails the job.
+  "A claim is saved without the line that it owes" can be caught only on a server that owes it.
 
 ## What is checked
 | action | what is owed |
@@ -36,7 +39,7 @@ The test's own unit tests run anywhere, on Node 22:
 | create a task, or give it to another agent | the change is saved whole; the agent that gets it, and the one that had it, are woken |
 | finish a task | its result is saved with it; the agent whose task waited on it is woken; whoever created it is told |
 | release or block a task | the change is saved whole; the assigned agent is woken; whoever created it is told |
-| claim a task | the claim is saved whole, and a line about it is in the chat |
+| claim a task | the claim is saved whole, and a line about it is in the chat, once |
 | a message names an agent, or a person answers one | the message is there and the agent is woken |
 | an agent asks for its events, and the answer is lost | the same event comes back |
 | an agent closes a delivery | it's closed, or it comes back; never neither |
@@ -56,7 +59,11 @@ None of this is called broken. Where the test can't tell, it says "not tested" a
 - Deliver the same event again, or remind an agent of an open task in a wake that says so.
 - Answer a repeated close with 200, 404, 409 or 410. What counts is whether the event comes back.
 - Repair later than the test waits. The row then says how long it waited, such as "not within 150 s".
-- Word its history and its chat lines in its own way, and write more than one line.
+- Word its history and its chat lines in its own way, and write more than one line. The same
+  line twice is one too many.
+- Hold a wake when agents wake one another too often, and send it later. It's still owed. The
+  test sees in the log of writes that it was held, and waits up to 12 minutes more for it.
+  The report counts these wakes. A setup whose own wake is held fails the job.
 - Save a quiet line for the creator that rides along with their next wake. It is allowed, but
   it isn't a wake, so the creator still counts as not told.
 
@@ -130,7 +137,8 @@ their fake backend: a server that gives up after 24 hours is caught here and now
 - `lib/actions.mjs`: the actions, the write that saves each, and what is owed for it.
 - `preload/`: loaded into the backend with `node --require`. It logs each write (never its
   content) and kills the process right after the write that a request's `x-kill-at` header
-  names. The backend's code has no marks for this and never loads these files.
+  names. The header can also name a write that is held back until then, 5 s at most.
+  The backend's code has no marks for this and never loads these files.
 - `preload/faults.cjs`: the planted faults.
 - `lib/ageing.mjs`: lets the 25 hours pass.
 - `lib/load.mjs`: the background traffic of the random mode. It stays below the server's
