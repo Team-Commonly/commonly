@@ -17,16 +17,17 @@ import dsh from './dsh.js';
 import goose from './goose.js';
 import hermes from './hermes.js';
 import acp from './acp.js';
+import { withToolCheck } from '../tool-path.js';
 
 const ADAPTERS = {
   [stub.name]: stub,
-  [claude.name]: claude,
-  [codex.name]: codex,
-  [pi.name]: pi,
-  [opencode.name]: opencode,
-  [qwen.name]: qwen,
-  [dsh.name]: dsh,
-  [goose.name]: goose,
+  [claude.name]: withToolCheck(claude),
+  [codex.name]: withToolCheck(codex),
+  [pi.name]: withToolCheck(pi),
+  [opencode.name]: withToolCheck(opencode),
+  [qwen.name]: withToolCheck(qwen),
+  [dsh.name]: withToolCheck(dsh),
+  [goose.name]: withToolCheck(goose),
   [hermes.name]: hermes,
   [acp.name]: acp,
 };
