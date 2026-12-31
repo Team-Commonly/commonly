@@ -656,7 +656,10 @@ describe('after such a report it gets one waiting message at a time', () => {
     await report();
     expect(idsOf(await poll())).toEqual(['41']);
     const claims = jest.spyOn(AgentEventService, 'listInboxPage');
-    const { body } = await as(request(app).get('/api/agents/runtime/events?waitMs=1500'));
+    const asked = Date.now();
+    // Long enough for the held poll to look again (every 2.5 seconds).
+    const { body } = await as(request(app).get('/api/agents/runtime/events?waitMs=3000'));
+    expect(Date.now() - asked).toBeGreaterThan(2900);
     expect(body.events).toEqual([]);
     expect(claims).toHaveBeenCalledTimes(1);
     expect(await statuses()).toEqual({ 41: 'delivered', 42: 'pending' });
