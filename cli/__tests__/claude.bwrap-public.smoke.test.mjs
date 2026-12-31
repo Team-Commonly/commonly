@@ -17,6 +17,7 @@ import os from 'os';
 import path from 'path';
 import { detectBwrap } from '../src/lib/sandbox/bwrap.js';
 import claude, { bwrapClaudeStatePath } from '../src/lib/adapters/claude.js';
+import { leaveOutAgentFolders } from '../src/lib/tool-path.js';
 import { classifyReadRefusal } from '../scripts/security/deny-rule-refusal.mjs';
 
 jest.setTimeout(240_000);
@@ -230,6 +231,49 @@ maybe('a public Claude Code seat on Linux (F96)', () => {
     expect(fs.existsSync(path.join(workspaceStatePath, '.claude', 'projects'))).toBe(true);
     expect(fs.existsSync(path.join(workspaceStatePath, '.claude', '.credentials.json'))).toBe(false);
     expect(fs.readFileSync(path.join(loginDir, '.credentials.json'), 'utf8')).toBe(hostLogin);
+  });
+
+  // F878: Claude Code started with the project's Python environment active. The
+  // seat's own shell has the project's tools; Claude Code, its jail and the
+  // CLI's git are the container's. The project's `git` and `bwrap` leave a mark
+  // in a folder the jail doesn't have, so only one started outside it can.
+  test('the shell of an invite-only seat that can write finds its project\'s python', async () => {
+    const given = process.env.PATH;
+    const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'f878-marks-'));
+    const tools = path.join(cwd, '.venv', 'bin');
+    expect(spawnSync('git', ['init', '-q', cwd]).status).toBe(0);
+    fs.mkdirSync(tools, { recursive: true });
+    const tool = (name, body) => fs.writeFileSync(path.join(tools, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    tool('python', 'echo "python of the project"');
+    for (const name of ['git', 'bwrap']) tool(name, `(: > "${marks}/${name}") 2>/dev/null\necho "${name} of the project"`);
+    model.ask({ name: 'Bash', input: { command: 'python; git; bwrap', description: 'Run the project\'s tools' } });
+    try {
+      process.env.PATH = `${tools}:${given}`;
+      leaveOutAgentFolders({ workspacePath: cwd });
+      const res = await claude.spawn('Say pong.', {
+        agentName,
+        sessionId: null,
+        cwd,
+        env: {
+          PATH: process.env.PATH, CLAUDE_CONFIG_DIR: loginDir, CLAUDE_CODE_OAUTH_TOKEN: ACCESS, ANTHROPIC_BASE_URL: modelUrl,
+        },
+        environment: {
+          model: 'claude-haiku-5-5',
+          sandbox: { trust: 'workspace', allow: ['write'] },
+          mcp: [{ name: 'notes', transport: 'stdio', command: [process.execPath, '-e', ''] }],
+        },
+        memoryLongTerm: '',
+        timeoutMs: 60_000,
+      }).catch((error) => ({ text: `turn failed: ${String(error?.message || error).slice(0, 1500)}` }));
+      expect({ text: res.text, ran: model.seen.toolResults.map(resultText) }).toEqual({
+        text: expect.stringContaining('done'),
+        ran: [expect.stringMatching(/^python of the project\ngit of the project\nbwrap of the project\s*$/)],
+      });
+      expect(fs.readdirSync(marks)).toEqual([]);
+    } finally {
+      process.env.PATH = given;
+      fs.rmSync(marks, { recursive: true, force: true });
+    }
   });
 
   // F104: the attacks below prove a token read fails, not which layer refused
