@@ -128,6 +128,7 @@ import { describeMcpCommand } from '../mcp-server-version.js';
 import { isAnswerableToolError, PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../public-tool-error.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { startProviderProxy } from '../provider-proxy.js';
+import { isNativeWindows, sendPrompt, writeInstructionsFile } from '../windows-long-prompt.js';
 import { CLI } from '../cli-hint.js';
 
 // See codex.js for the rationale on bumping the default + env override.
@@ -835,7 +836,8 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
 // (computer-use, the browser skills), so the flags stay and the declared text
 // is delivered as prompt instead. Inline rather than a file: nothing new has to
 // be admitted through Seatbelt. Linux caps one argv string at 128 KiB, so the
-// total is capped well under it.
+// total is capped well under it. Native Windows caps the whole command line at
+// 32,767 characters, so there the same text goes in a file (spawn, F873).
 const PUBLIC_SKILL_PROMPT_MAX_BYTES = 96 * 1024;
 const publicSkillPromptArgs = async (skillSources, preamble = '') => {
   const included = [];
@@ -845,7 +847,7 @@ const publicSkillPromptArgs = async (skillSources, preamble = '') => {
     onIncluded: (source) => included.push(source),
   });
   const text = [preamble, skills].filter(Boolean).join('\n\n');
-  return { args: text ? ['--append-system-prompt', text] : [], included };
+  return { text, args: text ? ['--append-system-prompt', text] : [], included };
 };
 
 // What a confined seat may do on this machine, as prompt text. The CLI logs
@@ -1033,18 +1035,24 @@ export const claudeFailureTail = (stdout) => {
   return [prose, subtype].filter(Boolean).join('\n');
 };
 
+// The newer options a confined seat passes, and how a Claude Code from before one
+// refuses it. --no-chrome is the newest (2.0.71); --append-system-prompt-file came
+// in 2.0.33, so a version without it can't run such a seat anyway.
+const UNKNOWN_SEAT_OPTION = /unknown option ['"]?(--(?:tools|disable-slash-commands|no-chrome|append-system-prompt-file))\b/;
+const UNKNOWN_SEAT_MODE = /option '--permission-mode <mode>' argument 'dontAsk' is invalid/;
+
 const runClaude = ({
   cmd, args, cwd, env, timeoutMs, credentials = [], spawnImpl = childSpawn, onSpawn, controls = {}, ownGroup = false,
   transcriptPath = null, firstOutputMs = firstOutputWindowMs(), lockProbe, stallKillGraceMs = STALL_KILL_GRACE_MS,
   processTable = readProcessTable, survivorIo, modelStream = true, turnReap = turnReapEnabled(),
-  commandResolution = {}, confined = false, passFds = [],
+  commandResolution = {}, confined = false, passFds = [], input = null,
 }) => new Promise((resolve, reject) => {
   // Every process the turn starts inherits this marker however it detaches,
   // so what it leaves running is stopped once the turn has closed. A confined
   // seat's turn keeps nothing: COMMONLY_KEEP_PROCESS is not honoured there.
   const turn = markTurn(env ?? process.env, { enabled: turnReap, confined });
-  // On Windows an npm `claude.cmd` is read, not run through cmd.exe: the
-  // prompt in `args` is pod content (#2141). Off Windows this is identity.
+  // On Windows an npm `claude.cmd` is read, not run through cmd.exe: `args`
+  // can carry pod content (#2141). Off Windows this is identity.
   const launch = resolveLaunch(cmd, args, { env: turn.env, ...commandResolution });
   let proc;
   try {
@@ -1054,12 +1062,14 @@ const runClaude = ({
       // F211: bind sources bwrap mounts by descriptor arrive as fds 3 and up.
       // The child holds its own copies once spawned; bwrap closes them after
       // mounting, and the host closes these here.
-      stdio: ['ignore', 'pipe', 'pipe', ...passFds],
+      // `input`: the prompt, on native Windows only (windows-long-prompt.js).
+      stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe', ...passFds],
     }, { ownGroup });
   } finally {
     closeHeldPaths(passFds);
   }
   observeSpawn(proc, onSpawn, controls);
+  if (input !== null) sendPrompt(proc, input);
   let stdout = '';
   let stderr = '';
   let timedOut = false;
@@ -1150,10 +1160,12 @@ const runClaude = ({
       // reduced to one named field. The status, when the tail names one, is
       // attached as `error.status` so a refusal classifies by field rather than
       // by regex.
-      // F766: a confined seat passes --tools, which a Claude Code too old to
-      // know it refuses as an unknown option. Say what fixes it first.
-      const tooOld = /unknown option ['"]?--tools\b/.test(stderr)
-        ? 'this Claude Code is too old for a confined seat, which needs --tools: run `claude update`'
+      // F766: a confined seat passes options that a Claude Code too old to know
+      // them refuses by name. Say what fixes it first.
+      const missing = stderr.match(UNKNOWN_SEAT_OPTION)?.[1]
+        || (UNKNOWN_SEAT_MODE.test(stderr) ? '--permission-mode dontAsk' : null);
+      const tooOld = missing
+        ? `this Claude Code is too old for a confined seat, which needs ${missing}: run \`claude update\``
         : '';
       const detail = [tooOld, stderr.trim(), claudeFailureTail(stdout)].filter(Boolean).join(' | ');
       return reject(adapterFailure('claude', detail, {
@@ -2087,9 +2099,11 @@ export default {
     // undefined and '' as absence itself; it does not need a guard, it needs
     // the value.
     const publicTrust = isConfinedTrust(ctx.environment?.sandbox?.trust);
-    // Only an MCP seat has a per-turn folder (createMcpConfig). Before skills
+    // Only an MCP seat has a per-turn folder (createMcpConfig), and a seat on
+    // native Windows, whose instructions are in one (F873). Before skills
     // mount, because they write into the workspace.
-    if (publicTrust && Array.isArray(ctx.environment?.mcp) && ctx.environment.mcp.length > 0) {
+    const hasMcp = Array.isArray(ctx.environment?.mcp) && ctx.environment.mcp.length > 0;
+    if (publicTrust && (hasMcp || policyOnlyHost(ctx))) {
       await refuseWorkspaceHoldingTurnDirs({
         workspace: ctx.cwd, seat: `${ctx.environment.sandbox.trust} Claude agents`,
       });
@@ -2132,7 +2146,14 @@ export default {
       ...(seatModel ? ['--model', seatModel] : []),
       ...(ctx.environment?.effort ? ['--effort', String(ctx.environment.effort)] : []),
     ];
-    const baseArgs = ['-p', fullPrompt, ...STREAM_ARGS, sessionFlag, sessionId, ...modelArgs];
+    // On native Windows the prompt is not an argument (windows-long-prompt.js):
+    // `-p` alone reads it from standard input. A microVM seat keeps the
+    // argument, because the guest's command is carried in a file.
+    const seatPlatform = ctx._platform || process.platform;
+    const promptOnStdin = isNativeWindows(seatPlatform) && (policyOnlyHost(ctx) || !publicTrust);
+    const promptArgs = (text) => (promptOnStdin ? ['-p'] : ['-p', text]);
+    const promptInput = (text) => (promptOnStdin ? text : null);
+    const baseArgs = [...promptArgs(fullPrompt), ...STREAM_ARGS, sessionFlag, sessionId, ...modelArgs];
 
     let mountedSkills = [];
     let skillMount = { mounted: [], conflicted: [] };
@@ -2185,6 +2206,8 @@ export default {
     // through to the jail's environment and written nowhere.
     let ownLoginToken = null;
     let publicSkillArgs = [];
+    // F873: on native Windows the instructions are in a file, removed below.
+    let instructions = null;
     // No jail to prepare for on a policy-only Windows host.
     const jailed = !policyOnlyHost(ctx);
     const publicNativeSandbox = jailed && publicTrust
@@ -2361,6 +2384,10 @@ export default {
           gitTool: Boolean(ctx.workspaceGit),
         }));
         publicSkillArgs = prompt.args;
+        if (promptOnStdin && prompt.text) {
+          instructions = await writeInstructionsFile(prompt.text);
+          publicSkillArgs = ['--append-system-prompt-file', instructions.file];
+        }
         skillMount = {
           mounted: prompt.included,
           conflicted: [
@@ -2459,6 +2486,7 @@ export default {
       const stdout = await runClaude({
         cmd,
         args,
+        input: promptInput(fullPrompt),
         passFds,
         cwd: ctx.cwd,
         env,
@@ -2517,8 +2545,8 @@ export default {
           memoryWithheld: ctx.memoryWithheld === true,
           memoryReadOnly,
         });
-        const retryBase = ['-p', freshPrompt,
-        ...STREAM_ARGS, '--session-id', freshId, ...modelArgs];
+        const retryBase = [...promptArgs(freshPrompt),
+          ...STREAM_ARGS, '--session-id', freshId, ...modelArgs];
         const retryCtx = {
           ...ctx,
           microvm,
@@ -2557,6 +2585,7 @@ export default {
         const stdout = await runClaude({
           cmd: retry.cmd,
           args: retry.args,
+          input: promptInput(freshPrompt),
           passFds: retry.passFds,
           cwd: ctx.cwd,
           env: retry.env,
@@ -2608,6 +2637,7 @@ export default {
       credentialRelease?.stop();
       await Promise.all(readyFiles.map(({ path }) => rm(path, { force: true }).catch(() => {})));
       if (ownReadyDir) await rm(ownReadyDir, { recursive: true, force: true }).catch(() => {});
+      if (instructions) await rm(instructions.dir, { recursive: true, force: true }).catch(() => {});
       try { await mcpConfig?.headerChannel?.close(); } catch { /* ignore */ }
       if (mcpConfig?.dir) {
         try { await rm(mcpConfig.dir, { recursive: true, force: true }); } catch { /* ignore */ }

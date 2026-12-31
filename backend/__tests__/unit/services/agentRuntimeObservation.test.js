@@ -131,10 +131,9 @@ it('keeps when a turn last completed across the next spawn, and moves it only on
   expect((await row()).lastCompletedAt).toEqual(completed);
 });
 
-// The reason codes live in the CLI, the model and Settings. A code the server or
-// Settings lacks fails quietly (a 400 the runner swallows, or "see the log"), so
-// those two are pinned equal, and the CLI sends none they lack. The server takes
-// a new code first, so the CLI may be behind by the ones named here.
+// The reason codes live in the CLI, the model and Settings. A code one of them
+// lacks fails quietly (a 400 the runner swallows, or "see the log"), so the three
+// are pinned equal.
 it('keeps the spawn failure reasons the same in the CLI, the model and Settings', () => {
   const fs = require('fs');
   const path = require('path');
@@ -145,8 +144,7 @@ it('keeps the spawn failure reasons the same in the CLI, the model and Settings'
   };
   const cli = listIn('cli/src/lib/turn-failure-notice.js', /export const SPAWN_FAILURE_REASONS = (\[[^\]]*\])/);
   const settings = listIn('frontend/src/v2/components/V2RuntimeControls.tsx', /const SPAWN_FAILURE_REASONS = new Set\((\[[^\]]*\])\)/);
-  const NOT_SENT_YET = ['prompt-too-long'];
-  expect([...cli, ...NOT_SENT_YET].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
+  expect([...cli].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
   expect([...settings].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
 });
 
@@ -192,7 +190,7 @@ it.each([
   await recordRuntimeObservation(request(body), res);
   expect(res.statusCode).toBe(200);
   await new Promise(setImmediate);
-  expect(mockNoteNotStarted.mock.calls).toEqual(told ? [[{ agentUserId: agent, report: expect.objectContaining(body) }]] : []);
+  expect(mockNoteNotStarted.mock.calls).toEqual(told ? [[{ agentUserId: agent, report: expect.objectContaining(body), olderCli: false }]] : []);
   const { turnNotStartedAt } = await User.findById(agent).select('+turnNotStartedAt').lean();
   expect(turnNotStartedAt).toEqual(told ? expect.any(Date) : undefined);
 });

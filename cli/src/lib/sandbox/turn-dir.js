@@ -49,7 +49,7 @@ export const refuseWorkspaceHoldingTurnDirs = async ({
   ]);
   if (contains(realWorkspace, realRoot)) {
     throw new Error(`${seat} cannot run in ${workspace || process.cwd()}: it contains the temp folder (${tempRoot}) `
-      + 'where each turn keeps the agent\'s credential, which the sandbox would then expose. '
+      + 'where each turn keeps the agent\'s credential or instructions, which the agent could then read. '
       + 'Run it in a project folder, or set TMPDIR outside it.');
   }
   return realWorkspace;

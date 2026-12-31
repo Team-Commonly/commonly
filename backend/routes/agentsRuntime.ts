@@ -781,9 +781,11 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
     if (neverStarted && written?.matchedCount === 1) {
       // F873: tell the person who wrote, off the seat's path as above.
       const agentUserId = req.agentUser._id;
+      // The CLI puts its version in the address since the release that fixes the cause.
+      const olderCli = req.query.cli === undefined;
       Promise.resolve()
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        .then(() => require('../services/turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body }))
+        .then(() => require('../services/turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body, olderCli }))
         .catch((error: Error) => console.warn('[turn-not-started] notice failed:', error.message));
     }
     return res.json({ recorded: true });

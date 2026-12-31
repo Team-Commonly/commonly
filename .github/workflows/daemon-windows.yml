@@ -14,6 +14,7 @@ on:
       - 'cli/src/lib/daemon-supervisor.js'
       - 'cli/src/lib/daemon-lock.js'
       - 'cli/src/lib/windows-command.js'
+      - 'cli/src/lib/windows-long-prompt.js'
       - 'cli/src/lib/sandbox/**'
       - 'cli/src/lib/adapters/claude.js'
       - 'cli/src/lib/adapters/codex.js'
@@ -67,6 +68,7 @@ jobs:
           __tests__/daemon-lock.test.mjs
           __tests__/windows-unsandboxed.test.mjs
           __tests__/windows-command.test.mjs
+          __tests__/windows-long-prompt.test.mjs
           __tests__/adapters.windows-launch.test.mjs
           __tests__/adapters.claude.windows-unconfined.test.mjs
           __tests__/native-runtime-inventory.windows.test.mjs

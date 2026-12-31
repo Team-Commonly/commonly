@@ -53,7 +53,10 @@ const AgentEventService = require('../../services/agentEventService');
 const AgentMentionService = require('../../services/agentMentionService');
 const SystemActionLines = require('../../services/systemActionLineService');
 
-const COULD_NOT_START = "forge couldn't start on its owner's computer. It will try again, one message at a time.";
+const UPDATE = 'npx.cmd -y @commonlyai/cli@latest agent run forge';
+const TRIES_AGAIN = "forge couldn't start on its owner's computer. It will try again, one message at a time.";
+const COULD_NOT_START = `${TRIES_AGAIN} Updating Commonly on that computer may fix it: stop the agent there, then run ${UPDATE}. `
+  + 'If it was started with --unsandboxed, add that again.';
 const TOO_LONG = "forge couldn't start on its owner's computer: what it had to read was too long. "
   + 'It will try again, one message at a time.';
 const GIVEN_UP = "forge couldn't start on its owner's computer, so it didn't answer. A shorter message may work.";
@@ -94,8 +97,8 @@ const settled = async (count) => {
   await new Promise((resolve) => { setTimeout(resolve, 100); });
   return lines();
 };
-const report = async (body = WINDOWS_REFUSED) => {
-  const answer = await as(request(app).post('/api/agents/runtime/turn-report')).send(body);
+const report = async (body = WINDOWS_REFUSED, query = '') => {
+  const answer = await as(request(app).post(`/api/agents/runtime/turn-report${query}`)).send(body);
   expect(answer.status).toBe(200);
 };
 const writes = (person, id, into = team, extra = {}) => (into === chat
@@ -183,16 +186,53 @@ describe('its computer reports that the turn never started', () => {
     });
     expect(posted[0].payload).toEqual({
       kind: 'system-action', action: 'agent-turn-not-started', actorName: 'forge', agentKey: 'forge:default', tooLong: false,
+      updateCommand: UPDATE,
     });
     // It is the kernel's line, so no agent is woken by it.
     expect(await AgentEvent.countDocuments({ status: 'pending' })).toBe(0);
   });
 
-  test('the code a newer CLI sends names the cause, on any computer', async () => {
+  test('the code a newer CLI sends names the cause, on any computer, and asks for no update', async () => {
     await writes(bo, 41);
     await startTurn();
     await report({ ...WINDOWS_REFUSED, reason: 'prompt-too-long', failure: { ...WINDOWS_REFUSED.failure, platform: 'linux' } });
-    expect(await settled(1)).toEqual([expect.objectContaining({ content: TOO_LONG, reply_to_message_id: 41 })]);
+    const posted = await settled(1);
+    expect(posted).toEqual([expect.objectContaining({ content: TOO_LONG, reply_to_message_id: 41 })]);
+    expect(posted[0].payload).toEqual({
+      kind: 'system-action', action: 'agent-turn-not-started', actorName: 'forge', agentKey: 'forge:default', tooLong: true,
+    });
+  });
+
+  // The name alone would start the default one.
+  test('an agent with an instance name of its own: the command names it', async () => {
+    const nova = await AgentIdentityService.getOrCreateAgentUser('forge', { instanceId: 'nova' });
+    await User.updateOne({ _id: nova._id }, { $set: { 'botMetadata.ownerUserId': ana._id } });
+    await Pod.updateOne({ _id: team._id }, { $addToSet: { members: nova._id } });
+    const installation = await AgentInstallation.create({
+      agentName: 'forge', instanceId: 'nova', podId: team._id, installedBy: ana._id, status: 'active', displayName: 'nova',
+      version: '1.0.0', config: { runtime: { runtimeType: 'webhook', host: 'byo' } },
+    });
+    token = (await issueRuntimeTokenForAgent(nova, 'test', installation, { ownerUserId: ana._id })).token;
+    await holds(from(bo), { instanceId: 'nova' });
+    await report();
+    const posted = await settled(1);
+    const updateCommand = `${UPDATE} --instance-id nova`;
+    expect(posted).toEqual([expect.objectContaining({
+      user_id: String(nova._id),
+      reply_to_message_id: 41,
+      content: expect.stringContaining(`then run ${updateCommand}. If it was`),
+      payload: expect.objectContaining({ agentKey: 'forge:nova', updateCommand }),
+    })]);
+  });
+
+  // It already has the fix, so another update wouldn't help.
+  test("a CLI that says its version asks for no update, though it can't name the cause", async () => {
+    await writes(bo, 41);
+    await startTurn();
+    await report(WINDOWS_REFUSED, '?cli=0.1.460');
+    const posted = await settled(1);
+    expect(posted).toEqual([expect.objectContaining({ content: TRIES_AGAIN, reply_to_message_id: 41 })]);
+    expect(posted[0].payload).not.toHaveProperty('updateCommand');
   });
 
   test('several waiting: one line, beside the newest, in its thread', async () => {

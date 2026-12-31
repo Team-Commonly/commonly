@@ -295,13 +295,21 @@ export const cantAnswerNotice = (error) => {
 // this list only once a server that takes it is live (claude-terms isn't yet).
 export const SPAWN_FAILURE_REASONS = [
   'claude-signed-out', 'login', 'wont-start', 'out-of-allowance', 'tools-unavailable', 'codex-version', 'model-unavailable',
+  'prompt-too-long',
 ];
 // A shell's "found but can't run it" exit, on the adapter's own exit line.
 const NOT_EXECUTABLE_EXIT = /^\w+ exited(?: with code)? 126\b/;
 
+// The system refused to start a command that long, so the tool never ran
+// (F873). Asked of the start alone: a file's path can be too long as well. The
+// server writes the line people read, so cantAnswerNotice has none for it.
+const isCommandTooLong = (error) => (error?.code === 'ENAMETOOLONG' || error?.code === 'E2BIG')
+  && /^spawn\b/.test(String(error.syscall || ''));
+
 /** The failed spawn's reason code, or null when no known cause matches. */
 export const spawnFailureReason = (error) => {
   if (!error) return null;
+  if (isCommandTooLong(error)) return 'prompt-too-long';
   if (modelUnavailableFailure(error)) return 'model-unavailable';
   const cause = cantAnswerNotice(error)?.cause;
   if (SPAWN_FAILURE_REASONS.includes(cause)) return cause;

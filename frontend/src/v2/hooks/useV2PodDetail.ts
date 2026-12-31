@@ -140,6 +140,8 @@ export interface V2Message {
     leaveOnly?: boolean;
     /** On agent-turn-not-started: its computer said why, and it's the length of what waited (F873). */
     tooLong?: boolean;
+    /** On the same line: what updates Commonly on that computer, when an older CLI is what failed. */
+    updateCommand?: string;
     /** On agents-waiting: whose messages are on hold (F849). */
     scope?: 'pair' | 'pod' | 'private-chat';
     taskId?: string;

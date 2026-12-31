@@ -36,6 +36,10 @@
  *                          must reach a reply, as "this tree" must
  *   scripts blocked, bare - the same with bare npx, as the page read before
  *                          F342; reported only, records where it stops
+ *   ten long messages    - ten @mentions of about 4,000 characters waiting,
+ *                          together more than one Windows command can hold
+ *                          (F873); gated: one turn holds all ten complete,
+ *                          one reply, all ten acknowledged
  *   no Claude Code login - the page's lines with Claude Code's sign-in
  *                          removed; reported only
  * Each reported leg logs a step table: page command, token used, @mention
@@ -60,7 +64,7 @@ import { fileURLToPath } from 'url';
 import { npmBinFor, runNpm, waitForNpmServed } from './npm-served-wait.mjs';
 import { runProdWalk } from './windows-byo-prod.mjs';
 import {
-  cliHintsFrom, commandExitFrom, pasteScript, publishedOutcome, withCliSpec,
+  cliHintsFrom, commandExitFrom, pasteScript, publishedOutcome, readTogether, withCliSpec,
 } from './windows-byo-verdict.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -126,7 +130,7 @@ const readBody = (req) => new Promise((r) => {
 
 // ── the stub model ────────────────────────────────────────────────────────
 // Every Messages call gets the same one-line answer, streamed when asked.
-const model = { paths: [] };
+const model = { paths: [], requests: [] };
 const sse = (res, modelName) => {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
@@ -158,6 +162,7 @@ const modelServer = createServer(async (req, res) => {
   }
   let body = {};
   try { body = JSON.parse(raw || '{}'); } catch { /* answered anyway */ }
+  model.requests.push(body);
   if (body.stream) {
     sse(res, body.model);
     return;
@@ -229,12 +234,12 @@ const apiServer = createServer(async (req, res) => {
     if (leg && !leg.delivered) {
       leg.delivered = true;
       json(res, {
-        events: [{
-          _id: leg.eventId,
+        events: [...leg.waiting].map(([eventId, content]) => ({
+          _id: eventId,
           type: 'chat.mention',
           podId: POD,
-          payload: { content: `@${AGENT} say hello from Windows`, userId: OWNER, senderIsHuman: true },
-        }],
+          payload: { content, userId: OWNER, senderIsHuman: true },
+        })),
       });
       return;
     }
@@ -256,8 +261,10 @@ const apiServer = createServer(async (req, res) => {
     json(res, { success: true, message: { _id: `m-${Date.now()}`, content: body.content } });
     return;
   }
-  if (req.method === 'POST' && leg && pathname === `/api/agents/runtime/events/${leg.eventId}/ack`) {
-    leg.acked = true;
+  const acked = /^\/api\/agents\/runtime\/events\/([^/]+)\/ack$/.exec(pathname)?.[1];
+  if (req.method === 'POST' && leg?.waiting.has(acked)) {
+    leg.ackedIds.add(acked);
+    leg.acked = leg.ackedIds.size === leg.waiting.size;
     json(res, { success: true });
     return;
   }
@@ -271,7 +278,10 @@ const killTree = (pid) => spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)
 const counts = (list) => Object.entries(list.reduce((acc, p) => ({ ...acc, [p]: (acc[p] || 0) + 1 }), {}))
   .map(([p, n]) => `${p} x${n}`).join('\n  ');
 
-const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, freshShell = false } = {}) => {
+const HELLO = [`@${AGENT} say hello from Windows`];
+const walk = async (label, cliSpec, {
+  bare = false, timeoutMs = LEG_TIMEOUT_MS, freshShell = false, says = HELLO,
+} = {}) => {
   const lines = pageConnectSnippet({ os: 'windows', apiUrl: API, token: TOKEN, agentName: AGENT, adapter: 'claude' })
     .split('\n');
   if (lines.length !== 3 || !/^npx\.cmd -y \S+ agent run /.test(lines[2])) {
@@ -283,8 +293,16 @@ const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, 
   // The line as the page read before F342: bare npx, which resolves to the .ps1 shim.
   if (bare) lines[2] = lines[2].replace(/^npx\.cmd /, 'npx ');
   const profile = mkdtempSync(join(tmpdir(), 'byo-profile-'));
-  leg = { eventId: `evt-${label.replace(/\W+/g, '-')}`, delivered: false, acked: false, posts: [], badAuth: [] };
+  leg = {
+    waiting: new Map(says.map((content, i) => [`evt-${label.replace(/\W+/g, '-')}-${i + 1}`, content])),
+    ackedIds: new Set(),
+    delivered: false,
+    acked: false,
+    posts: [],
+    badAuth: [],
+  };
   const modelBefore = model.paths.length;
+  const requestsBefore = model.requests.length;
   const apiBefore = api.calls.length;
   // The run line is followed by a guard that names its exit when it ends early.
   const script = pasteScript(lines);
@@ -305,7 +323,8 @@ const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, 
   child.on('close', (code) => { exited = code; });
 
   const start = Date.now();
-  const replied = () => leg.posts.some((p) => String(p.content || '').includes(REPLY));
+  const replies = () => leg.posts.filter((p) => String(p.content || '').includes(REPLY)).length;
+  const replied = () => replies() > 0;
   // After three refused turns the CLI opens its circuit and hands the event
   // back for a requeue 10 to 20 minutes out; nothing more happens in a leg.
   const gaveUp = () => /circuit open; releasing/.test(out);
@@ -320,8 +339,13 @@ const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, 
   if (!leg.delivered) problems.push('the agent never polled for its @mention');
   else if (model.paths.length === modelBefore) problems.push('Claude Code never reached the model');
   if (!replied()) problems.push(`no reply came back to the pod within ${seconds} s`);
-  if (!leg.acked) problems.push('the @mention was never acknowledged');
+  if (!leg.acked) problems.push(`${leg.waiting.size - leg.ackedIds.size} of ${leg.waiting.size} @mentions never acknowledged`);
   if (leg.badAuth.length) problems.push(`calls without the page's token: ${leg.badAuth.join(', ')}`);
+  if (says.length > 1) {
+    const read = readTogether({ says, requests: model.requests.slice(requestsBefore), replies: replies() });
+    problems.push(...read.problems);
+    if (!read.problems.length) log(`${label}: one turn of ${read.characters} characters held all ${says.length} messages complete, one reply`);
+  }
   if (exited !== null && problems.length) problems.push(`PowerShell exited ${exited} before the walk finished`);
 
   const commandExit = commandExitFrom(out);
@@ -440,6 +464,10 @@ if (tarball) {
     log(`scripts blocked: the CLI's printed commands:\n  ${hints.shim.map((line) => line.trim()).join('\n  ') || '(none)'}`);
     hints.problems.forEach((problem) => fail(`scripts blocked: ${problem}`));
   }
+  // Gated: more waiting text than one Windows command can hold (F873).
+  const says = Array.from({ length: 10 }, (_, i) => `@${AGENT} message ${i + 1}: ${'please read all of this 你好 '.repeat(160)}`);
+  publishedOutcome(await walk('ten long messages', tarball, { says })).fail
+    .forEach((problem) => fail(`ten long messages: ${problem}`));
   // Reported: the bare lines on the same policy, to show where they stop.
   const bare = await withRestrictedPolicy(() => walk('scripts blocked, bare', tarball, { bare: true, timeoutMs: REPORT_LEG_TIMEOUT_MS, freshShell: true }));
   if (bare.skipped) console.log(`::warning::scripts blocked, bare: ${bare.skipped}`);

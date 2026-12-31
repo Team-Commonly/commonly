@@ -14,7 +14,7 @@ const {
 
 const fs = require('fs');
 const path = require('path');
-const { CLI_NPX_COMMAND } = require('../../../services/cliNpxCommand');
+const { CLI_NPX_COMMAND, windowsAgentRunCommand } = require('../../../services/cliNpxCommand');
 
 const seat = (runtime, agentName = 'Echo-Bot') => ({
   agentName,
@@ -40,6 +40,22 @@ describe('runInstructionFor (TASK-019)', () => {
   test('an instance id the CLI would refuse is left out of the command', () => {
     expect(runInstructionFor({ ...seat({ host: 'byo', runtimeType: 'webhook' }), instanceId: 'a b;c' }))
       .toBe('npx -y @commonlyai/cli@latest agent run echo-bot');
+  });
+
+  // F873: the chat tells an owner on Windows to update with it. The server can't
+  // know whether the agent runs without a sandbox, so the line never decides that.
+  test('the Windows form names npx.cmd, as the Bring your own page does, and never --unsandboxed', () => {
+    const page = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/src/v2/components/V2AgentBYO.tsx'), 'utf8');
+    expect(page).toContain("CLI_NPX_COMMAND.replace(/^npx /, 'npx.cmd ')");
+    expect(windowsAgentRunCommand('Echo-Bot', 'default')).toBe('npx.cmd -y @commonlyai/cli@latest agent run echo-bot');
+    expect(windowsAgentRunCommand('echo-bot', 'nova'))
+      .toBe('npx.cmd -y @commonlyai/cli@latest agent run echo-bot --instance-id nova');
+    expect(windowsAgentRunCommand('echo-bot', 'a b;c')).toBe('npx.cmd -y @commonlyai/cli@latest agent run echo-bot');
+  });
+
+  // `agent run` reads what comes before an @ as the name, and nothing else belongs in a pasted line.
+  test.each(['@team/echo', 'echo bot', 'echo;calc', ''])('no Windows line for the name "%s"', (name) => {
+    expect(windowsAgentRunCommand(name, 'default')).toBeNull();
   });
 
   test('a BYO wrapper gets the run command, lowercased', () => {
