@@ -17,6 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { gitLaunch } from './windows-command.js';
 
 const GIT_HOOKS = [
   'applypatch-msg',
@@ -228,9 +229,10 @@ const hooksPathFromGitFiles = (cwd, env) => {
  * why the key-file check (seat-key-file.js) names it too.
  */
 export const resolveOriginalHooksPath = (cwd, env) => {
-  const result = spawnSync(
-    'git',
-    ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'],
+  const git = gitLaunch(env);
+  const result = !git ? { error: { code: 'ENOENT' } } : spawnSync(
+    git.command,
+    [...git.args, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'],
     {
       cwd,
       env,

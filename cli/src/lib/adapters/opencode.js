@@ -51,6 +51,7 @@ import {
   prepareMcpSpawn, publicMcpUnavailableError, selectedMcpVersionDir,
 } from '../mcp-home.js';
 import { CLI } from '../cli-hint.js';
+import { gitLaunch } from '../windows-command.js';
 import { buildMemoryPreamble } from '../memory-bridge.js';
 import {
   effectiveSandboxTrust,
@@ -187,7 +188,9 @@ const PUBLIC_GIT_ENV = Object.freeze({
  * worktree beyond --dir), or `{ error }`.
  */
 const gitReportedWorktree = (holder, env) => {
-  const run = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const git = gitLaunch(env);
+  if (!git) return { error: 'ENOENT' };
+  const run = spawnSync(git.command, [...git.args, 'rev-parse', '--show-toplevel'], {
     cwd: holder, env, encoding: 'utf8', timeout: GIT_TOPLEVEL_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (run.error) return { error: run.error.code || run.error.message };

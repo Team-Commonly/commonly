@@ -16,6 +16,7 @@ import { checkNode, FAIL } from './doctor.js';
 import { loginState } from './adapter-login.js';
 import { harnessUpdateCommand, missingHarnessHint } from './missing-harness.js';
 import { claudeLoginProbeLaunch, withClaudePath } from './adapters/claude.js';
+import { toolTrouble, toolTroubleLine } from './tool-path.js';
 import { resolveWindowsCommandWithReason } from './windows-command.js';
 
 // The reason codes the instance accepts (POST /api/agents/runtime/listen-blocked).
@@ -128,6 +129,9 @@ export const runHarnessLoginStatus = async (name, args, {
  * F689: a version floor binds every seat the turn would refuse, provider block
  * or not, so it is read first. `unconfined` is a run typed --unsandboxed, which
  * the adapter may not floor; it decides, and a probe that throws is no verdict.
+ * F876: a tool in a folder an agent can change is installed, and isn't asked
+ * for anything; its line says where it is.
+ *
  * `checkVersion` is false for a seat with a saved record, whose adapter already
  * warns at start (startNotice), so the warning isn't printed twice.
  */
@@ -146,6 +150,8 @@ export const harnessFindings = async ({
   runStatus = (name, args) => runHarnessLoginStatus(name, args, { env, environment, agentName }),
 }) => {
   if (!adapter || !adapterName) return [];
+  const trouble = toolTrouble(adapterName);
+  if (trouble) return [{ reason: 'harness-missing', harness: adapterName, line: toolTroubleLine(trouble) }];
   if (checkInstalled) {
     let installed = false;
     try { installed = Boolean(await adapter.detect()); } catch { /* not installed */ }

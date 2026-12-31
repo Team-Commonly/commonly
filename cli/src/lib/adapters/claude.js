@@ -93,7 +93,7 @@ import { holdWorkspaceRealpath, workspacePinDir } from '../sandbox/workspace-pin
 import { closeHeldPaths, openHeldPath } from '../sandbox/bind-fd.js';
 import { PUBLIC_SANDBOX_MODES, resolvePublicSandboxMode } from '../sandbox/mode.js';
 import { UNSANDBOXED_FLAG } from '../sandbox/host-check.js';
-import { withHomeBin } from '../home-bin.js';
+import { withHomeToolBin } from '../tool-path.js';
 import {
   GUEST_CLAUDE, GUEST_HOME, GUEST_MCP_CONFIG, buildMicrovmRunArgs, checkMicrovmAttach, guestClaudeEnv,
   microvmSeatHome, msbHostEnv, prepareMicrovmHost, probeWhp, startMicrovmTurn, writeMicrovmTurn,
@@ -1515,7 +1515,7 @@ const createMcpConfig = async (mcpServers, ctx = {}) => {
 // legacy spawn contract, but add this directory to the child environment and to
 // every detection lookup, so nothing reports a false "adapter unavailable" (or
 // hits spawn ENOENT) merely because it was started outside an interactive shell.
-export const withClaudePath = (input) => withHomeBin(input);
+export const withClaudePath = (input) => withHomeToolBin(input);
 
 // Resolve the absolute path of `claude` so bwrap's execvp doesn't depend on
 // PATH being correctly populated inside the sandbox namespace. Surfaced live

@@ -1,6 +1,7 @@
 import { adapterFailure } from '../src/lib/upstream-refusal.js';
 import { classifySpawnFailure, SPAWN_FAILURE_CLASS } from '../src/lib/spawn-retry.js';
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../src/lib/public-tool-error.js';
+import { TOOL_FOLDER_CODE } from '../src/lib/missing-harness.js';
 import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } from '../src/lib/adapters/codex-tool-probe.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
@@ -13,8 +14,10 @@ import {
   CLAUDE_TERMS_FIX,
   CLAUDE_TERMS_NOTICE,
   CODEX_TOOLS_NOTICE,
+  HOME_FOLDER_NOTICE,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
+  TOOL_FOLDER_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
   UNRECOGNISED_FAILURE_NOTICE,
   UNRECOGNISED_FAILURES_BEFORE_NOTICE,
@@ -467,8 +470,30 @@ describe('cantAnswerNotice', () => {
     });
   });
 
+  // F876: the tool is in a folder an agent can change, so it isn't started.
+  describe('a tool that is not started from where it is', () => {
+    const refused = (homeFolder) => Object.assign(new Error('Codex (/Users/maya/shop/bin/codex) is in /Users/maya/shop'), {
+      code: TOOL_FOLDER_CODE, homeFolder,
+    });
+
+    test.each([
+      ['in the agent\'s folder', false, 'tool-folder', TOOL_FOLDER_NOTICE, 'install it somewhere else'],
+      ['with the whole home folder as the agent\'s', true, 'home-folder', HOME_FOLDER_NOTICE, 'give me a project folder'],
+    ])('%s, the pod hears what to do, and no path', (_label, homeFolder, cause, text, fix) => {
+      expect(cantAnswerNotice(refused(homeFolder))).toEqual({ cause, text });
+      expect(text).toContain(fix);
+      expect(text).not.toContain('/');
+    });
+
+    test('it waits for a person to change that, and Settings says the tool would not start', () => {
+      expect(classifySpawnFailure(refused(false))).toBe(SPAWN_FAILURE_CLASS.CONFIGURATION);
+      expect(spawnFailureReason(refused(false))).toBe('wont-start');
+      expect(spawnFailureReason(refused(true))).toBe('wont-start');
+    });
+  });
+
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE, TOOL_FOLDER_NOTICE, HOME_FOLDER_NOTICE].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');

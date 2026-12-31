@@ -1,0 +1,207 @@
+/**
+ * F876, the real CLI end to end: a tool whose only copy is in a folder an agent
+ * on this computer can change isn't started, and whoever runs the agent hears
+ * where it is. A copy anywhere else is used as before.
+ *
+ * POSIX only: the tools are shell scripts that leave a mark when they start.
+ * Local stub instance, fake keys. lib/tool-path.js has its own tests, on every OS.
+ */
+import {
+  afterEach, beforeEach, describe, expect, test,
+} from '@jest/globals';
+import { spawn } from 'child_process';
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
+} from 'fs';
+import http from 'http';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+
+const posixTest = process.platform === 'win32' ? test.skip : test;
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js');
+
+let root;
+let stub;
+beforeEach(() => {
+  // Under /tmp: macOS caps the daemon's socket path near 104 bytes.
+  root = realpathSync(mkdtempSync('/tmp/cl-'));
+  for (const dir of ['home', 'bin', 'work']) mkdirSync(join(root, dir));
+  // A Linux runner may have no bubblewrap, and a first run checks for it. No
+  // turn starts here, so a stand-in that answers the check is enough.
+  if (process.platform === 'linux') script(join(root, 'bin', 'bwrap'), 'exit 0');
+});
+afterEach(async () => {
+  if (stub) await new Promise((done) => stub.server.close(done));
+  stub = null;
+  rmSync(root, { recursive: true, force: true });
+});
+
+const script = (file, body) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+  return file;
+};
+// Installed and signed in. `mark` is written whatever it is asked for.
+const fakeTool = (file, mark, version) => script(file, `: > "${join(root, mark)}"
+case "$1" in --version) echo "${version}"; exit 0 ;; esac
+exit 0`);
+const started = (mark) => existsSync(join(root, mark));
+
+const startStub = async ({ events = [] } = {}) => {
+  const seen = [];
+  const waiting = [...events];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const path = req.url.split('?')[0];
+      seen.push({ method: req.method, path, body: body ? JSON.parse(body) : null });
+      const answer = (value) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(value));
+      };
+      if (path === '/api/agents/runtime/installations') {
+        answer({
+          agentName: 'helper',
+          instanceId: 'default',
+          // A private pod, so a first run works in the folder it starts from.
+          installations: [{
+            type: 'installation', status: 'active', podId: 'pod-1', agentName: 'helper', instanceId: 'default',
+            publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+          }],
+        });
+      } else if (path === '/api/agents/runtime/events') answer({ events: waiting.splice(0) });
+      else answer({});
+    });
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  stub = { seen, server, url: `http://127.0.0.1:${server.address().port}` };
+};
+
+// Runs until it exits, or until `until()` holds (then it is stopped).
+const run = (args, { path, until = () => false, env = {} }) => new Promise((done) => {
+  const child = spawn(process.execPath, [CLI, ...args], {
+    cwd: join(root, 'work'),
+    env: {
+      HOME: join(root, 'home'),
+      PATH: [...path, join(root, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      NO_UPDATE_NOTIFIER: '1',
+      COMMONLY_NO_UPDATE_CHECK: '1',
+      ...env,
+    },
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  const watch = setInterval(() => { if (until()) child.kill('SIGKILL'); }, 100);
+  const guard = setTimeout(() => child.kill('SIGKILL'), 40_000);
+  child.on('close', (code) => { clearInterval(watch); clearTimeout(guard); done({ code, out }); });
+});
+const asked = (path) => stub.seen.filter((r) => r.path === path);
+const polled = () => asked('/api/agents/runtime/events').length > 0;
+
+describe('a first run whose Claude Code is in the folder it would work in', () => {
+  const firstRun = (path) => run(['agent', 'run', 'helper', '--adapter', 'claude'], {
+    path, until: polled, env: { COMMONLY_API_URL: stub.url, COMMONLY_AGENT_TOKEN: 'cm_agent_fake_f876' },
+  });
+
+  posixTest('stops before it waits, says where it is and what to do, and tells the instance', async () => {
+    await startStub();
+    const file = fakeTool(join(root, 'work', 'node_modules', '.bin', 'claude'), 'inside', '2.1.0 (Claude Code)');
+    const { code, out } = await firstRun([dirname(file)]);
+    expect({ polled: polled(), code }).toEqual({ polled: false, code: 1 });
+    expect(out).toContain(`Claude Code (${file}) is in ${join(root, 'work')}, a folder an agent on this computer can change`);
+    expect(out).toContain('Install it somewhere else (npm i -g @anthropic-ai/claude-code), then start this agent again.');
+    expect(asked('/api/agents/runtime/harness-missing').map((r) => r.body)).toEqual([{ harness: 'claude' }]);
+  }, 60_000);
+
+  posixTest('starts waiting as before when another copy is installed elsewhere', async () => {
+    await startStub();
+    const inside = fakeTool(join(root, 'work', 'node_modules', '.bin', 'claude'), 'inside', '2.1.0 (Claude Code)');
+    const outside = fakeTool(join(root, 'home', '.npm-global', 'bin', 'claude'), 'outside', '2.1.0 (Claude Code)');
+    await firstRun([dirname(inside), dirname(outside)]);
+    expect({ polled: polled(), outside: started('outside') }).toEqual({ polled: true, outside: true });
+  }, 60_000);
+});
+
+describe('an agent already saved on this computer', () => {
+  const save = (record) => {
+    const dir = join(root, 'home', '.commonly', 'tokens');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, `${record.agentName}.json`), JSON.stringify({
+      instanceId: 'default', podId: 'pod-1', instanceUrl: stub?.url || 'http://127.0.0.1:9', runtimeToken: 'cm_agent_fake_f876', ...record,
+    }), { mode: 0o600 });
+  };
+  const mention = {
+    _id: '64b000000000000000000001',
+    type: 'chat.mention',
+    podId: 'pod-1',
+    agentName: 'helper',
+    instanceId: 'default',
+    payload: { content: '@helper are you there?', messageId: '101', username: 'maya' },
+  };
+  const posts = () => asked('/api/agents/runtime/pods/pod-1/messages').filter((r) => r.method === 'POST').map((r) => r.body.content);
+  const canNotAnswer = () => posts().find((text) => text.startsWith('I can’t answer right now'));
+  const runSaved = (path) => run(['agent', 'run', 'helper'], {
+    // A key, so the turn isn't held back for whose login it would use.
+    path, until: canNotAnswer, env: { ANTHROPIC_API_KEY: 'sk-ant-fake-f876-not-a-key' },
+  });
+
+  posixTest('doesn\'t start a Claude Code in its own folder; the pod hears why, and only the log says where', async () => {
+    await startStub({ events: [mention] });
+    save({ agentName: 'helper', adapter: 'claude', workspacePath: join(root, 'work') });
+    const file = fakeTool(join(root, 'work', 'node_modules', '.bin', 'claude'), 'inside', '2.1.0 (Claude Code)');
+    const { out } = await runSaved([dirname(file)]);
+    expect(started('inside')).toBe(false);
+    expect({ line: canNotAnswer(), out }).toEqual({ line: expect.stringContaining('the tool I run on is in a folder I can change'), out: expect.any(String) });
+    expect(posts().join('\n')).not.toContain(root);
+    expect(out).toContain(`Claude Code (${file}) is in ${join(root, 'work')}`);
+  }, 60_000);
+
+  posixTest('set to work in the whole home folder, it says that instead', async () => {
+    await startStub({ events: [mention] });
+    save({ agentName: 'helper', adapter: 'claude', workspacePath: join(root, 'home') });
+    const file = fakeTool(join(root, 'home', '.npm-global', 'bin', 'claude'), 'inside', '2.1.0 (Claude Code)');
+    const { out } = await runSaved([dirname(file)]);
+    expect(started('inside')).toBe(false);
+    expect({ line: canNotAnswer(), out }).toEqual({ line: expect.stringContaining('I’m set to work in the whole home folder'), out: expect.any(String) });
+    expect(out).toContain('Give the agent a project folder instead, then start it again.');
+  }, 60_000);
+
+  // What the computer reports as installed, as the connect page reads it.
+  const reported = async (servicePath) => {
+    const daemonDir = join(root, 'home', '.commonly', 'daemon');
+    mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
+    chmodSync(join(root, 'home', '.commonly'), 0o700);
+    writeFileSync(join(daemonDir, 'machine.json'), JSON.stringify({
+      machineDbId: '507f1f77bcf86cd799439011',
+      machineId: 'e7ee6405-bb61-4e62-85b9-7c7034086feb',
+      machineName: 'Test Box',
+      instanceUrl: stub.url,
+      daemonToken: 'cm_daemon_fake',
+      registeredAt: '2026-08-30T00:00:00.000Z',
+    }), { mode: 0o600 });
+    const heartbeat = () => stub.seen.find((r) => r.path.endsWith('/heartbeat'));
+    const { out } = await run(['daemon', 'run'], { path: servicePath, until: heartbeat });
+    if (!heartbeat()) throw new Error(`no heartbeat:\n${out}`);
+    return heartbeat().body.runtimeInventory.find((row) => row.harness === 'codex');
+  };
+
+  posixTest('its folder isn\'t one the background service takes a Codex from', async () => {
+    await startStub();
+    save({ agentName: 'helper', adapter: 'claude', workspacePath: join(root, 'work') });
+    const inside = fakeTool(join(root, 'work', 'bin', 'codex'), 'inside', 'codex-cli 9.8.7');
+    expect(await reported([dirname(inside)])).toMatchObject({ installed: false });
+    expect(started('inside')).toBe(false);
+  }, 60_000);
+
+  posixTest('a Codex installed elsewhere is reported as before', async () => {
+    await startStub();
+    save({ agentName: 'helper', adapter: 'claude', workspacePath: join(root, 'work') });
+    const inside = fakeTool(join(root, 'work', 'bin', 'codex'), 'inside', 'codex-cli 9.8.7');
+    const outside = fakeTool(join(root, 'home', '.npm-global', 'bin', 'codex'), 'outside', 'codex-cli 9.8.6');
+    expect(await reported([dirname(inside), dirname(outside)])).toMatchObject({ installed: true, version: '9.8.6' });
+    expect(started('inside')).toBe(false);
+  }, 60_000);
+});
