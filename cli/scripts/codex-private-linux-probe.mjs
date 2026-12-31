@@ -35,6 +35,7 @@ import http from 'http';
 import { homedir, tmpdir } from 'os';
 import { delimiter, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { meetsMinimumVersion } from '../src/lib/adapters/tested-version.js';
 import { INSTALLER, installCodexIn, seatPath } from './codex-from-installer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -424,8 +425,7 @@ const turn = async () => {
   // From Codex 0.162.0; an older one's shell has the CLI's PATH, and so does
   // any under a CLI from before F878.
   const reported = spawnSync(codexIn(ctx.home), ['--version'], { env: { ...process.env, ...baseEnv(ctx.home) }, encoding: 'utf8' }).stdout;
-  const [, major, minor] = /(\d+)\.(\d+)\.\d+/.exec(reported) || [];
-  const restores = Boolean(adapter.restoresProjectPath) && (Number(major) > 0 || Number(minor) >= 162);
+  const restores = Boolean(adapter.restoresProjectPath) && meetsMinimumVersion(reported?.trim().split(' ').at(-1), '0.162.0');
   const outside = readdirSync(ctx.root).filter((name) => name.startsWith('outside-'));
   for (const [name, ok, detail] of [
     ['project_python', (results.project_python?.text === 'python of the project') === restores, `${clip(results.project_python?.text, 120)} (expected ${restores ? 'the project\'s' : 'none of the project'})`],

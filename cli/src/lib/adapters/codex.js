@@ -1041,6 +1041,7 @@ const publicPermissionProfileFlags = (
 // codex-cli 0.164.0, a write key inside a denied folder works there). The
 // Codex home is privateCodexHomeDenies'. gh keeps working: on macOS its
 // login is in the keychain, which a credential the seat itself uses has to be.
+// Never empty, on any platform: adapters.codex.test.mjs holds it to that.
 const PRIVATE_SECRET_DENIES = Object.freeze([
   '~/.commonly', '~/.claude', '~/.ssh', '~/.aws', '~/.gnupg',
   '~/.kube', '~/.docker', '~/.netrc', '~/.config/gcloud',
