@@ -22,7 +22,7 @@ import { createWorkReporter, loadWorkSharing, workReadPlan } from '../lib/work-s
 import { refreshMcpTokenCopy, removeMcpTokenCopy } from '../lib/mcp-token.js';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, readdirSync, chmodSync } from 'fs';
 import { join, dirname, basename, resolve as pathResolve } from 'path';
-import { homedir, tmpdir } from 'os';
+import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import { createHash } from 'crypto';
 
@@ -160,7 +160,7 @@ import {
 } from '../lib/commit-attribution.js';
 import {
   applySeatKeyFile, attachKeyFile, keyFileArgument, keyFileRefusal, keyInsideTurnHooks, seatKeyFileLine,
-  withKeyFileChoice,
+  seatScratchRoot, withKeyFileChoice,
 } from '../lib/seat-key-file.js';
 import { detectBwrap } from '../lib/sandbox/bwrap.js';
 import { resolveCodexSandboxMode, resolvePublicSandboxMode } from '../lib/sandbox/mode.js';
@@ -2422,6 +2422,9 @@ const refusedRouteLine = (upstream) => {
   return `${refusal.message} (${classifySpawnFailure(refusal)})`;
 };
 
+/** Where an agent works: its workspace, or without one the scratch folder under its name on this computer. */
+const agentFolder = (workspacePath, localKey) => workspacePath || join(seatScratchRoot(), localKey);
+
 /**
  * Start the run loop. Polls /events, spawns the adapter per event, posts the
  * result into the pod, acks.
@@ -2894,8 +2897,8 @@ export const performRun = ({
   // as binary-not-found — so we ensure it up front to avoid the confusing
   // diagnostic. ADR-008: when an environment spec was attached, the resolved
   // workspace path replaces the /tmp default.
-  const scratchCwd = join(tmpdir(), 'commonly-agents', stateKey);
-  const agentCwd = workspacePath || scratchCwd;
+  const scratchCwd = agentFolder(null, stateKey);
+  const agentCwd = agentFolder(workspacePath, stateKey);
   if (!existsSync(agentCwd)) mkdirSync(agentCwd, { recursive: true });
   // A workspace seat still mounts its skills into the scratch folder (the
   // claude adapter's skillMountDir), and that mount's mkdir is not recursive:
@@ -7511,6 +7514,9 @@ Docs:
       // still alive — after the next restart that route is gone too.
       await prepareMcpBeforeFirstPoll({
         environment: runEnvironment,
+        preparedOnly: adapter.needsPreparedTools?.({
+          environment: runEnvironment, unconfined: hostUnconfined || codexUnconfined,
+        }) === true,
         log: (line) => console.log(`${stamp()} [${name}] ${line}`),
       });
 
@@ -7546,7 +7552,7 @@ Docs:
       }))
         .catch(() => false)
         .then((restores) => {
-          const line = leftOutLine(restores ? record.workspacePath : null);
+          const line = leftOutLine(restores ? agentFolder(record.workspacePath, name) : null);
           if (line) console.log(`${stamp()} [${name}] ${line}`);
         })
         .catch(() => {});

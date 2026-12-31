@@ -200,6 +200,12 @@ describe('the folders left on PATH', () => {
     expect(toolPath.withGivenPath({ ...process.env })).not.toHaveProperty(PATH_ONLY);
   });
 
+  windowsTest('nor by a command that starts no agent', () => {
+    toolPath.searchPathOnly();
+    expect(process.env[PATH_ONLY]).toBe('1');
+    expect(toolPath.withCurrentFolder({ ...process.env })).not.toHaveProperty(PATH_ONLY);
+  });
+
   windowsTest('a person who had already set that keeps it everywhere', () => {
     process.env[PATH_ONLY] = '1';
     left([workspace]);
@@ -207,6 +213,7 @@ describe('the folders left on PATH', () => {
   });
 
   posixTest('nothing else is set', () => {
+    toolPath.searchPathOnly();
     left([workspace]);
     expect(process.env).not.toHaveProperty(PATH_ONLY);
   });
