@@ -17,6 +17,8 @@ import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemov
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { digestConsumedBy } from './wakeOutcome';
+import { takesOneAtATime } from './oneMessageAtATime';
+import { saysItTriesAgain } from './turnNotStartedLineService';
 import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
 import {
   dropHeldText, endQuestionsOf, holdOver, sendHeldWakes,
@@ -216,6 +218,10 @@ const requireDeliveryNonce = (consumer?: string): boolean => {
 // F846: a client that says its silence means it has stopped renews every minute, so
 // this much silence is a dead one. Any other client keeps the 10-minute requeue.
 const RENEWED_SILENCE_MS = 3 * 60 * 1000;
+// F873: this long after its last renewal, no client still means to run a delivery again
+// by itself. It renews what it holds for a retry every minute, and gives a message
+// back by not renewing it.
+const HELD_FOR_RETRY_MS = 90 * 1000;
 // Our CLI renews a private question while it waits behind another turn, but not while
 // it answers it. So its silence means nothing.
 const NOT_RENEWED_DURING_TURN = ['agent.ask', 'agent.ask.response'];
@@ -250,6 +256,7 @@ interface EventDoc {
   unansweredNoticeAt?: Date | null;
   unansweredLineFailedAt?: Date;
   unansweredToldMessages?: string[];
+  notStartedAt?: Date;
   payload?: Record<string, unknown>;
   status?: string;
   deliveryMode?: 'wake' | 'digest';
@@ -406,6 +413,8 @@ interface ListOptions {
    * ignored for it. Undefined claims as before.
    */
   onlyIds?: string[];
+  /** F873: who is asking, so an agent whose turns never started gets one wake at a time. */
+  agentUserId?: unknown;
 }
 
 interface InboxPage {
@@ -1784,6 +1793,23 @@ class AgentEventService {
     const waiting = [...released, ...abandoned.slice(0, UNANSWERED_MENTION_BATCH)];
     let noticed = 0;
     for (const event of waiting) {
+      // F873: the chat already says it will try again. Left unmarked, so if it is given
+      // up instead, the line that says so still comes. Looked at again after a fresh
+      // window, behind the others.
+      try {
+        // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
+        if (await saysItTriesAgain(event)) {
+          // eslint-disable-next-line no-await-in-loop
+          await AgentEvent.updateOne(
+            { _id: event._id, status: 'pending', updatedAt: event.updatedAt }, { $currentDate: { updatedAt: true } },
+          );
+          continue;
+        }
+      } catch (readErr) {
+        // Not known, so nothing is said about this one yet. The next pass looks again.
+        console.warn('[agent-event] turn-not-started line not looked up:', (readErr as Error).message);
+        continue;
+      }
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
       const marked = await AgentEvent.findOneAndUpdate(
         {
@@ -3082,8 +3108,10 @@ class AgentEventService {
     const keepMarker = marker && typeof marker === 'object' && String(marker.podId ?? '') === safePodId
       ? { $set: { 'payload.workCue': { podId: safePodId } } } : {};
 
-    if (!postsAtEnqueue) {
-      for (const row of live.filter((candidate) => candidate.status === 'pending')) {
+    const waiting = live.filter((candidate) => candidate.status === 'pending');
+    // F873: an agent that gets one message at a time must not get two in one row.
+    if (!postsAtEnqueue && waiting.length > 0 && !await takesOneAtATime(scope)) {
+      for (const row of waiting) {
         // eslint-disable-next-line no-await-in-loop -- bounded by LIVE_MENTION_LIMIT
         const author = await principal(row.payload?.userId);
         // A person's message never joins an agent's row. The row's author
@@ -3483,14 +3511,50 @@ class AgentEventService {
    * never claimed). One indexed existence read, no claim.
    */
   static async hasPendingWake(
-    options: Pick<ListOptions, 'agentName' | 'podId' | 'podIds' | 'instanceId'>,
+    options: Pick<ListOptions, 'agentName' | 'podId' | 'podIds' | 'instanceId' | 'agentUserId'>,
   ): Promise<boolean> {
     const query = this.pendingInboxQuery(options);
     if (!query) return false;
     const found = await AgentEvent.exists({
       $and: [query, { podId: { $exists: true, $ne: null } }, { deliveryMode: { $ne: 'digest' } }],
     });
-    return Boolean(found);
+    if (!found || !options.agentUserId || !await takesOneAtATime({ agentUserId: options.agentUserId })) return Boolean(found);
+    return Boolean(await this.oldestWake(query, { alone: true }));
+  }
+
+  /**
+   * The oldest waiting wake and its pod. With `alone` (F873), one from a pod where
+   * the client holds nothing: what it holds for a retry goes into its next turn
+   * there, and this one would go with it. That is asked after each read, so a
+   * wake another poll has just taken is seen.
+   */
+  private static async oldestWake(
+    query: Record<string, unknown>, { alone = false } = {},
+  ): Promise<{ _id: unknown; podId?: unknown } | undefined> {
+    const busy: unknown[] = [];
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- once more for each pod that is busy
+      const [head] = await AgentEvent.find({
+        $and: [
+          query, { podId: { $exists: true, $ne: null } }, { deliveryMode: { $ne: 'digest' } },
+          ...(busy.length ? [{ podId: { $nin: busy } }] : []),
+        ],
+      })
+        .sort({ createdAt: 1 })
+        .limit(1)
+        .select({ _id: 1, podId: 1 })
+        .lean() as Array<{ _id: unknown, podId?: unknown }>;
+      // eslint-disable-next-line no-await-in-loop
+      if (!head || !alone || !await AgentEvent.exists({
+        agentName: query.agentName,
+        instanceId: query.instanceId,
+        status: 'delivered',
+        podId: head.podId,
+        deliveryMode: { $ne: 'digest' },
+        deliveredAt: { $gte: new Date(Date.now() - HELD_FOR_RETRY_MS) },
+      })) return head;
+      busy.push(head.podId);
+    }
   }
 
   /**
@@ -3538,7 +3602,7 @@ class AgentEventService {
   }
 
   private static async claimPage({
-    agentName, podId, podIds, limit = 20, instanceId = 'default', onlyIds,
+    agentName, podId, podIds, limit = 20, instanceId = 'default', onlyIds, agentUserId,
   }: ListOptions, { onePod = false, includeInboxCount = false } = {}): Promise<InboxPage> {
     // Coerce caller-supplied identifiers to plain strings before they reach
     // any Mongo query — guards against NoSQL-injection-shaped inputs (e.g.
@@ -3556,8 +3620,17 @@ class AgentEventService {
     // installation or pod membership was removed between enqueue and drain.
     if (!query) return { events: [], inboxCount: 0 };
 
+    // F237: a full carry claims only its own requeued rows, in any of the
+    // caller's pods (the driver already holds them, grouped), so no new row
+    // rides the carry past the prompt cap and spends attempts unrun. The
+    // header count below still describes the head pod's inbox.
+    const carriedOnly = Array.isArray(onlyIds)
+      ? onlyIds.map((id) => String(id)).filter((id) => Types.ObjectId.isValid(id)).slice(0, 50)
+      : null;
     let batchQuery = query;
     let inboxCount = 0;
+    // F873: the one wake this page may carry.
+    let alone: { _id: unknown } | null = null;
     if (onePod) {
       // An agent's inbox is scoped to a place. Pick its oldest pending event,
       // then claim a batch from THAT pod only. Returning a mixed-pod batch
@@ -3573,14 +3646,11 @@ class AgentEventService {
       // no safe one-pod partition and would otherwise strand this inbox
       // behind a row no poller can process. Keep the caller's scope inside
       // the same `$and` so this exclusion only narrows access.
-      const headQuery = {
-        $and: [query, { podId: { $exists: true, $ne: null } }, { deliveryMode: { $ne: 'digest' } }],
-      };
-      const [head] = await AgentEvent.find(headQuery)
-        .sort({ createdAt: 1 })
-        .limit(1)
-        .select({ _id: 1, podId: 1 })
-        .lean() as Array<{ _id: unknown, podId?: unknown }>;
+      let head = await this.oldestWake(query);
+      if (head && !carriedOnly && agentUserId && await takesOneAtATime({ agentUserId })) {
+        head = await this.oldestWake(query, { alone: true });
+        alone = head || null;
+      }
 
       if (!head) return { events: [], inboxCount: 0 };
 
@@ -3594,17 +3664,10 @@ class AgentEventService {
       inboxCount = await AgentEvent.countDocuments(batchQuery);
     }
 
-    // F237: a full carry claims only its own requeued rows, in any of the
-    // caller's pods (the driver already holds them, grouped), so no new row
-    // rides the carry past the prompt cap and spends attempts unrun. The
-    // header count above still describes the head pod's inbox.
-    const carriedOnly = Array.isArray(onlyIds)
-      ? onlyIds.map((id) => String(id)).filter((id) => Types.ObjectId.isValid(id)).slice(0, 50)
-      : null;
     const wakeQuery = carriedOnly
       ? { ...query, _id: { $in: carriedOnly }, deliveryMode: { $ne: 'digest' } }
       : { ...batchQuery, deliveryMode: { $ne: 'digest' } };
-    const wakeCandidates = await AgentEvent.find(wakeQuery)
+    const wakeCandidates = alone ? [alone] : await AgentEvent.find(wakeQuery)
       .sort({ createdAt: 1 })
       .limit(carriedOnly ? 50 : limit)
       .select({ _id: 1 })
@@ -3630,7 +3693,7 @@ class AgentEventService {
           .select({ _id: 1 })
           .lean() as Array<{ _id: unknown }>
         : [];
-    } else {
+    } else if (!alone) {
       digestCandidates = onePod && wakeCandidates.length > 0 && digestSlots > 0
         ? await AgentEvent.find({ ...batchQuery, deliveryMode: 'digest', createdAt: { $lte: digestSnapshotAt } })
           .sort({ createdAt: -1 })
@@ -3702,6 +3765,9 @@ class AgentEventService {
             // D6: this claim's identity. A requeue clears it, so the child
             // this delivery belongs to is the only one whose ack can land.
             deliveryNonce: mintDeliveryNonce(),
+            // F873: an earlier delivery's page may have shown unread context, and this
+            // one shows none, so its answer marks none of it as read.
+            ...(alone ? { digestSnapshotAt: null, digestRollupRevision: null, digestEventIds: [] } : {}),
           },
           // Digest is context for another turn. A refused wake can attach the
           // same digest repeatedly without consuming it, so charging those
@@ -3727,7 +3793,7 @@ class AgentEventService {
       });
       if (marked?.modifiedCount) firstWake.digestSnapshotAt = digestSnapshotAt;
     }
-    const foldedRollup = onePod && firstWake
+    const foldedRollup = onePod && firstWake && !alone
       ? await this.attachFoldedDigest(firstWake).catch((err: Error) => {
         console.warn('[agent-event] folded digest attachment failed:', err.message);
         return null;
@@ -3759,7 +3825,9 @@ class AgentEventService {
     });
     // ADR-038 §9: the peer-work frame, one build per pod on this page.
     const delivered = await withWorkCues(events);
-    return { events: delivered, inboxCount: includeInboxCount ? inboxCount : delivered.length };
+    // F873: told how many more wait, a model reads the pod and answers them here, and
+    // then again as each of them comes.
+    return { events: delivered, inboxCount: includeInboxCount && !alone ? inboxCount : delivered.length };
   }
 
   // Keep a live wrapper's delivery from aging into the GC requeue while its

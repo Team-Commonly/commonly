@@ -304,6 +304,41 @@ describe('a late answer to a person', () => {
     });
   });
 
+  // F873: a computer that can't start a turn on several long messages gets them
+  // one at a time, so the answers to the first ones all come after the last one.
+  describe('an agent that gets one waiting message at a time', () => {
+    beforeEach(() => User.updateOne({ _id: seat._id }, { $set: { turnNotStartedAt: new Date() } }));
+
+    test('ten that waited are each answered in two posts, and then the cap is back', async () => {
+      const asks = lines('@alice question', 10);
+      for (const ask of asks) {
+        // eslint-disable-next-line no-await-in-loop
+        await say(person, ask);
+      }
+      for (const ask of asks) {
+        // eslint-disable-next-line no-await-in-loop
+        const events = await claim();
+        expect(events.map((event) => event.payload.rawContent ?? event.payload.content)).toEqual([expect.stringContaining(ask)]);
+        // eslint-disable-next-line no-await-in-loop
+        await postAll(lines(`To ${ask}, part`, 2));
+        // eslint-disable-next-line no-await-in-loop
+        expect((await ack(events[0], { outcome: 'posted' })).status).toBe(200);
+      }
+      expect(await claim()).toEqual([]);
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
+
+    test('one message still buys one bounded answer', async () => {
+      await say(person, '@alice before');
+      const [before] = await claim();
+      expect((await ack(before, { outcome: 'posted' })).status).toBe(200);
+      await say(person, '@alice compare the three plans');
+      await claim();
+      await postAll(lines('Part', 3 + ANSWER_POSTS));
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
+  });
+
   test('a failed ask read lets the answer through after a person spoke', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     await say(person, '@alice compare the three plans');

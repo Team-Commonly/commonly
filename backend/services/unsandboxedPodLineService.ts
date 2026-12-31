@@ -66,7 +66,7 @@ export const podQualifiesForUnsandboxed = (pod: PodSettings): boolean => Boolean
   && pod?.communityListed !== true
   && pod?.joinPolicy === 'invite-only';
 
-const startOfUtcDay = (now: Date): Date => new Date(
+export const startOfUtcDay = (now: Date): Date => new Date(
   Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
 );
 
@@ -75,7 +75,7 @@ const startOfUtcDay = (now: Date): Date => new Date(
 // the check before either line exists. In-process: a second replica can still
 // race, as with the other once-a-day lines; the worst case is a repeated line.
 const inFlight = new Map<string, Promise<unknown>>();
-const oneAtATime = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+export const oneAtATime = <T>(key: string, run: () => Promise<T>): Promise<T> => {
   const next = (inFlight.get(key) || Promise.resolve()).catch(() => undefined).then(run);
   inFlight.set(key, next);
   const clear = () => { if (inFlight.get(key) === next) inFlight.delete(key); };
@@ -166,33 +166,34 @@ const OBJECT_ID = /^[a-f0-9]{24}$/i;
 type EventMessage = {
   userId?: unknown; messageId?: MessageId; threadRootId?: MessageId; triggerAuthor?: unknown; coalesced?: unknown;
 };
-type AckedEvent = {
-  type?: unknown; agentName?: string; instanceId?: string; podId?: unknown;
-  payload?: EventMessage | null; delivery?: { outcome?: string; reason?: string } | null;
+type MessageEvent = { type?: unknown; payload?: EventMessage | null };
+type AckedEvent = MessageEvent & {
+  agentName?: string; instanceId?: string; podId?: unknown; delivery?: { outcome?: string; reason?: string } | null;
 };
 
 /**
- * The first message a person wrote on this event: its own, or one that waited
- * and was joined to it. A reaction, a board change and a private question carry
- * no message id, and a comment on a post isn't in the chat, so it carries none.
+ * The messages a person wrote on these events, in order: an event's own, then
+ * any that waited and were joined to it. A reaction, a board change and a private
+ * question carry no message id, and a comment on a post isn't in the chat, so it
+ * carries none.
  */
-const personsMessage = async (event: AckedEvent): Promise<Placement | null> => {
-  const payload = event.payload || {};
-  const messages = [
-    ...(MESSAGE_EVENT_TYPES.has(event.type) && payload.triggerAuthor !== 'kernel' ? [payload] : []),
-    ...(Array.isArray(payload.coalesced) ? payload.coalesced as EventMessage[] : []),
-  ].filter((message) => message?.messageId && OBJECT_ID.test(String(message.userId ?? '')));
-  if (messages.length === 0) return null;
+export const personsMessages = async (events: MessageEvent[]): Promise<Placement[]> => {
+  const messages = events.flatMap(({ type, payload }) => [
+    ...(payload && MESSAGE_EVENT_TYPES.has(type) && payload.triggerAuthor !== 'kernel' ? [payload] : []),
+    ...(Array.isArray(payload?.coalesced) ? payload.coalesced as EventMessage[] : []),
+  ].filter((message) => message?.messageId && OBJECT_ID.test(String(message.userId ?? '')))
+    .map((message) => ({
+      userId: String(message.userId),
+      messageId: message.messageId ?? null,
+      // A joined message says its thread only when it isn't the event's own.
+      threadRootId: (message.threadRootId === undefined ? payload?.threadRootId : message.threadRootId) ?? null,
+    })));
+  if (messages.length === 0) return [];
   const people = new Set((await User.find({
-    _id: { $in: messages.map((message) => String(message.userId)) }, isBot: { $ne: true },
+    _id: { $in: messages.map((message) => message.userId) }, isBot: { $ne: true },
   }).select('_id').lean() as Array<{ _id: unknown }>).map((person) => String(person._id)));
-  const first = messages.find((message) => people.has(String(message.userId)));
-  if (!first) return null;
-  return {
-    messageId: first.messageId ?? null,
-    // A joined message says its thread only when it isn't the event's own.
-    threadRootId: (first.threadRootId === undefined ? payload.threadRootId : first.threadRootId) ?? null,
-  };
+  return messages.filter((message) => people.has(message.userId))
+    .map(({ messageId, threadRootId }) => ({ messageId, threadRootId }));
 };
 
 /**
@@ -206,7 +207,7 @@ export async function noteUnsandboxedRefusal({ event, agentUser, now = new Date(
   if (event?.delivery?.outcome !== 'no_action' || !OPEN_POD_REFUSALS.has(event.delivery.reason)) return false;
   if (!agentUser || !event.agentName || !event.podId) return false;
   try {
-    const message = await personsMessage(event);
+    const [message] = await personsMessages([event]);
     if (!message) return false;
     return await postOnceToday(
       String(event.podId), agentUser, event.agentName, event.instanceId || 'default', now, { ...message, refused: true },

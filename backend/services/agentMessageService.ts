@@ -4,6 +4,7 @@ import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallat
 import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './mentionCoalesce';
 import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
 import { JUST_ACKED_MS } from './agentAnswerService';
+import { takesOneAtATime } from './oneMessageAtATime';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
 import { forgetStaleRecap, isOverRecapRequest, recapRead } from './recapCopies';
@@ -151,6 +152,10 @@ const NO_REPLY_SENTINEL = 'NO_REPLY';
 // (cli/src/lib/turn-failure-notice.js, pinned by a test). An exact match, so
 // the exemption below can't carry anything else past the guard.
 const CUT_OFF_LINE = 'I got cut off before I could finish that, so please ask me again if anything is missing.';
+// The wrapper's line after three failures in a row that it can't name (its
+// UNRECOGNISED_FAILURE_NOTICE, pinned by service/turnNotStarted.test.js).
+const TRIES_FAILED_LINE = 'I can’t answer right now: my last few tries to answer failed. '
+  + 'Whoever runs me can look in my log. If I still haven’t answered later, send your message again.';
 // `trim()` does not remove every invisible Unicode code point. Normalize a
 // decision-only copy before total-match and leading-sentinel checks so one
 // invisible prefix cannot bypass both suppression paths. Do not rewrite the
@@ -1153,6 +1158,10 @@ class AgentMessageService {
    * corrects themselves: the old answer lands after the correction and uses up
    * the cap, and the corrected answer was refused. Known limit: what the old
    * answer posted after that message comes out of its allowance.
+   *
+   * An agent that gets one waiting message at a time (F873) answers those ahead
+   * of this one after this one was written. Each of them brings its own allowance,
+   * or the ninth of ten waiting messages would be answered by nobody.
    */
   static async owedAnswerToPerson(options: {
     podId: unknown; agentName: string; instanceId: string; userId: unknown; cap: number;
@@ -1160,10 +1169,11 @@ class AgentMessageService {
     const {
       podId, agentName, instanceId, userId, cap,
     } = options;
-    const budget = cap + AgentMessageService.OWED_POSTS_PER_ASK;
     let recent: Array<MessageNormalized & { user_id?: string }>;
+    let ahead: Array<{ createdAt: Date; deliveredAt: Date }>;
     try {
       recent = await AgentMessageService.getRecentMessages(podId, AgentMessageService.OWED_ASK_LOOKBACK);
+      ahead = await AgentMessageService.answeredOneByOne({ podId, agentName, instanceId });
     } catch (error) {
       // Toward posting, as owedScheduledPost.
       console.warn('[agent-message] owed-answer history read failed; letting the post through:', (error as Error).message);
@@ -1174,9 +1184,14 @@ class AgentMessageService {
       && String(message.messageType || '').toLowerCase() !== 'system'
       && !AgentMessageService.isCommonlyInitiated(message)
       && String(message.content || '').trim() !== CUT_OFF_LINE;
+    const budgetOf = (message: MessageNormalized) => {
+      const writtenAt = new Date(message.createdAt as string | Date);
+      const before = ahead.filter((row) => row.createdAt < writtenAt && row.deliveredAt > writtenAt).length;
+      return cap + AgentMessageService.OWED_POSTS_PER_ASK * (1 + before);
+    };
     const withBudget = recent.filter((message, index) => authorOf(message) && authorOf(message) !== String(userId)
       && String(message.messageType || '').toLowerCase() !== 'system'
-      && recent.slice(index + 1).filter(spends).length < budget);
+      && recent.slice(index + 1).filter(spends).length < budgetOf(message));
     if (withBudget.length === 0) return false;
     try {
       const authors = (await AgentMessageService.openAsksAmong({
@@ -1189,6 +1204,24 @@ class AgentMessageService {
       console.warn('[agent-message] owed-answer check failed; letting the post through:', (error as Error).message);
       return withBudget.some((message) => message.isBot !== true);
     }
+  }
+
+  /**
+   * When each message this agent finished here came in and was finished
+   * (`deliveredAt` on an acked row), for an agent that gets them one at a time
+   * (oneMessageAtATime). None for any other.
+   */
+  static async answeredOneByOne({ podId, agentName, instanceId }: {
+    podId: unknown; agentName: string; instanceId: string;
+  }): Promise<Array<{ createdAt: Date; deliveredAt: Date }>> {
+    if (!await takesOneAtATime({ agentName, instanceId })) return [];
+    return AgentEvent.find({
+      agentName: { $eq: String(agentName).toLowerCase() },
+      instanceId: { $eq: String(instanceId || 'default') },
+      podId: { $eq: String(podId) },
+      status: 'acked',
+      deliveryMode: { $ne: 'digest' },
+    }).sort({ createdAt: -1 }).limit(AgentMessageService.OWED_ASK_LOOKBACK).select('createdAt deliveredAt').lean();
   }
 
   /**
@@ -2007,6 +2040,16 @@ class AgentMessageService {
         const err = routeError as { message?: string };
         console.warn('DM routing failed, posting error in original pod:', err.message);
       }
+    }
+
+    // F873: the chat was told a moment ago that this agent couldn't start.
+    if (sanitizedContent === TRIES_FAILED_LINE
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      && await require('./turnNotStartedLineService').toldInTheLastHour({ podId: String(podId), agentName, instanceId })) {
+      AgentMessageService.logMessageLifecycle('skipped', {
+        agentName, instanceId, podId: String(podId), reason: 'not_started_told',
+      });
+      return { success: true, skipped: true, reason: 'not_started_told' };
     }
 
     const dedupePod = sourcePod || (await Pod.findById(podId).select('type').lean() as { type?: string } | null);

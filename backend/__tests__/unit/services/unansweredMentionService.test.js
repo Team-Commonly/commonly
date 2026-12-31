@@ -1,4 +1,6 @@
 jest.mock('../../../services/systemActionLineService', () => ({ emitUnansweredMentionLine: jest.fn() }));
+// F873: the line for an agent that couldn't start. Its own tests: service/turnNotStarted.test.js.
+jest.mock('../../../services/turnNotStartedLineService', () => ({ tellGivenUp: jest.fn() }));
 jest.mock('../../../services/agentIdentityService', () => ({
   resolveAgentType: (name) => name,
   resolveAgentDisplayLabel: () => 'Nova',

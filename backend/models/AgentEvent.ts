@@ -172,6 +172,10 @@ export interface IAgentEvent extends Document {
   // A row can carry several people's messages: the ones already told when a
   // later one's line threw, so a retry doesn't tell them twice.
   unansweredToldMessages?: string[];
+  // F873: when a turn carrying this last failed before it started, by its computer's
+  // own report. Kept across tries: the CLI doesn't repeat the same report within
+  // five minutes, so a later try can fail the same way with nothing said.
+  notStartedAt?: Date;
   // F189/F452: set when a stopping runner hands the delivery back to pending
   // (POST /events/release); cleared by the requeue sweep. Only a released row
   // reaches the unclaimed-release passes.
@@ -232,6 +236,7 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     unansweredNoticeAt: { type: Date, default: null },
     unansweredLineFailedAt: Date,
     unansweredToldMessages: { type: [String], default: undefined },
+    notStartedAt: Date,
     releasedAt: { type: Date, default: null },
     owedKeys: { type: [String], default: undefined, select: false },
     boardText: { type: String, select: false },
