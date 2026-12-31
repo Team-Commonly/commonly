@@ -47,7 +47,7 @@ seats it spawns need, and it carries three things:
 
 | variable | who needs it | why |
 |---|---|---|
-| `PATH` | the children | the daemon spawns `commonly agent run`, which spawns your `claude`/`codex`/`pi` binary **by name**. launchd's default `PATH` has no `/opt/homebrew/bin`, so without this every seat dies at adapter detection |
+| `PATH` | the children | the daemon spawns `commonly agent run`, which spawns your `claude`/`codex`/`pi` binary **by name**. launchd's default `PATH` has no `/opt/homebrew/bin`, so without this every seat dies at adapter detection. On a Mac, `daemon run` adds `~/.local/bin` to the end of it when it starts, since Codex's own installer puts its command there (F829). Not on Linux: that installer runs Codex from `~/.codex`, which the agent's sandbox denies, so every turn would fail; install Codex there with `npm install -g @openai/codex`. Claude Code's adapter looks in `~/.local/bin` itself, everywhere |
 | `HOME` | the children | seat state, tokens and pi homes live under `~/.commonly` |
 | provider keys | the seats' adapters | the pi adapter authenticates to LiteLLM with `COMMONLY_LITELLM_KEY`, unless the seat declares its own `provider.keyFile`; the daemon does not read seat credentials, but the adapter it spawns does. Claude Code and Codex declare none: a key for one of those agents is its own key file (`agent config --key-file`), which its `agent run` reads into that seat's process only ([CONNECTING_LOCAL_AGENTS.md](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)) |
 
@@ -80,7 +80,7 @@ Three surfaces now say so, in this order:
 
 | symptom | cause |
 |---|---|
-| every seat dies "at adapter detection", daemon itself is up | `PATH` — a seat's CLI is not on the service's `PATH` |
+| every seat dies "at adapter detection", daemon itself is up | `PATH` — a seat's CLI is not on the service's `PATH`: node's folder, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, then on a Mac `~/.local/bin` |
 | one seat crashes with `… is not set`, other seats fine | that seat's adapter provider key is not in the service environment |
 | seats work from a terminal but die when the service starts them | the clean-environment class: anything the interactive shell `export`s |
 | seats fine until a key was rotated | the service file holds the **install-time** value; re-run `commonly daemon install` after rotating |

@@ -48,6 +48,7 @@ import {
 
 import { daemonLogsDir, daemonSeatLogPath, readLogTail } from '../lib/daemon-logs.js';
 import { seatChildEnv } from '../lib/daemon-parent.js';
+import { daemonPathAdditions } from '../lib/home-bin.js';
 import { watchWindowsLauncher } from '../lib/daemon-service-windows.js';
 import {
   DAEMON_LOCK_EXIT, acquireDaemonLock, daemonLockPath, daemonLockWaitMs,
@@ -831,6 +832,11 @@ Examples:
           return;
         }
         const releaseLock = () => { void lock.release(); };
+        // F829: the service's PATH has no ~/.local/bin, where Codex's installer
+        // puts it on a Mac. Set here rather than in the service file, so a computer
+        // that updates its CLI finds it without installing the service again.
+        // The tool checks and every agent this daemon starts read this.
+        Object.assign(process.env, daemonPathAdditions());
         const client = createClient({ instance: record.instanceUrl, token: record.daemonToken });
         const logsDir = daemonLogsDir();
         if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
