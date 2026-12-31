@@ -80,8 +80,10 @@ export function judgeActivity(items, before, known) {
   return { told, once: pairs.includes(true) ? { verdict: 'broken', missing: 'the same item twice' } : { verdict: null, doubt: true, missing: 'several items name it, and the test can\'t tell whether they tell of the same change' } };
 }
 
+export const NONE_HELD = 'the server held no wake';
+
 /** Without a kill, was anything owed seen to be kept? If not, killing says nothing more. */
-export const worthKilling = (found) => found.some((f) => f.verdict === 'kept');
+export const worthKilling = (found) => found.some((f) => f.verdict === 'kept' && !f.noneHeld);
 
 /** Which confirmed write of a request was the action's own, counted from 1? 0 if none was. */
 export const ownWrite = (lines, own) => 1 + lines.filter((l) => l.t === 'done' && l.ok).findIndex((l) => l.key.startsWith(`${own}:`) && l.changed !== 0);
@@ -212,6 +214,7 @@ export function killsOf(results) {
  * One line per rule and part. `results` holds one entry per owed thing per run:
  * { rule, part, action, variant, gap, landed, saved, atRisk, verdict, missing, reminders }, gap null for a run without a kill.
  * `repeats` is how often each gap must be killed, unless the result names its own number.
+ * `noneHeld`: the case is about a held wake, and in this run without a kill the server held none.
  * "Kept" needs a kill that put the rule at risk: after the action's own write, before what it owes was saved.
  * Random kills show a loss, but they don't prove a rule: there it says "nothing lost".
  */
@@ -266,6 +269,7 @@ export function summarize(results, { repeats, random = false }) {
         }),
       });
     } else if (doubt) rows.push({ ...row, verdict: 'not tested', missing: doubt.missing, doubt: true });
+    else if (controls.some((r) => r.noneHeld)) rows.push({ ...row, verdict: 'not tested', missing: NONE_HELD });
     else if (gaps.size === 0 && controls.every((r) => r.nothingToCut)) rows.push({ ...row, verdict: 'kept (no kill in this case)' });
     else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: controls.find((r) => r.noKill)?.noKill || 'only run without a kill' });
     else if (short.length) rows.push({ ...row, verdict: 'not tested', missing: `kill didn't land at: ${short.join(', ')}` });

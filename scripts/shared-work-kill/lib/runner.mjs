@@ -5,7 +5,7 @@ import { call, newId, sleep } from './api.mjs';
 import { Load } from './load.mjs';
 import { HOURS } from './ageing.mjs';
 import {
-  APART_REPEATS, atRisk, brokenByLoad, cutAfterEventOf, gapsOf, heldAgents, isReminder, LOAD_NEEDED, OWN_LAST, ownGap, ownWrite, toldAndOnce, worthKilling,
+  APART_REPEATS, atRisk, brokenByLoad, cutAfterEventOf, gapsOf, heldAgents, isReminder, LOAD_NEEDED, NONE_HELD, OWN_LAST, ownGap, ownWrite, toldAndOnce, worthKilling,
 } from './judge.mjs';
 
 const BATCH = 24;
@@ -13,7 +13,6 @@ const TRIES = 2;
 // How long a held wake may take, on top of the normal wait. With the times that run.mjs
 // sets, it's due within the normal wait, so this is for a server that is late.
 const HELD_MS = 5 * 60_000;
-const NONE_HELD = 'the server held no wake';
 const isHeld = (run, item) => item.type === 'wake' && Boolean(run.held?.has(item.to.name));
 // Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
 const MOST_SENT = 6;
@@ -243,10 +242,10 @@ export class Runner {
         if (told.verdict === 'kept') this.held.came += 1;
         else told.missing += ', though the log shows a held one for this agent';
       }
-      // Then it's only one more message, and says nothing about held wakes.
-      const noneHeld = run.action.holds && !killed && !held && told.verdict === 'kept';
-      const seen = noneHeld ? { ...told, verdict: null, missing: NONE_HELD } : sure(item.to, item.thing, told);
-      const risk = { ...riskOf(item, told.verdict), ...(held ? { held } : {}) };
+      const seen = sure(item.to, item.thing, told);
+      // With no wake held, this is only one more message. It can show a fault, but not that held wakes come.
+      const noneHeld = Boolean(run.action.holds) && !killed && !held;
+      const risk = { ...riskOf(item, told.verdict), ...(held ? { held } : {}), ...(noneHeld ? { noneHeld } : {}) };
       add(item.rule, item.thing, { ...seen, ...risk });
       const times = [...item.to.events.values()].filter(({ event }) => item.matches(event) && !isReminder(event)).map((entry) => entry.deliveries[0].at);
       if (times.length && !held) this.slowestMs = Math.max(this.slowestMs, Math.min(...times) - run.observedAt);
@@ -335,10 +334,11 @@ export class Runner {
     const aged = plain();
     results.push(...(await this.batch(aged, { off })).map((f) => (f.verdict === 'kept' ? f
       : { ...f, doubt: f.verdict !== 'broken', missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
+    const nothingCame = (found, after = '') => !worthKilling(found) && (found.some((f) => f.verdict === 'kept') ? NONE_HELD : `nothing it owes came ${after}without a kill`);
     for (const [i, { action, variant, writes, found }] of controls.entries()) {
       const gap = ownGap(writes, action.own);
-      const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && (found.some((f) => f.missing === NONE_HELD) ? NONE_HELD : 'nothing it owes came without a kill'))
-        || (!worthKilling(aged[i].found) && `nothing it owes came after ${HOURS} hours without a kill`) || (!gap && 'its own write isn\'t in the log');
+      const noKill = (!found.length && 'it owes no agent a wake') || nothingCame(found) || nothingCame(aged[i].found, `after ${HOURS} hours `)
+        || (!gap && 'its own write isn\'t in the log');
       if (noKill) {
         for (const one of found) one.noKill = noKill;
         this.skipped.push(`${action.name} (${variant}): ${noKill}`);

@@ -145,6 +145,18 @@ test('a kill after what is owed was saved proves nothing, in either mode', () =>
     assert.deepEqual([good.verdict, good.killsAtRisk], [random ? 'nothing lost' : 'kept', 1]);
   }
 });
+test('a run in which no wake was held keeps a rule from being called kept, but hides no loss', () => {
+  const none = { ...control, noneHeld: true };
+  for (const random of [false, true]) {
+    const [row] = summarize([control, none, kill('after:a', 'kept')], { repeats: 1, random });
+    assert.deepEqual([row.verdict, row.missing], ['not tested', 'the server held no wake']);
+    const lost = [none, control, kill('after:a', 'broken')];
+    assert.equal(summarize(lost, { repeats: 1, random })[0].verdict, 'broken');
+    assert.equal(judge.killsOf(lost).create.lost, 1);
+  }
+  assert.equal(verdictOf([control, { ...none, verdict: 'broken' }, kill('after:a', 'kept')]).verdict, 'broken (without a kill)');
+  assert.deepEqual([[none], [none, control]].map(judge.worthKilling), [false, true]);
+});
 test('a landed kill without a verdict keeps a rule from being called kept, in either mode', () => {
   const results = [control, kill('after:a', 'kept'), { ...kill('after:b', null), missing: 'why' }];
   for (const random of [false, true]) {
