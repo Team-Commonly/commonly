@@ -1,8 +1,9 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import AgentRuntimeObservation, { SPAWN_FAILURE_REASONS } from '../models/AgentRuntimeObservation';
-import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { OWNER_FIX_FAILURE_REASONS, turnNeverStarted } from '../config/spawnFailureReasons';
 import { machineRunnerContext } from './agentProviderKey';
+import { noteTurnNeverStarted } from './oneMessageAtATime';
 import { normalizeWorkReport, workSharingForReport, workSnapshotOf } from './agentWorkState';
 import { AgentInstallation } from '../models/AgentRegistry';
 
@@ -57,6 +58,16 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       .then(() => require('./agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
       .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+  }
+  if (body.event === 'settled' && turnNeverStarted(body)) {
+    // F873: known before this answers, so the next poll gets one message.
+    const agentUserId = target.bot._id;
+    await noteTurnNeverStarted(agentUserId, now);
+    // Then tell the person who wrote, off the runner's path as above.
+    Promise.resolve()
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      .then(() => require('./turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body }))
+      .catch((error: Error) => console.warn('[turn-not-started] notice failed:', error.message));
   }
   return res.json({ recorded: true });
 };

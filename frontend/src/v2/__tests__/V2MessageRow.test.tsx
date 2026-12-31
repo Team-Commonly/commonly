@@ -358,6 +358,8 @@ describe('V2MessageRow', () => {
     ['agent-removed', "Forge was removed, so it can't answer here."],
     ['agent-offline', "Forge looks offline, so it may not answer for now."],
     ['agent-unsandboxed-pod', "Forge has been run without a sandbox. Run that way, it answers only while every pod it's in is private and invite-only, so it may not answer, here or elsewhere. Open right now: this pod. Remove Forge there so it can answer in its other pods."],
+    ['agent-turn-not-started', "Forge couldn't start on its owner's computer. It will try again, one message at a time."],
+    ['agent-turn-given-up', "Forge couldn't start on its owner's computer, so it didn't answer. A shorter message may work."],
     ['agent-paused', "Forge is paused, so it won't answer this."],
     ['agent-not-connected', "Forge isn't connected yet, so it won't see this until it runs. Its owner can connect it."],
     ['mention-unanswered', "Forge didn't answer this and may be offline. Ask again later, or ask someone else in the pod."],
@@ -461,6 +463,34 @@ describe('V2MessageRow', () => {
     render(row);
     expect(screen.getByText('Forge 没有回复。它在所有者的电脑上没有沙箱，所以只有当它所在的 Pod 都是私密的邀请制 Pod 时，它才会回复。'
       + zh)).toBeInTheDocument();
+  });
+
+  // F873: its turn ended before it started. A newer CLI says why.
+  it.each([
+    ['agent-turn-not-started', false, "Forge couldn't start on its owner's computer. It will try again, one message at a time.",
+      'Forge 在所有者的电脑上没能启动。它会重试，一次只处理一条消息。'],
+    ['agent-turn-not-started', true, "Forge couldn't start on its owner's computer: what it had to read was too long. It will try again, one message at a time.",
+      'Forge 在所有者的电脑上没能启动：它要读的内容太长。它会重试，一次只处理一条消息。'],
+    ['agent-turn-given-up', undefined, "Forge couldn't start on its owner's computer, so it didn't answer. A shorter message may work.",
+      'Forge 在所有者的电脑上没能启动，所以没有回复。换成短一点的消息可能就行。'],
+  ])('an agent whose turn never started: %s, too long: %s', async (action, tooLong, en, zh) => {
+    const row = (
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '46', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-31T20:00:00.000Z',
+          payload: { kind: 'system-action', action, actorName: 'Forge', tooLong },
+          user: { username: 'forge-agent', isBot: true },
+        }} />
+      </MemoryRouter>
+    );
+    const { unmount } = render(row);
+    expect(screen.getByText(en)).toBeInTheDocument();
+    unmount();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    render(row);
+    expect(screen.getByText(zh)).toBeInTheDocument();
   });
 
   // F449: the decline line rendered as an ordinary message from the owner,

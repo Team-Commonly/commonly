@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
 import { askedSomeoneElse } from './mentionCoalesce';
 import { emitUnansweredMentionLine } from './systemActionLineService';
+import { turnNeverStarted } from '../config/spawnFailureReasons';
+import { tellGivenUp } from './turnNotStartedLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -52,6 +54,7 @@ interface RetiredEvent {
   createdAt?: Date | string;
   payload?: Record<string, unknown> | null;
   unansweredToldMessages?: string[];
+  notStartedAt?: Date;
 }
 
 /** The line threw; `told` names the row's messages that already have theirs. */
@@ -150,28 +153,33 @@ export async function messagesFromPeople(
  * its row, since a payload can leave that out (a welcome wake inside someone's
  * thread). Any carried message counts, because a joined row is answered once,
  * in one of their threads. A post elsewhere was the agent answering someone
- * else. Postgres only: with no pool there is no answer, and each caller says
+ * else. With `repliesOnly` (F873) only a reply to one of them counts: an agent that
+ * gets one message at a time answers the others meanwhile, at top level and in the
+ * same thread. Postgres only: with no pool there is no answer, and each caller says
  * what that means for it.
  */
 export async function agentPostedSince(
   pool: PgPool, agentUserId: unknown, podId: unknown, since: Date,
-  { excludeKernel = false, answering = null }: {
+  { excludeKernel = false, answering = null, repliesOnly = false }: {
     excludeKernel?: boolean;
     answering?: number[] | null;
+    repliesOnly?: boolean;
   } = {},
 ): Promise<boolean> {
   const scoped = Array.isArray(answering);
   const ids = scoped ? answering : [];
+  if (repliesOnly && ids.length === 0) return false;
   // One placeholder per id, not `= ANY($4::int[])`: pg-mem matches nothing for
   // an array parameter and says nothing, so its tests would read a false result.
   const list = ids.map((_, index) => `$${index + 4}`).join(', ');
   // Scoped with no usable id still scopes: only a top-level post counts.
-  const scopeClause = ids.length
+  let scopeClause = ids.length
     ? `AND (thread_root_id IS NULL
           OR thread_root_id IN (${list}) OR reply_to_message_id IN (${list})
           OR thread_root_id IN (SELECT asked.thread_root_id FROM messages asked
                                 WHERE asked.id IN (${list}) AND asked.thread_root_id IS NOT NULL))`
     : 'AND thread_root_id IS NULL';
+  if (repliesOnly) scopeClause = `AND reply_to_message_id IN (${list})`;
   const { rows } = await pool.query(
     `SELECT 1 FROM messages
      WHERE pod_id = $1 AND user_id = $2 AND created_at > $3 AND message_type <> 'system'
@@ -252,9 +260,10 @@ export async function noteUnansweredMention(
     isBot: true,
     'botMetadata.agentName': agentName,
     'botMetadata.instanceId': instanceId,
-  }).select('username profilePicture botMetadata').lean() as {
+  }).select('username profilePicture botMetadata +lastTurn').lean() as {
     _id: unknown; username?: string; profilePicture?: string | null;
     botMetadata?: { displayName?: string; instanceId?: string };
+    lastTurn?: (Parameters<typeof turnNeverStarted>[0] & { at?: Date }) | null;
   } | null;
   if (!agent) return false;
 
@@ -268,19 +277,33 @@ export async function noteUnansweredMention(
     const key = String(messageId ?? since.toISOString());
     if (told.has(key)) return;
     if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) return;
-    if (!await agentPostedSince(pool, agent._id, podId, since, { answering })) {
-      await emitUnansweredMentionLine({
-        podId,
-        actorUserId: String(agent._id),
-        actorUsername: agent.username || agentName,
-        actorAvatarUrl: agent.profilePicture || null,
-        actorIsBot: true,
-        agentLabel: AgentIdentityService.resolveAgentDisplayLabel(agent, agentName),
-        attempts: Number(event.attempts) || 0,
-        ...(stillPending ? { stillPending: true } : {}),
+    // F873: given up because the agent couldn't start.
+    const last = agent.lastTurn;
+    const couldNotStart = !stillPending && Boolean(event.notStartedAt
+      || (last?.at && new Date(last.at) >= since && turnNeverStarted(last)));
+    if (!await agentPostedSince(pool, agent._id, podId, since, couldNotStart
+      ? { answering: answeringIds({ payload: { messageId } }), repliesOnly: true } : { answering })) {
+      const beside = {
         messageId: (messageId as string | number | null | undefined) ?? null,
         threadRootId: (payload.threadRootId as string | number | null | undefined) ?? null,
-      });
+      };
+      if (couldNotStart) {
+        await tellGivenUp({
+          agent, agentName, podId, since, beside,
+        });
+      } else {
+        await emitUnansweredMentionLine({
+          podId,
+          actorUserId: String(agent._id),
+          actorUsername: agent.username || agentName,
+          actorAvatarUrl: agent.profilePicture || null,
+          actorIsBot: true,
+          agentLabel: AgentIdentityService.resolveAgentDisplayLabel(agent, agentName),
+          attempts: Number(event.attempts) || 0,
+          ...(stillPending ? { stillPending: true } : {}),
+          ...beside,
+        });
+      }
       told.add(key);
     }
   };
