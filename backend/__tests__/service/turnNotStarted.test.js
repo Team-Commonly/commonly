@@ -53,7 +53,9 @@ const AgentEventService = require('../../services/agentEventService');
 const AgentMentionService = require('../../services/agentMentionService');
 const SystemActionLines = require('../../services/systemActionLineService');
 
-const COULD_NOT_START = "forge couldn't start on its owner's computer. It will try again, one message at a time.";
+const UPDATE = 'npx.cmd -y @commonlyai/cli@latest agent run forge --unsandboxed';
+const COULD_NOT_START = "forge couldn't start on its owner's computer. It will try again, one message at a time. "
+  + `Updating Commonly on that computer may fix it: stop the agent there, then run ${UPDATE}`;
 const TOO_LONG = "forge couldn't start on its owner's computer: what it had to read was too long. "
   + 'It will try again, one message at a time.';
 const GIVEN_UP = "forge couldn't start on its owner's computer, so it didn't answer. A shorter message may work.";
@@ -183,16 +185,21 @@ describe('its computer reports that the turn never started', () => {
     });
     expect(posted[0].payload).toEqual({
       kind: 'system-action', action: 'agent-turn-not-started', actorName: 'forge', agentKey: 'forge:default', tooLong: false,
+      updateCommand: UPDATE,
     });
     // It is the kernel's line, so no agent is woken by it.
     expect(await AgentEvent.countDocuments({ status: 'pending' })).toBe(0);
   });
 
-  test('the code a newer CLI sends names the cause, on any computer', async () => {
+  test('the code a newer CLI sends names the cause, on any computer, and asks for no update', async () => {
     await writes(bo, 41);
     await startTurn();
     await report({ ...WINDOWS_REFUSED, reason: 'prompt-too-long', failure: { ...WINDOWS_REFUSED.failure, platform: 'linux' } });
-    expect(await settled(1)).toEqual([expect.objectContaining({ content: TOO_LONG, reply_to_message_id: 41 })]);
+    const posted = await settled(1);
+    expect(posted).toEqual([expect.objectContaining({ content: TOO_LONG, reply_to_message_id: 41 })]);
+    expect(posted[0].payload).toEqual({
+      kind: 'system-action', action: 'agent-turn-not-started', actorName: 'forge', agentKey: 'forge:default', tooLong: true,
+    });
   });
 
   test('several waiting: one line, beside the newest, in its thread', async () => {

@@ -20,6 +20,7 @@ import {
   emitTurnGivenUpLine, emitTurnNotStartedLine, hasTurnGivenUpLineSince, hasTurnNotStartedLineSince,
 } from './systemActionLineService';
 import { oneAtATime, personsMessages, startOfUtcDay } from './unsandboxedPodLineService';
+import { windowsAgentRunCommand } from './cliNpxCommand';
 import { describeError } from '../utils/safeErrorLog';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -82,9 +83,13 @@ export async function noteTurnNotStarted({ agentUserId, report, now = new Date()
     const [newest] = (await personsMessages(held)).sort((a, b) => Number(b.messageId) - Number(a.messageId));
     if (!newest) return false;
     const line = lineOf(agent, agentName, podId, newest);
+    // A CLI that can't say why is one from before long text left the command line,
+    // and only an agent started by hand on Windows sends that report.
+    const tooLong = report.reason === PROMPT_TOO_LONG;
+    const updateCommand = tooLong ? null : windowsAgentRunCommand(agentName, agent.botMetadata?.instanceId);
     return await oneAtATime(`${podId}|${line.agentKey}`, async () => {
       if (await hasTurnNotStartedLineSince(podId, line.agentKey, startOfUtcDay(now))) return false;
-      await emitTurnNotStartedLine({ ...line, tooLong: report.reason === PROMPT_TOO_LONG });
+      await emitTurnNotStartedLine({ ...line, tooLong, updateCommand });
       return true;
     });
   } catch (err) {

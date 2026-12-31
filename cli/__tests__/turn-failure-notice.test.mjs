@@ -487,8 +487,22 @@ describe('spawnFailureReason', () => {
     ['a binary that cannot run', adapterFailure('codex', 'permission denied', { exitCode: 126 }), 'wont-start'],
     ['a model the provider will not run', adapterFailure('codex', 'HTTP 404: model is not found'), 'model-unavailable'],
     ['tools that never started', Object.assign(new Error('mcp not ready'), { code: PUBLIC_MCP_NOT_READY_CODE }), 'tools-unavailable'],
+    // F873: Windows refuses the start itself; Linux does past 128 KiB in one argument.
+    ['a command longer than Windows allows', Object.assign(new Error('spawn ENAMETOOLONG'), { code: 'ENAMETOOLONG', syscall: 'spawn' }), 'prompt-too-long'],
+    ['a command longer than Linux allows', Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG', syscall: 'spawn' }), 'prompt-too-long'],
   ])('names %s', (_label, error, reason) => {
     expect(spawnFailureReason(error)).toBe(reason);
+  });
+
+  test('a file whose path is too long is not a prompt that is too long', () => {
+    const error = Object.assign(new Error('ENAMETOOLONG: name too long, open'), { code: 'ENAMETOOLONG', syscall: 'open' });
+    expect(spawnFailureReason(error)).toBeNull();
+  });
+
+  // The server tells the person, so the wrapper adds no line of its own.
+  test('a prompt that is too long has no line from the wrapper', () => {
+    const error = Object.assign(new Error('spawn ENAMETOOLONG'), { code: 'ENAMETOOLONG', syscall: 'spawn' });
+    expect(cantAnswerNotice(error)).toBeNull();
   });
 
   test('names nothing for a cause it does not know, or no error', () => {

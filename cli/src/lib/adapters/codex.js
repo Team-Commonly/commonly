@@ -113,6 +113,7 @@ import {
   TOOL_CHECK_KEY, catalogReplacesCodexOwn, checkOfferedTools, readSeatModelCatalog, signedInDefaultModel,
 } from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
+import { isNativeWindows, sendPrompt } from '../windows-long-prompt.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
 import { CODEX_TOOL_ITEMS, codexRolloutTurnUsage } from '../turn-usage.js';
 
@@ -2443,7 +2444,7 @@ const runMicrovmTurn = async ({
 // `ownGroup`: see runClaude in claude.js.
 const runCodex = ({
   args, cwd, env, timeoutMs, credentials = [], spawnImpl = childSpawn, onSpawn, controls = {}, ownGroup = false,
-  turnReap = turnReapEnabled(), commandResolution = {}, confined = false, command = null,
+  turnReap = turnReapEnabled(), commandResolution = {}, confined = false, command = null, input = null,
 }) => new Promise((resolve, reject) => {  // stdio: ['ignore', 'pipe', 'pipe'] — without this, child_process.spawn
   // defaults stdin to a fresh pipe. Codex 0.125.0's `exec` then blocks on
   // `Reading additional input from stdin...` because it sees an open pipe
@@ -2451,18 +2452,23 @@ const runCodex = ({
   // codex detects a TTY and uses the argv prompt directly. Setting stdin to
   // `'ignore'` gives codex /dev/null → immediate EOF → it falls back to the
   // argv prompt as intended. Surfaced live during ADR-005 Phase 2 smoke.
+  // `input`: the prompt itself, on native Windows only (F873). The argument is
+  // `-` there, and the pipe is closed as soon as the prompt is written.
   // What the turn leaves running is stopped once it has closed (see claude.js).
   // A confined turn's leftovers are stopped whatever the keep setting says.
   const turn = markTurn(env ?? process.env, { enabled: turnReap, confined });
   // On Windows `npm i -g @openai/codex` leaves a `codex.cmd`; it is read and
-  // its target spawned directly, never through cmd.exe, because the prompt is
-  // the last argv element and is pod content (#2141). Identity elsewhere.
+  // its target spawned directly, never through cmd.exe, because `args` can
+  // carry pod content (#2141). Identity elsewhere.
   // `command`: the microVM turn runs msb.exe by its full path, never a codex.
   const launch = command
     ? { command, args }
     : resolveLaunch('codex', args, { env: turn.env, ...commandResolution });
-  const proc = spawnInOwnGroup(spawnImpl, launch.command, launch.args, { cwd, env: turn.env, stdio: ['ignore', 'pipe', 'pipe'] }, { ownGroup });
+  const proc = spawnInOwnGroup(spawnImpl, launch.command, launch.args, {
+    cwd, env: turn.env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  }, { ownGroup });
   observeSpawn(proc, onSpawn, controls);
+  if (input !== null) sendPrompt(proc, input);
   let stderr = '';
   let timedOut = false;
   const events = makeEventParser();
@@ -2879,9 +2885,12 @@ const codexAdapter = {
         });
         childEnv[CODEX_PROVIDER_TOKEN_ENV] = providerProxy.token;
       }
+      // Windows caps a whole command line at 32,767 characters, so there the
+      // prompt goes to standard input (`-`), for `exec` and `exec resume` alike.
+      const promptOnStdin = isNativeWindows(ctx._platform || process.platform);
       const args = buildArgs({
         sessionId,
-        prompt: fullPrompt,
+        prompt: promptOnStdin ? '-' : fullPrompt,
         outputFile,
         mcpFlags: mcp.flags,
         // Nothing is added for the git tool, which has a Seatbelt of its own:
@@ -2986,6 +2995,7 @@ const codexAdapter = {
       const launchedAt = Date.now();
       const ran = await runCodex({
         args,
+        input: promptOnStdin ? fullPrompt : null,
         cwd: ctx.cwd,
         env: childEnv,
         timeoutMs: ctx.timeoutMs || DEFAULT_TIMEOUT_MS,

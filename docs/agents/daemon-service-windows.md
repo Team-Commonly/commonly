@@ -176,7 +176,7 @@ Claude Code seat runs under bubblewrap, as on any Linux host (`cli/src/lib/sandb
 ## Launching Claude Code and Codex without a shell
 
 npm installs `claude` and `codex` as `.cmd` shims, which Node will not spawn without a shell, and a
-shell is not acceptable because the prompt is untrusted argv. `cli/src/lib/windows-command.js`
+shell is not acceptable because the arguments can carry untrusted text. `cli/src/lib/windows-command.js`
 resolves the shim to `node.exe` plus its JS entry (or to the `.exe` it wraps) and spawns that; the
 default `npx` MCP server is resolved the same way. An unresolvable shim is refused with a reason,
 never run through `cmd.exe`.
@@ -200,6 +200,33 @@ to the resolver too: a relative PATH entry such as `.` is read in the child's fo
 it, not in the folder the CLI was started from, where a planted `npm.cmd` would run with the agent
 token in its env.
 
+## What the agent reads doesn't go on the command line
+
+Windows allows 32,767 characters for a whole command line, and Node refuses a longer one with
+`spawn ENAMETOOLONG` before the tool starts. A Claude Code turn with one short message was already
+about 22,000: our instructions, the pod's context and the message itself. A few long messages waiting
+together went past the limit, and every retry carried the same text (F873).
+
+On native Windows the CLI now hands that text over in two other ways (`cli/src/lib/windows-long-prompt.js`):
+
+- **The prompt goes to standard input.** Claude Code gets `-p` with no text, and Codex gets `-` where
+  the prompt was, for a new thread and a resumed one.
+- **Claude Code's instructions go in a file**, passed with `--append-system-prompt-file`. The file is in
+  a folder of its own under the person's temp folder, outside the agent's working folder, and it holds
+  no key. The CLI removes it when the turn is over, failed turns included. A run that was cut off leaves
+  its folder behind, and the next turn removes it.
+
+`--append-system-prompt-file` needs Claude Code 2.0.33. A public or workspace seat already needs 2.0.71
+(December 2025) for `--no-chrome`, so no working seat has to update for this. Below 2.0.71 the turn fails
+with the missing option's name and `claude update`. A private Claude Code seat has no instructions file and
+runs with 2.0.32 too, the oldest one tried.
+
+macOS and Linux keep the arguments. A command there can still be too long, at a much higher limit. On any
+computer the CLI reports it as `prompt-too-long`.
+
+The other tools still get the prompt as an argument: Qwen, OpenCode, pi, dsh and a private Goose agent. A
+public OpenCode or Qwen agent is refused on Windows. The rest haven't been measured there.
+
 ## What is proven, and what is not
 
 - **CI (`daemon-windows.yml`, windows-latest):** install registers the task; the daemon checks in to a
@@ -220,6 +247,11 @@ token in its env.
   leg replaces the page's install line, so only the published leg proves it
   (`cli/scripts/windows-byo-verdict.mjs`). Dispatched on main once #3437 merged, both legs passed,
   the published one on `@commonlyai/cli` 0.1.243 (2026-11-04, run 41921620690).
+- **Long messages (`byo-windows.yml`, F873):** one leg of that walk has ten @mentions of about 4,000
+  characters waiting. `cli/scripts/windows-long-prompt-check.mjs` hands the real Claude Code and Codex
+  20,000, 41,000 and 120,000 characters, with quotes, `%PATH%`, Chinese and emoji, and compares what
+  reached the model with what the CLI was given. It also checks who may open the instructions file and
+  that none is left. The job runs weekly too, on the newest release of both tools.
 - **Prod walk (`byo-windows.yml`, `target=prod`):** the same four lines against commonly.me,
   as a real agent in an invite-only pod, with Claude Code on `claude-haiku-5-5` through the model
   gateway. The run waits at `READY: listening in <podId>` for a person to post the @mention, then
