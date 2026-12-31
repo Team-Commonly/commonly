@@ -182,6 +182,10 @@ export interface IUser extends Document {
   // lastTurn but not this, so the owner's signed-out row still sees the agent
   // came back (agentDownNoticeService.sweepAgentDownRows).
   lastCompletedTurnAt?: Date | null;
+  // When a report last said that a turn never started, whichever kind of seat
+  // sent it. For a week after, this agent gets one waiting message at a time
+  // (oneMessageAtATime).
+  turnNotStartedAt?: Date | null;
   isBot: boolean;
   botType: BotType;
   botMetadata: {
@@ -472,6 +476,8 @@ const userSchema = new Schema<IUser>({
   // lastTurn but not this. Read only by the sweep that closes an owner's
   // signed-out row.
   lastCompletedTurnAt: { type: Date, default: undefined, select: false },
+  // When a report last said that a turn never started (oneMessageAtATime).
+  turnNotStartedAt: { type: Date, default: undefined, select: false },
   isBot: { type: Boolean, default: false },
   botType: {
     type: String,

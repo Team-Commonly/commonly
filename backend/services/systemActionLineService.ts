@@ -290,6 +290,36 @@ export async function emitUnsandboxedPodLine(line: UnsandboxedPodLine): Promise<
 }
 
 /**
+ * F873. The agent's last turn ended before its tool ran. From then on it gets its
+ * waiting messages one at a time (oneMessageAtATime). `tooLong` is a CLI that says
+ * why; an older one can't. Callers dedupe with `hasTurnNotStartedLineSince`.
+ */
+interface TurnNotStartedLine extends StoppedLine {
+  tooLong: boolean;
+}
+
+export async function emitTurnNotStartedLine(line: TurnNotStartedLine): Promise<void> {
+  const why = line.tooLong ? ': what it had to read was too long' : '';
+  await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer${why}. It will try again, one message at a time.`, {
+    kind: 'system-action',
+    action: 'agent-turn-not-started',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+    tooLong: line.tooLong,
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
+/** F873. That agent's message is given up after all. Callers dedupe with `hasTurnGivenUpLineSince`. */
+export async function emitTurnGivenUpLine(line: StoppedLine): Promise<void> {
+  await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer, so it didn't answer. A shorter message may work.`, {
+    kind: 'system-action',
+    action: 'agent-turn-given-up',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
+/**
  * F270. A DM to an agent whose rows are all paused. It promises nothing: a paused
  * agent queues nothing, its owner may have gone, and a resume may land in a pod
  * this person isn't in. Callers dedupe with `hasPausedLineSince`.
@@ -517,6 +547,16 @@ export const hasRemovedLineSince = (podId: string, agentKey: string, since: Date
 /** Whether an unsandboxed-pod line for this agent sits in the pod since `since`; no pool reads as yes. */
 export const hasUnsandboxedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
   hasAgentLineSince('agent-unsandboxed-pod', podId, agentKey, since)
+);
+
+/** Whether a turn-not-started line for this agent sits in the pod since `since`; no pool reads as yes. */
+export const hasTurnNotStartedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
+  hasAgentLineSince('agent-turn-not-started', podId, agentKey, since)
+);
+
+/** Whether a turn-given-up line for this agent sits in the pod since `since`; no pool reads as yes. */
+export const hasTurnGivenUpLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
+  hasAgentLineSince('agent-turn-given-up', podId, agentKey, since)
 );
 
 /** Whether a paused line for this agent sits in the pod since `since`; no pool reads as yes. */

@@ -91,6 +91,8 @@ real('agentPostedSince on real PostgreSQL (F242)', () => {
     // Only the asked message's id: its thread is read from its row, as for a
     // welcome wake whose payload names no thread.
     const answering = [asked];
+    // F873: with repliesOnly, a reply to it is all that counts.
+    const repliedTo = (ids = answering) => agentPostedSince(pool, AGENT, POD, since(), { answering: ids, repliesOnly: true });
     const agentPost = async (threadRootId, replyTo) => {
       await pool.query('DELETE FROM messages WHERE user_id = $1', [AGENT]);
       await pool.query(
@@ -102,8 +104,12 @@ real('agentPostedSince on real PostgreSQL (F242)', () => {
     };
 
     await expect(agentPost(null, null)).resolves.toBe(true);
+    await expect(repliedTo()).resolves.toBe(false);
     await expect(agentPost(root, null)).resolves.toBe(true);
+    await expect(repliedTo()).resolves.toBe(false);
     await expect(agentPost(elsewhere, asked)).resolves.toBe(true);
+    await expect(repliedTo()).resolves.toBe(true);
+    await expect(repliedTo([])).resolves.toBe(false);
     await expect(agentPost(elsewhere, null)).resolves.toBe(false);
     // Without it, the post elsewhere still counts, as noteUnansweredMention read it before.
     await expect(agentPostedSince(pool, AGENT, POD, since())).resolves.toBe(true);

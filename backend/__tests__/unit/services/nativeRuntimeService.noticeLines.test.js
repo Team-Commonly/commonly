@@ -19,7 +19,7 @@ const line = (action) => ({
 
 it.each([
   'agent-stopped', 'agent-removed', 'agent-paused', 'agent-offline', 'agent-not-connected', 'mention-unanswered',
-  'agent-unsandboxed-pod', 'agent-needs-new-key',
+  'agent-unsandboxed-pod', 'agent-needs-new-key', 'agent-turn-not-started', 'agent-turn-given-up',
 ])('leaves %s out of what an agent reads', async (action) => {
   mockListPodMessages.mockResolvedValue([{ id: 'a', content: '@nova hello' }, line(action)]);
   expect((await fetchRecentPodMessages('pod-1', 10)).map((row) => row.id)).toEqual(['a']);
