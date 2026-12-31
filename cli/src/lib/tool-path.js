@@ -151,6 +151,13 @@ let givenPath = null;
 const PATH_ONLY = 'NoDefaultCurrentDirectoryInExePath';
 let pathOnlyIsOurs = false;
 
+/** On Windows, has every program the CLI starts by name come from PATH alone. Called once as the CLI starts. */
+export const searchPathOnly = () => {
+  if (!onWindows || PATH_ONLY in process.env) return;
+  process.env[PATH_ONLY] = '1';
+  pathOnlyIsOurs = true;
+};
+
 /** The agent folder a path passes through, or null. */
 const folderHolding = (file) => {
   if (!agentFolders.length) return null;
@@ -191,10 +198,7 @@ export const leaveOutAgentFolders = (agent = {}) => {
     ...savedAgentFolders().map(realOf).filter((folder) => !holds(folder, home)),
     ...sharedFolders().map(realOf),
   ])];
-  if (onWindows && !(PATH_ONLY in process.env)) {
-    process.env[PATH_ONLY] = '1';
-    pathOnlyIsOurs = true;
-  }
+  searchPathOnly();
   const key = pathKey(process.env);
   if (!key) return;
   if (givenPath === null) givenPath = process.env[key];
