@@ -1177,7 +1177,7 @@ class AgentMessageService {
       podId, agentName, instanceId, userId, cap,
     } = options;
     let recent: Array<MessageNormalized & { user_id?: string }>;
-    let ahead: Array<{ createdAt: Date; deliveredAt: Date }>;
+    let ahead: Array<{ writtenAt: Date; deliveredAt: Date }>;
     try {
       recent = await AgentMessageService.getRecentMessages(podId, AgentMessageService.OWED_ASK_LOOKBACK);
       ahead = await AgentMessageService.answeredOneByOne({ podId, agentName, instanceId });
@@ -1193,7 +1193,7 @@ class AgentMessageService {
       && String(message.content || '').trim() !== CUT_OFF_LINE;
     const budgetOf = (message: MessageNormalized) => {
       const writtenAt = new Date(message.createdAt as string | Date);
-      const before = ahead.filter((row) => row.createdAt < writtenAt && row.deliveredAt > writtenAt).length;
+      const before = ahead.filter((row) => row.writtenAt < writtenAt && row.deliveredAt > writtenAt).length;
       return cap + AgentMessageService.OWED_POSTS_PER_ASK * (1 + before);
     };
     const withBudget = recent.filter((message, index) => authorOf(message) && authorOf(message) !== String(userId)
@@ -1214,21 +1214,32 @@ class AgentMessageService {
   }
 
   /**
-   * When each message this agent finished here came in and was finished
+   * When each message this agent finished here was written and was finished
    * (`deliveredAt` on an acked row), for an agent that gets them one at a time
-   * (oneMessageAtATime). None for any other.
+   * (oneMessageAtATime). None for any other. A row can be made after a later
+   * message was already stored, so its own time counts only where it carries no
+   * message. Of messages that came as one, the first counts.
    */
   static async answeredOneByOne({ podId, agentName, instanceId }: {
     podId: unknown; agentName: string; instanceId: string;
-  }): Promise<Array<{ createdAt: Date; deliveredAt: Date }>> {
+  }): Promise<Array<{ writtenAt: Date; deliveredAt: Date }>> {
     if (!await takesOneAtATime({ agentName, instanceId })) return [];
-    return AgentEvent.find({
+    type Carried = { messageId?: unknown; createdAt?: string | Date };
+    const rows = await AgentEvent.find({
       agentName: { $eq: String(agentName).toLowerCase() },
       instanceId: { $eq: String(instanceId || 'default') },
       podId: { $eq: String(podId) },
       status: 'acked',
       deliveryMode: { $ne: 'digest' },
-    }).sort({ createdAt: -1 }).limit(AgentMessageService.OWED_ASK_LOOKBACK).select('createdAt deliveredAt').lean();
+    }).sort({ createdAt: -1 }).limit(AgentMessageService.OWED_ASK_LOOKBACK).select([
+      'createdAt', 'deliveredAt', 'payload.messageId', 'payload.createdAt', 'payload.coalesced.messageId', 'payload.coalesced.createdAt',
+    ]).lean() as Array<{ createdAt: Date; deliveredAt: Date; payload?: Carried & { coalesced?: Carried[] } }>;
+    return rows.map(({ createdAt, deliveredAt, payload }) => {
+      const written = [payload, ...(payload?.coalesced || [])]
+        .map((message) => (message?.messageId && message.createdAt ? new Date(message.createdAt).getTime() : NaN))
+        .filter((at) => !Number.isNaN(at));
+      return { writtenAt: written.length ? new Date(Math.min(...written)) : createdAt, deliveredAt };
+    });
   }
 
   /**

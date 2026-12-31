@@ -25,8 +25,11 @@ pg.public.none(`CREATE TABLE messages (
   content TEXT NOT NULL, message_type TEXT NOT NULL DEFAULT 'text', payload JSONB,
   thread_root_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
   reply_to_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, top_level_answer BOOLEAN,
-  author_kind TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  author_kind TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  legacy_mongo_id TEXT, summary TEXT, kind TEXT, receipt JSONB, mention_targets JSONB
 )`);
+// PGMessage's read names the author from here.
+pg.public.none('CREATE TABLE users (_id TEXT PRIMARY KEY, username TEXT, profile_picture TEXT, is_bot BOOLEAN)');
 pg.public.none('CREATE TABLE system_line_keys (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)');
 ['0036_agent_installers.sql', '0044_agent_install_pods.sql', '0052_agent_wake_limits.sql'].forEach((file) => {
   pg.public.none(fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8'));
@@ -46,6 +49,7 @@ const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Message = require('../../models/Message');
+const PGMessage = require('../../models/pg/Message');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
@@ -202,6 +206,9 @@ describe('its computer reports that the turn never started', () => {
     expect(posted[0].payload).toEqual({
       kind: 'system-action', action: 'agent-turn-not-started', actorName: 'forge', agentKey: 'forge:default', tooLong: true,
     });
+    // The page names the cause from this mark, so the chat's own read has to bring it.
+    const read = await PGMessage.findByPodId(String(team._id), 10);
+    expect(read.find((message) => message.content === TOO_LONG)?.payload).toMatchObject({ tooLong: true });
   });
 
   // The name alone would start the default one.
@@ -366,8 +373,9 @@ describe('the person gets one line, not two that disagree', () => {
     await report();
     await settled(1);
     await report(TURN_RAN);
-    await mockPool.query(`INSERT INTO messages (pod_id, user_id, content, thread_root_id) VALUES
-      ('${team._id}', '${forge._id}', 'to another', NULL), ('${team._id}', '${forge._id}', 'to another', 60)`);
+    await mockPool.query(`INSERT INTO messages (pod_id, user_id, content, thread_root_id, reply_to_message_id) VALUES
+      ('${team._id}', '${forge._id}', 'to another', NULL, NULL), ('${team._id}', '${forge._id}', 'to another', 60, NULL),
+      ('${team._id}', '${forge._id}', 'to the thread''s first message', 60, 60)`);
     await giveUp();
     expect(await rows('agent-turn-given-up')).toEqual([expect.objectContaining({ reply_to_message_id: 61, thread_root_id: 60 })]);
   });
@@ -379,6 +387,18 @@ describe('the person gets one line, not two that disagree', () => {
     await mockPool.query(`INSERT INTO messages (pod_id, user_id, content, reply_to_message_id)
       VALUES ('${team._id}', '${forge._id}', 'here', 41)`);
     await giveUp();
+    expect(await actions()).toEqual(['agent-turn-not-started']);
+  });
+
+  // Messages that joined before the first failure stay one wake, and one reply answers it.
+  test('it replied to one of two messages that came as one: no line for either', async () => {
+    await holds({ ...from(bo, '41'), coalesced: [{ ...from(bo, '42'), createdAt: ago(19) }] }, { createdAt: ago(20) });
+    await report();
+    await settled(1);
+    await mockPool.query(`INSERT INTO messages (pod_id, user_id, content, reply_to_message_id)
+      VALUES ('${team._id}', '${forge._id}', 'to both', 42)`);
+    await giveUp();
+    expect((await AgentEvent.find().lean()).map((row) => row.status)).toEqual(['failed']);
     expect(await actions()).toEqual(['agent-turn-not-started']);
   });
 

@@ -17,13 +17,14 @@
 import { jest } from '@jest/globals';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { isDeepStrictEqual } from 'util';
 
 // Outside the temp folder: on Linux the real codex adapter refuses a Codex home
 // inside it (F186), as Codex itself would. Removed in afterAll below.
 const home = fs.mkdtempSync(path.join(os.homedir(), '.cli-supervise-flag-'));
-const GOLDEN = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'run-loop-flag-off.golden.json');
+const GOLDEN = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'run-loop-flag-off.golden.json');
 const WRITE_GOLDEN = process.env.SUPERVISE_GOLDEN_WRITE || null;
 
 await jest.unstable_mockModule('os', () => ({

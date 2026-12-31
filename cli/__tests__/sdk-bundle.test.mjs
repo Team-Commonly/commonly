@@ -9,8 +9,9 @@ import { beforeAll, describe, expect, it } from '@jest/globals';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-const CLI_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(CLI_ROOT, '..');
 
 const PAIRS = [

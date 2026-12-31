@@ -77,17 +77,21 @@ const post = async (token, content, extra = {}) => {
     .set('Authorization', `Bearer ${token}`).send({ content, continueAnyway: true, ...extra });
 };
 
-// A message exactly as a person's or agent's send reaches the mention path.
-const say = async (author, content, extra = {}) => {
+// A message exactly as a person's or agent's send reaches the mention path: stored, then its wake.
+const store = async (author, content) => {
   await tick();
-  const row = await Message.create({ podId: pod._id, userId: author._id, content, messageType: 'text' });
-  await AgentMentionService.enqueueMentions({
-    podId: pod._id,
-    message: { _id: row._id, content, createdAt: row.createdAt, ...extra.message },
-    userId: author._id,
-    username: author.username,
-    ...(extra.replyToMessageId ? { replyToMessageId: extra.replyToMessageId } : {}),
-  });
+  return Message.create({ podId: pod._id, userId: author._id, content, messageType: 'text' });
+};
+const wake = (author, row, extra = {}) => AgentMentionService.enqueueMentions({
+  podId: pod._id,
+  message: { _id: row._id, content: row.content, createdAt: row.createdAt, ...extra.message },
+  userId: author._id,
+  username: author.username,
+  ...(extra.replyToMessageId ? { replyToMessageId: extra.replyToMessageId } : {}),
+});
+const say = async (author, content, extra = {}) => {
+  const row = await store(author, content);
+  await wake(author, row, extra);
   return row;
 };
 
@@ -325,6 +329,25 @@ describe('a late answer to a person', () => {
         expect((await ack(events[0], { outcome: 'posted' })).status).toBe(200);
       }
       expect(await claim()).toEqual([]);
+      expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+    });
+
+    // A wake can go out well after its message was stored.
+    test('both were stored before the first one\'s wake went out: the second is still answered', async () => {
+      const first = await store(person, '@alice compare the three plans');
+      const second = await store(person, '@alice and which is cheapest?');
+      await tick();
+      await wake(person, first);
+      await wake(person, second);
+
+      const [one] = await claim();
+      expect(one.payload.messageId).toBe(String(first._id));
+      await postAll(lines('Plan', 3 + ANSWER_POSTS));
+      expect((await ack(one, { outcome: 'posted' })).status).toBe(200);
+
+      const [two] = await claim();
+      expect(two.payload.messageId).toBe(String(second._id));
+      await postAll(lines('Cheapest', ANSWER_POSTS));
       expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
     });
 

@@ -21,8 +21,9 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const EXAMPLES = path.join(REPO_ROOT, 'examples');
 const BOT_FILE = path.join(EXAMPLES, 'hello-world-python', 'bot.py');
 const SDK_FILE = path.join(EXAMPLES, 'sdk', 'python', 'commonly.py');

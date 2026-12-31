@@ -8,6 +8,7 @@ import http from 'http';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { describe, expect, test } from '@jest/globals';
 
 import {
@@ -191,7 +192,7 @@ describe('daemon run with the lock held', () => {
     });
     expect(holder.ok).toBe(true);
     try {
-      const entry = new URL('../src/index.js', import.meta.url).pathname;
+      const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
       // Async spawn, not spawnSync: this process holds the lock and must stay
       // free to answer the child's pid probe.
       const child = spawn(process.execPath, [entry, 'daemon', 'run'], {
