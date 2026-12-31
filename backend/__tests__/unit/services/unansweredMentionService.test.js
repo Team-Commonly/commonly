@@ -1,4 +1,6 @@
 jest.mock('../../../services/systemActionLineService', () => ({ emitUnansweredMentionLine: jest.fn() }));
+// F873: whether the chat says the agent couldn't start. Its own tests: service/turnNotStarted.test.js.
+jest.mock('../../../services/turnNotStartedLineService', () => ({ toldNotStarted: async () => false }));
 jest.mock('../../../services/agentIdentityService', () => ({
   resolveAgentType: (name) => name,
   resolveAgentDisplayLabel: () => 'Nova',

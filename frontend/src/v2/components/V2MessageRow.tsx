@@ -39,6 +39,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'agent-removed': 'agentRemoved',
   'agent-offline': 'agentOffline',
   'agent-unsandboxed-pod': 'agentUnsandboxedPod',
+  'agent-turn-not-started': 'agentTurnNotStarted',
   'agent-paused': 'agentPaused',
   'agent-not-connected': 'agentNotConnected',
   'mention-unanswered': 'mentionUnanswered',
@@ -776,6 +777,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'podChat.systemActions.agentMcpOnly';
     // F844: a computer starts a placed agent by itself, so nobody is told to connect it.
     if (noticeKey === 'agentNotConnected' && message.payload?.placed) textKey = 'podChat.podAgentLiveness.notConnected';
+    if (noticeKey === 'agentTurnNotStarted' && message.payload?.tooLong) textKey = 'podChat.systemActions.agentTurnTooLong';
     // F837: in an open pod an agent on an API key refuses too, so that line names both.
     if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'podChat.systemActions.requestNotTakenOpen';
     // F849: about two agents, every agent here, or two agents in their own private chat.

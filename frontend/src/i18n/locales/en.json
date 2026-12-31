@@ -1071,6 +1071,8 @@
       "agentUnsandboxedPodLeave": "{{name}} has been run without a sandbox. Run that way, it answers only while every pod it's in is private and invite-only, so it may not answer, here or elsewhere. Open right now: {{pods}}. Remove {{name}} there so it can answer in its other pods.",
       "agentUnsandboxedRefused": "{{name}} didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in is private and invite-only. Open right now: {{pods}}. There, set “Who can join” to “Invite-only” or remove {{name}}, then ask again.",
       "agentUnsandboxedRefusedLeave": "{{name}} didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in is private and invite-only. Open right now: {{pods}}. Remove {{name}} there so it can answer in its other pods again.",
+      "agentTurnNotStarted": "{{name}} didn't answer. It couldn't start on its owner's computer. Ask again, one message at a time.",
+      "agentTurnTooLong": "{{name}} didn't answer. What it had to read was too long for its owner's computer to take in at once. Ask again, one message at a time.",
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",
@@ -3990,6 +3992,7 @@
         "tools-unavailable": "Why: the tools this agent uses to read and post here didn’t start on its computer.",
         "codex-version": "Why: the computer this agent runs on needs a newer Codex. Upgrade it there, then start the agent again.",
         "model-unavailable": "Why: the provider won’t run the model set here. Pick another model above.",
+        "prompt-too-long": "Why: what this agent had to read was too long for its computer to take in at once. Send one message at a time.",
         "unknown": "The reason is in the agent’s log on the computer it runs on."
       },
       "runtimeKind_hosted": "hosted",
