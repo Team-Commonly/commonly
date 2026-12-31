@@ -31,10 +31,30 @@ test('a lost wake goes to nobody, and other events pass', async () => {
 test('a doubled wake has two ids', async () => {
   const { documents } = await send(make('wake saved twice'), event({ boardWake: true }));
   assert.deepEqual(documents.map((d) => String(d._id)), ['1', 'new']);
+  // The database takes only one event with the same owed key.
+  const keyed = await send(make('wake saved twice'), event({ boardWake: true }, { owedKeys: ['k'] }));
+  assert.deepEqual(keyed.documents.map((d) => d.owedKeys), [['k'], undefined]);
+});
+test('a claim is saved without the line it owes, and other task changes pass', async () => {
+  const claim = (owed) => ({ findAndModify: 'tasks', query: { _id: 1 }, update: { $set: { status: 'claimed' }, $push: { updates: { text: 't' }, owedWakes: owed } } });
+  const owed = { id: 'k', tries: 0, claimLine: true };
+  const expected = { $set: { status: 'claimed' }, $push: { updates: { text: 't' }, owedWakes: { id: 'k', tries: 0 } } };
+  // Mongoose hands the driver a document, whose fields aren't its own keys.
+  class Doc { get claimLine() { return owed.claimLine; } toBSON() { return { ...owed }; } }
+  for (const one of [owed, new Doc()]) {
+    const fault = make('claim line not owed');
+    const { query, update } = await send(fault, claim(one));
+    assert.deepEqual([query, update, fault.hits.length], [{ _id: 1 }, expected, 1]);
+  }
+  const other = make('claim line not owed');
+  for (const cmd of [claim({ id: 'k' }), { insert: 'tasks', documents: [{ owedWakes: [owed] }] }, { update: 'tasks', updates: [{ q: {}, u: { $pull: { owedWakes: { id: 'k' } } } }] }]) assert.equal(await send(other, cmd), cmd);
+  assert.equal(other.hits.length, 0);
 });
 test('updates: the result, the clean-up and closing', async () => {
-  const done = { findAndModify: 'tasks', query: {}, update: { $set: { status: 'done', notes: 'x' } } };
-  assert.deepEqual((await send(make('result lost'), done)).update, { $set: { status: 'done' } });
+  for (const field of ['result', 'notes']) {
+    const done = { findAndModify: 'tasks', query: {}, update: { $set: { status: 'done', [field]: 'x' } } };
+    assert.deepEqual((await send(make('result lost'), done)).update, { $set: { status: 'done' } });
+  }
   const back = { update: 'agentevents', updates: [{ q: { status: 'delivered', deliveredAt: {} }, u: { $set: { status: 'pending' } }, multi: true }] };
   const kept = (await send(make('silent delivery kept'), back)).updates[0];
   assert.deepEqual([kept.q._id, kept.multi], [{ $in: [] }, true]);
@@ -42,6 +62,15 @@ test('updates: the result, the clean-up and closing', async () => {
   assert.deepEqual((await send(make('old delivery accepted'), close)).query, { _id: 1, status: { $in: ['pending'] } });
   assert.deepEqual((await send(make('close not saved'), close)).query._id, { $in: [] });
   assert.equal(await send(make('close not saved'), back), back);
+});
+test('a held wake stays held, and everything else about it goes on', async () => {
+  const kept = make('held wake kept');
+  const sendOn = { findAndModify: 'agentevents', query: { _id: 1, status: 'held', takenAt: 't' }, update: { $set: { status: 'pending' }, $unset: { takenAt: 1 } } };
+  assert.deepEqual(await send(kept, sendOn), { ...sendOn, query: { ...sendOn.query, _id: { $in: [] } } });
+  const take = { update: 'agentevents', updates: [{ q: { _id: 1, status: 'held' }, u: { $set: { takenAt: 't' } } }] };
+  const comesBack = { update: 'agentevents', updates: [{ q: { status: 'delivered' }, u: { $set: { status: 'pending' } } }] };
+  for (const cmd of [take, comesBack]) assert.equal(await send(kept, cmd), cmd);
+  assert.equal(kept.hits.length, 1);
 });
 test('the creator can be told from outside: an agent by a wake, a person by a waiting item', async () => {
   const told = make('creator told');
@@ -89,6 +118,22 @@ test('kills that all come too early may prove nothing', async () => {
     const verdict = judgeTooEarly(fault, summarize(await new Runner({ stack, waitMs: 1000, say() {} }).gaps(cases, { repeats: 1, onlyAt: 'before' }), { repeats: 1 }));
     assert.ok(verdict.caught, verdict.problems.join('; '));
   } finally { stack.stop(); }
+});
+test('a line that isn\'t owed shows only after a kill, and that is how its fault is caught', async () => {
+  const fault = faults.find((f) => f.afterOwn);
+  pace.factor = 0.02;
+  const run = async (breaks, how) => {
+    const stack = await standIn({ breaks, killable: true, landEvery: 1 });
+    try {
+      const runner = new Runner({ stack, waitMs: 1000, say() {} });
+      const cases = actions.filter(fault.cases);
+      return how === 'plain' ? await runner.plain(cases) : summarize(await runner.gaps(cases, { repeats: 1, onlyAt: 'own' }), { repeats: 1 });
+    } finally { stack.stop(); }
+  };
+  assert.equal(judgeFault(fault, await run([]), await run(['repair']), 1).caught, true);
+  assert.equal(judgeFault(fault, await run([], 'plain'), await run(['repair'], 'plain'), 1).caught, false);
+  // A server that never owed the line has nothing to lose, and the fault says so.
+  assert.match(judgeFault(fault, await run(['repair']), await run(['repair']), 1).problems.join(), /nothing to compare/);
 });
 test('a missed fault is listed, and random parts add up', () => {
   const missed = { mode: 'faults', shard: '1/1', faulty: 'missed', rows: [], faults: [{ what: 'f', caught: false, problems: ['p'] }] };

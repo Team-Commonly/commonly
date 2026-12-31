@@ -1,11 +1,15 @@
 // What the test does, and what is owed for it. Every step is a normal API call.
 //
-// setup    brings the case to the moment before the action (both servers up)
+// setup    brings the case to the moment before the action (both servers up). In a
+//          list, each step starts once the wakes of the one before are closed
 // request  the one call that a kill may cut
 //          (none: the case only waits, so there is nothing to cut)
 // own      the write that saves what the action is about. A kill before it puts
 //          nothing at risk. `after` sees through the API whether it was saved;
 //          with `ownInLog` it can't, and the write must be confirmed in the log
+// apart    two owed things that the server saves side by side: see gapsOf
+// holds    the wake is one that the server should hold, since agents woke one another
+//          too often. If it holds none, the case isn't tested
 // onEvent  answers one delivery itself; without it every delivery is closed
 // after    reads through the API what was saved, and lists what is owed for it
 //
@@ -13,7 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { must, sleep } from './api.mjs';
 import {
-  aboutMessage, aboutTask, chatLine, eventFor, judgeActivity, judgeWhole, LATER, names, ownWrite,
+  aboutMessage, aboutTask, chatLine, eventFor, judgeActivity, judgeLines, judgeWhole, LATER, names, ownWrite,
 } from './judge.mjs';
 import { ack, poll, record } from './world.mjs';
 
@@ -44,6 +48,9 @@ const whole = (checks) => state('saved whole', 'the change', { ...judgeWhole(che
 const BOTH = ['new agents', 'agents that finished a turn'];
 const WAKE = 'saved change and its wake';
 const CREATOR = 'the creator is told';
+export const CLAIM_LINE = 'the line about the claim';
+// How often one agent may wake another before the server holds the next wake (run.mjs sets it).
+export const WAKES_PER_PAIR = 4;
 
 /** Everything a person's activity page is built from, one entry per item. */
 async function activityOf(base, who) {
@@ -163,14 +170,18 @@ const taskActions = [
       return { task, before: (await linesAbout(base, w, task)).map((m) => m.id) };
     },
     own: 'mongo:tasks:update',
+    // Quiet lines for other agents, and the line in the chat. A server that stops between them owes the latter alone.
+    apart: { first: 'mongo:agentevents:insert', then: 'pg:messages:insert:1' },
     request: (w, c) => ({ who: w.b1, method: 'POST', path: `${tasks(w.podId)}/${c.task.taskId}/claim`, body: { continueAnyway: true } }),
     async after(base, w, c) {
       const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
       if (task?.status !== 'claimed') return null;
       const fresh = (await linesAbout(base, w, task)).filter((m) => !c.before.includes(m.id));
+      const { told, once } = judgeLines(fresh.map((m) => String(m.content)));
       return [
         whole({ 'who holds it': Boolean(task.claimedBy), 'when the claim ends': Boolean(task.claimExpiresAt) }),
-        state('saved change and its line in the chat', 'the claim', { ...(fresh.length ? { verdict: 'kept' } : { verdict: 'broken', never: true, missing: 'the line never came' }), owed: chatLine }),
+        state('saved change and its line in the chat', 'the claim', { ...told, owed: chatLine }),
+        state('told once', CLAIM_LINE, { ...once, owed: chatLine }),
       ];
     },
   },
@@ -203,6 +214,18 @@ const chatActions = [
   {
     name: 'an agent\'s message names an agent',
     async setup() { return { text: `kill test ${word()}` }; },
+    own: 'pg:messages:insert',
+    request: (w, c) => say(w, w.a1, { content: `@${w.b1.name} ${c.text}` }),
+    after: messageWake('the named agent'),
+  },
+  {
+    name: 'an agent wakes another once too often',
+    holds: true,
+    // With tasks: an agent may write only a few messages in a row.
+    setup: [
+      ...Array(WAKES_PER_PAIR).fill(async (base, w) => { await createTask(base, w, w.a1, { assignee: w.b1.name }); }),
+      async () => ({ text: `kill test ${word()}` }),
+    ],
     own: 'pg:messages:insert',
     request: (w, c) => say(w, w.a1, { content: `@${w.b1.name} ${c.text}` }),
     after: messageWake('the named agent'),

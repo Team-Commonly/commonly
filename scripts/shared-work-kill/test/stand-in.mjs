@@ -4,12 +4,15 @@
 // What is owed is still saved after a kill, as a repair outside the request at the next request,
 // unless `breaks` has 'repair'. With 'gives up' only for 24 hours; `pass` lets hours go by.
 // `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
+// The fifth wake from one agent to another is held for `holdMs`, if all before it were closed;
+// not with 'never holds'. With 'holds', every message of an agent wakes only after that time.
+// With 'line first', nothing can hold a write back: it goes out before the kill.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
 const id = () => randomBytes(12).toString('hex');
 
-export async function standIn({ breaks = [], comesBackMs = 150, killable = false, landEvery = 2, load = 4, does = [], closesAgain = 200 } = {}) {
+export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, killable = false, landEvery = 2, load = 4, does = [], closesAgain = 200 } = {}) {
   const broken = new Set(breaks);
   const how = new Set(does);
   // `failPolls` can be set at any time.
@@ -20,20 +23,30 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
   let current = null;
   // The write log of both servers.
   const written = [];
-  const send = (agent, payload) => {
-    const event = { _id: id(), to: agent, type: 'message.posted', payload, status: 'pending' };
+  const send = (agent, payload, held = false) => {
+    const event = { _id: id(), to: agent, type: 'message.posted', payload, status: held ? 'held' : 'pending', heldAt: Date.now() };
     if (!agent) return;
-    current?.owed.push({ key: 'mongo:agentevents:insert', agent, undo: () => events.splice(events.indexOf(event), 1), redo: () => events.push(event) });
+    current?.owed.push({ key: 'mongo:agentevents:insert', agent, held, undo: () => events.splice(events.indexOf(event), 1), redo: () => events.push(event) });
     current?.wakes.push(agent);
     if (current && broken.has('setup wake')) return;
     events.push(event);
   };
-  const tell = (agent, { taskId, title }, what) => {
-    send(agent, how.has('combines') ? { content: `Several changes, one of them to "${title}"` } : { taskId, content: `${taskId} ${what}` });
+  const woken = new Map();
+  const tooOften = (who, agent) => {
+    if (who.person || how.has('never holds')) return false;
+    // A wake that joins one still open wakes nobody by itself.
+    if (events.some((e) => e.to === agent && e.status !== 'closed')) return false;
+    const pair = `${who.name} ${agent}`;
+    woken.set(pair, (woken.get(pair) || 0) + 1);
+    return woken.get(pair) > 4;
+  };
+  const tell = (agent, { taskId, title }, what, held = false) => {
+    send(agent, how.has('combines') ? { content: `Several changes, one of them to "${title}"` } : { taskId, content: `${taskId} ${what}` }, held);
     if (how.has('lists later')) send(agent, { content: `Your open work: ${taskId}, TASK-99` });
   };
   const note = (who, text) => ({ text: how.has('other words') ? 'changed' : text, author: who.name, createdAt: new Date().toISOString() });
   const reopen = () => events.forEach((e) => {
+    if (e.status === 'held' && Date.now() - e.heldAt > holdMs && !broken.has('held wake')) e.status = 'pending';
     if (e.status === 'delivered' && Date.now() - e.at > comesBackMs && !broken.has('comes back')) e.status = broken.has('handed over again') ? 'stuck' : 'pending';
   });
   const routes = [
@@ -80,7 +93,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
         status: 'pending', createdBy: c.who, updates: [note(c.who, `Created by ${c.who.name}`)],
       };
       pod.tasks.push(task);
-      if (!broken.has('task wake')) tell(task.assignee, task, 'is yours');
+      if (!broken.has('task wake')) tell(task.assignee, task, 'is yours', tooOften(c.who, task.assignee));
       return { task };
     }],
     ['POST', '/api/v1/tasks/:pod/:task/claim', (c) => {
@@ -88,11 +101,14 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       Object.assign(task, { status: 'claimed', claimedBy: c.who.id, claimExpiresAt: 'later', leaseState: 'held' });
       task.updates.push(note(c.who, `Claimed by ${c.who.name}`));
       const lines = how.has('other words') ? [`${task.title} is taken`, `${task.title} has a holder`] : [`claimed ${task.taskId}`];
+      if (broken.has('line once')) lines.push(lines[0]);
       if (!broken.has('chat line')) lines.forEach((content) => {
         const line = { id: id(), messageType: 'system', content };
         pod.messages.push(line);
         current?.owed.push({ key: 'pg:messages:insert', undo: () => pod.messages.splice(pod.messages.indexOf(line), 1), redo: () => pod.messages.push(line) });
       });
+      // Quiet lines for the others, as the real server saves them.
+      if (how.has('tells of claims')) for (const who of [task.createdBy.name, 'somebody']) send(who, { taskId: task.taskId, boardDigest: true });
       return { task };
     }],
     ['POST', '/api/v1/tasks/:pod/:task/complete', (c) => change(c, { status: 'done', notes: broken.has('result') ? null : c.body.notes, completedAt: 'now' }, `Completed by ${c.who.name}`)],
@@ -127,7 +143,9 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     pod.messages.push(message);
     const names = new Set([...c.body.content.matchAll(/@(\S+)/g)].map((m) => m[1]));
     if (replied) names.add(replied.author);
-    if (!broken.has('message wake')) names.forEach((name) => send(name, how.has('combines') ? { messageId: 'another', coalesced: [{ messageId: message.id }] } : { messageId: message.id, content: message.content }));
+    if (!broken.has('message wake')) names.forEach((name) => send(
+      name, how.has('combines') ? { messageId: 'another', coalesced: [{ messageId: message.id }] } : { messageId: message.id, content: message.content }, (how.has('holds') && !c.who.person) || tooOften(c.who, name),
+    ));
     return message;
   }
   const match = (pattern, path) => {
@@ -145,9 +163,13 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
   const lands = () => { asked += 1; return killable && asked % landEvery === 1 % landEvery; };
   const reach = (at, keys) => (at === 'before' ? 0 : at.startsWith('after:') ? keys.indexOf(at.slice(6)) + 1 : Math.min(keys.length, Number(/^done:(\d)/.exec(at)[1])));
   /** Logs the writes of one request up to its kill, and those of the repair after it. */
-  const logWrites = (one, first, at, req) => {
+  const logWrites = (one, first, asked, req) => {
     const counts = {};
-    const lines = [...first.map((key) => ({ key })), ...one.owed.map(({ key, agent }) => { counts[key] = (counts[key] || 0) + 1; return { key: `${key}:${counts[key]}`, agent }; })]
+    const [at, before] = (asked || '').split(' before:');
+    // The write that is held back comes after all the others.
+    const late = how.has('line first') ? [] : one.owed.filter(({ key }) => before === `${key}:1`).slice(0, 1);
+    one.owed = [...one.owed.filter((thing) => !late.includes(thing)), ...late];
+    const lines = [...first.map((key) => ({ key })), ...one.owed.map(({ key, agent, held }) => { counts[key] = (counts[key] || 0) + 1; return { key: `${key}:${counts[key]}`, agent, held }; })]
       .map((line) => ({ t: 'done', ok: true, changed: 1, ...line, req, ms: Date.now() }));
     if (!at) { one.lines = lines; written.push(...lines); return; }
     const n = reach(at, lines.map((line) => line.key));
@@ -158,10 +180,10 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
   };
   const owing = [];
   const repair = () => {
-    for (const { key, agent, redo, at, killedAt } of owing.splice(0)) {
+    for (const { key, agent, held, redo, at, killedAt } of owing.splice(0)) {
       if (broken.has('repair') || (broken.has('gives up') && Date.now() - at > 24 * 3600_000)) continue;
       redo();
-      written.push({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: Math.max(Date.now(), killedAt + 1) });
+      written.push({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, held, req: null, ms: Math.max(Date.now(), killedAt + 1) });
     }
   };
   stack.pass = (hours) => {
@@ -188,12 +210,14 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       const landed = at && lands();
       const own = first.findIndex((key) => !/users|agentcredentials/.test(key)) + 1;
       // A key that isn't one of the first is a later write.
-      const early = landed && (at.startsWith('after:') && !first.includes(at.slice(6)) ? false : reach(at, first) < own);
+      const early = landed && (at.startsWith('after:') && !first.includes(at.slice(6).split(' ')[0]) ? false : reach(at, first) < own);
       // A close in two writes: a kill after the first one loses the event.
       if (early && broken.has('close in two') && found.event && at.includes('agentcredentials')) events.find((e) => e._id === found.event).status = 'closed';
       if (early) { logWrites(current, first, at, id); req.socket.destroy(); return; }
       const result = run({ ...found, marked: Boolean(id), body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}, who: byToken.get((req.headers.authorization || '').slice(7)) });
       if (current && killable && (landed || !at)) logWrites(current, first, at, id);
+      // Without kills, only the servers' own log shows what was saved.
+      else if (current && !killable) written.push(...current.owed.map(({ key, agent, held }) => ({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, held, req: id, ms: Date.now() })));
       current = null;
       answer = Array.isArray(result) && typeof result[0] === 'number' ? result : [200, result];
       break;

@@ -46,6 +46,13 @@ test('an event names its agent, and nothing else of it', () => {
   ]) assert.equal('agent' in mongoWrite(silent), false);
 });
 
+test('a wake that is held is told from one that goes out', () => {
+  const insert = (...states) => mongoWrite({ insert: 'agentevents', documents: states.map((status) => ({ agentName: 'b', status })) });
+  assert.equal(insert('held').held, true);
+  assert.equal(insert('pending').held, undefined);
+  assert.equal(insert('held', 'pending').held, undefined);
+});
+
 test('a digest line is told from a wake', () => {
   const insert = (...modes) => mongoWrite({ insert: 'agentevents', documents: modes.map((deliveryMode) => ({ agentName: 'b', deliveryMode })) });
   assert.equal(insert('digest').digest, true);

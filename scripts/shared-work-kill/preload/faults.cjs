@@ -49,9 +49,15 @@ function createFault(name, log = () => {}) {
   const faults = {
     'task wake lost': () => onInsert('agentevents', isBoardWake, lost),
     'message wake lost': () => onInsert('agentevents', isMessageWake, lost),
-    'wake saved twice': () => onInsert('agentevents', (doc) => isBoardWake(doc) || isMessageWake(doc), (doc) => [doc, { ...doc, _id: otherId(doc._id) }]),
-    'result lost': () => onUpdate('tasks', (q, set) => set.status === 'done' && 'notes' in set, (q, u) => {
-      const { notes, ...rest } = u.$set;
+    // The copy has no owed key: with the same key, the database would refuse it.
+    'wake saved twice': () => onInsert('agentevents', (doc) => isBoardWake(doc) || isMessageWake(doc), (doc) => {
+      const { owedKeys, ...copy } = doc;
+      return [doc, { ...copy, _id: otherId(doc._id) }];
+    }),
+    'held wake kept': () => onUpdate('agentevents', (q, set) => q.status === 'held' && set.status === 'pending', (q, u) => ({ q: never(q), u })),
+    // Older servers save the result as `notes`.
+    'result lost': () => onUpdate('tasks', (q, set) => set.status === 'done' && ('result' in set || 'notes' in set), (q, u) => {
+      const { result, notes, ...rest } = u.$set;
       return { q, u: { ...u, $set: rest } };
     }),
     'chat line lost': () => ({
@@ -59,6 +65,23 @@ function createFault(name, log = () => {}) {
         const mine = write.table === 'messages' && write.kind === 'insert' && /'system'/.test(text);
         if (mine) hit();
         return mine;
+      },
+    }),
+    // The driver gets the pushed wake as a Mongoose document, and would save that as `toBSON` gives it.
+    'claim line not owed': () => ({
+      mongoWrite(cmd, run) {
+        if (cmd.insert || tableOf(cmd) !== 'tasks') return run();
+        let found = false;
+        const changed = changeUpdates(cmd, (q, u) => {
+          const pushed = u && u.$push && u.$push.owedWakes;
+          if (!pushed || !pushed.claimLine) return { q, u };
+          found = true;
+          const { claimLine, ...rest } = typeof pushed.toBSON === 'function' ? pushed.toBSON() : pushed;
+          return { q, u: { ...u, $push: { ...u.$push, owedWakes: rest } } };
+        });
+        if (!found) return run();
+        hit();
+        return run(changed);
       },
     }),
     'silent delivery kept': () => onUpdate('agentevents', (q, set) => q.status === 'delivered' && q.deliveredAt && set.status === 'pending',

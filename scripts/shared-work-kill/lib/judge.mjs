@@ -44,6 +44,19 @@ export function toldAndOnce(received, matches) {
   return { told, once: { ...counts, verdict: null, doubt: true, missing: `${news.length} wakes name it, and their text can't tell whether they tell of the same change` } };
 }
 
+/**
+ * The lines in the chat about one change, as the same two answers. Several lines may
+ * tell of it in different words, and then the test can't tell. The same words twice
+ * are one line twice.
+ */
+export function judgeLines(texts) {
+  if (!texts.length) return { told: { verdict: 'broken', never: true, missing: 'the line never came' }, once: { verdict: null, missing: 'no line came, so "once" was not seen' } };
+  const told = { verdict: 'kept' };
+  if (new Set(texts).size < texts.length) return { told, once: { verdict: 'broken', missing: 'the same line twice' } };
+  if (texts.length > 1) return { told, once: { verdict: null, doubt: true, missing: `${texts.length} lines name it, and the test can't tell whether they tell of the same change` } };
+  return { told, once: told };
+}
+
 /** Every field a saved change must carry; an empty list means it was saved whole. */
 export function judgeWhole(checks) {
   const wrong = Object.entries(checks).filter(([, fine]) => !fine).map(([name]) => name);
@@ -67,11 +80,18 @@ export function judgeActivity(items, before, known) {
   return { told, once: pairs.includes(true) ? { verdict: 'broken', missing: 'the same item twice' } : { verdict: null, doubt: true, missing: 'several items name it, and the test can\'t tell whether they tell of the same change' } };
 }
 
+export const NONE_HELD = 'the server held no wake';
+
 /** Without a kill, was anything owed seen to be kept? If not, killing says nothing more. */
-export const worthKilling = (found) => found.some((f) => f.verdict === 'kept');
+export const worthKilling = (found) => found.some((f) => f.verdict === 'kept' && !f.noneHeld);
 
 /** Which confirmed write of a request was the action's own, counted from 1? 0 if none was. */
 export const ownWrite = (lines, own) => 1 + lines.filter((l) => l.t === 'done' && l.ok).findIndex((l) => l.key.startsWith(`${own}:`) && l.changed !== 0);
+/** The kill right after that write, or null. */
+export function ownGap(lines, own) {
+  const n = ownWrite(lines, own);
+  return n > 0 ? `after:${lines.filter((l) => l.t === 'done' && l.ok)[n - 1].key}` : null;
+}
 
 const onTable = (line, table) => line.key.split(':')[1].split('+').some((name) => name.split('.').at(-1) === table);
 /**
@@ -84,6 +104,15 @@ export const eventFor = (agent) => ({
 });
 const isChatLine = (l) => onTable(l, 'messages') && !/:(update|delete):/.test(l.key);
 export const chatLine = { is: isChatLine, could: isChatLine };
+/**
+ * The agents for whom a wake was saved but held: too many wakes among agents. It must still
+ * come, only later. One that was on its way at the kill counts too: it may have been saved.
+ */
+export function heldAgents(lines) {
+  const one = (l) => [l.pid, l.req, l.n].join();
+  const answered = new Set(lines.filter((l) => l.t === 'done').map(one));
+  return new Set(lines.filter((l) => l.held && l.agent && onTable(l, 'agentevents') && (l.t === 'done' ? l.ok : !answered.has(one(l)))).map((l) => l.agent));
+}
 // It is owed only once the action's own write is saved, and comes long after any kill.
 export const LATER = { is: () => true, could: () => false, later: true };
 
@@ -103,8 +132,15 @@ export function atRisk(lines, cut, owed, came) {
 }
 export const OWN_LAST = 'its own write comes last, so no kill between two writes can come after it';
 
-/** The gaps to try, from two runs without a kill. Writes seen in only one of them are optional. */
-export function gapsOf(first, second) {
+/** Kills at a moment that `apart` asks for. Three are too few to say anything about it. */
+export const APART_REPEATS = 10;
+
+/**
+ * The gaps to try, from two runs without a kill. Writes seen in only one of them are optional.
+ * `apart`: two things the action owes that are saved side by side, so that chance decides
+ * which comes first. The kill comes after each `first`, with `then` held back until it has.
+ */
+export function gapsOf(first, second, apart) {
   const keys = (lines) => lines.filter((l) => l.t === 'done' && l.ok).map((l) => l.key);
   const [one, two] = [keys(first), keys(second)];
   const all = [...new Set([...one, ...two])];
@@ -112,6 +148,8 @@ export function gapsOf(first, second) {
   return [
     ...(all.length ? [{ at: 'before', required: true }] : []),
     ...all.map((key) => ({ at: `after:${key}`, required: always(key) })),
+    ...(apart ? all.filter((key) => key.startsWith(`${apart.first}:`)) : [])
+      .map((key) => ({ at: `after:${key} before:${apart.then}`, required: always(key), apart: true })),
   ];
 }
 
@@ -175,6 +213,8 @@ export function killsOf(results) {
 /**
  * One line per rule and part. `results` holds one entry per owed thing per run:
  * { rule, part, action, variant, gap, landed, saved, atRisk, verdict, missing, reminders }, gap null for a run without a kill.
+ * `repeats` is how often each gap must be killed, unless the result names its own number.
+ * `noneHeld`: the case is about a held wake, and in this run without a kill the server held none.
  * "Kept" needs a kill that put the rule at risk: after the action's own write, before what it owes was saved.
  * Random kills show a loss, but they don't prove a rule: there it says "nothing lost".
  */
@@ -206,15 +246,15 @@ export function summarize(results, { repeats, random = false }) {
     if (unseen || !controls.length) { rows.push({ ...row, verdict: 'not tested', missing: unseen?.missing || 'no run without a kill', ...(doubt ? { doubt: true } : {}) }); continue; }
     const gaps = new Map();
     for (const r of group.filter((x) => x.gap !== null)) {
-      if (!gaps.has(r.gap)) gaps.set(r.gap, { landed: 0, broken: [], required: r.required });
+      if (!gaps.has(r.gap)) gaps.set(r.gap, { landed: 0, broken: [], required: r.required, repeats: r.repeats || repeats });
       const gap = gaps.get(r.gap);
       if (!r.landed) continue;
       gap.landed += 1;
       if (r.verdict === 'broken') gap.broken.push(r);
     }
     const broken = [...gaps.entries()].filter(([, gap]) => gap.broken.length);
-    const short = [...gaps.entries()].filter(([, gap]) => gap.required && gap.landed < repeats).map(([at]) => at);
-    const optional = [...gaps.entries()].filter(([, gap]) => !gap.required && gap.landed < repeats).map(([at]) => at);
+    const short = [...gaps.entries()].filter(([, gap]) => gap.required && gap.landed < gap.repeats).map(([at]) => at);
+    const optional = [...gaps.entries()].filter(([, gap]) => !gap.required && gap.landed < gap.repeats).map(([at]) => at);
     row.gapsTried = gaps.size;
     if (optional.length) row.sometimesWritten = optional;
     if (short.length) row.notReached = short;
@@ -229,6 +269,7 @@ export function summarize(results, { repeats, random = false }) {
         }),
       });
     } else if (doubt) rows.push({ ...row, verdict: 'not tested', missing: doubt.missing, doubt: true });
+    else if (controls.some((r) => r.noneHeld)) rows.push({ ...row, verdict: 'not tested', missing: NONE_HELD });
     else if (gaps.size === 0 && controls.every((r) => r.nothingToCut)) rows.push({ ...row, verdict: 'kept (no kill in this case)' });
     else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: controls.find((r) => r.noKill)?.noKill || 'only run without a kill' });
     else if (short.length) rows.push({ ...row, verdict: 'not tested', missing: `kill didn't land at: ${short.join(', ')}` });

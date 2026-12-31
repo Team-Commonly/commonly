@@ -1,6 +1,6 @@
 'use strict';
 // Reads a database command and says what it writes: store, table, kind, and for an
-// agent's event the agent's name. Never content.
+// agent's event the agent's name and whether it is held. Never content.
 
 const MONGO_WRITES = { insert: 'insert', update: 'update', delete: 'delete', findAndModify: 'update' };
 
@@ -15,7 +15,7 @@ function eventAgent(command) {
   return names.size === 1 && typeof name === 'string' ? name : null;
 }
 
-/** @returns {{store: string, table: string, kind: string, agent?: string} | null} null when it writes nothing */
+/** @returns {{store: string, table: string, kind: string, agent?: string, digest?: boolean, held?: boolean} | null} null when it writes nothing */
 function mongoWrite(command) {
   if (!command || typeof command !== 'object') return null;
   for (const name of Object.keys(MONGO_WRITES)) {
@@ -24,7 +24,9 @@ function mongoWrite(command) {
       const agent = eventAgent(command);
       // A digest line waits for the agent's next wake; it's never handed over alone.
       const digest = agent && command.insert && command.documents.every((doc) => doc.deliveryMode === 'digest');
-      return { store: 'mongo', table: command[name], kind, ...(agent ? { agent } : {}), ...(digest ? { digest } : {}) };
+      // Saved, but over the server's limit on agents waking one another: it goes out later.
+      const held = agent && command.insert && command.documents.every((doc) => doc.status === 'held');
+      return { store: 'mongo', table: command[name], kind, ...(agent ? { agent } : {}), ...(digest ? { digest } : {}), ...(held ? { held } : {}) };
     }
   }
   if (command.bulkWrite && Array.isArray(command.nsInfo)) {
