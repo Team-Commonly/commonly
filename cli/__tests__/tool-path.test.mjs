@@ -212,6 +212,94 @@ describe('the folders left on PATH', () => {
   });
 });
 
+describe('PATH in the agent\'s own shell', () => {
+  const shell = (own = workspace, current = process.env.PATH) => (
+    toolPath.projectShellPath(current, own)?.split(delimiter) ?? null
+  );
+
+  test('the project\'s own folders are back, each where it was', () => {
+    const entries = [
+      folder('projects', 'shop', '.venv', 'bin'), folder('opt', 'bin'),
+      folder('projects', 'shop', 'node_modules', '.bin'), folder('usr', 'bin'), join(workspace, 'later', 'bin'),
+    ];
+    expect(left(entries)).toEqual([entries[1], entries[3]]);
+    expect(shell()).toEqual(entries);
+    expect(process.env.PATH).toBe([entries[1], entries[3]].join(delimiter));
+    expect(toolPath.pathEntriesLeftOut(workspace)).toEqual([]);
+    expect(toolPath.pathEntriesLeftOut()).toEqual([entries[0], entries[2], entries[4]]);
+  });
+
+  test('a folder the CLI added keeps its place', () => {
+    const [venv, bin, added] = [folder('projects', 'shop', '.venv', 'bin'), folder('usr', 'bin'), folder('home', '.local', 'bin')];
+    left([venv, bin]);
+    expect(shell(workspace, [bin, added].join(delimiter))).toEqual([venv, bin, added]);
+  });
+
+  test('with nothing of the project on it, there is no other PATH', () => {
+    left([folder('opt', 'bin'), folder('usr', 'bin')]);
+    expect(shell()).toBeNull();
+    expect(toolPath.pathEntriesLeftOut(workspace)).toEqual([]);
+  });
+
+  test('empty and relative entries stay out, and so do another agent\'s folders', () => {
+    const [venv, bin, other] = [folder('projects', 'shop', '.venv', 'bin'), folder('usr', 'bin'), folder('projects', 'blog', 'bin')];
+    saveAgent('blog', { workspacePath: join(base(), 'projects', 'blog') });
+    left(['', 'node_modules/.bin', other, venv, bin, '']);
+    expect(shell()).toEqual([venv, bin]);
+    expect(toolPath.pathEntriesLeftOut(workspace)).toEqual(['', 'node_modules/.bin', other]);
+  });
+
+  test('another agent\'s folder inside the project stays out, and one around it doesn\'t matter', () => {
+    const [venv, docs, bin] = [folder('projects', 'shop', '.venv', 'bin'), folder('projects', 'shop', 'docs', 'bin'), folder('usr', 'bin')];
+    saveAgent('docs', { workspacePath: join(workspace, 'docs') });
+    saveAgent('all', { workspacePath: join(base(), 'projects') });
+    left([docs, venv, bin]);
+    expect(shell()).toEqual([venv, bin]);
+  });
+
+  test('beside its own folder among those the CLI makes, nothing comes back', () => {
+    const own = folder('home', '.commonly', 'workspaces', 'one');
+    const [mine, theirs, bin] = [join(own, 'bin'), folder('home', '.commonly', 'workspaces', 'two', 'bin'), folder('usr', 'bin')];
+    left([theirs, mine, bin], { workspacePath: own });
+    expect(shell(own)).toEqual([mine, bin]);
+  });
+
+  test('a turn in another folder gets nothing of the project', () => {
+    const scratch = folder('tmp', 'commonly-agents', 'agent');
+    left([folder('projects', 'shop', '.venv', 'bin'), folder('usr', 'bin')]);
+    expect(shell(scratch)).toBeNull();
+    expect(shell(null)).toBeNull();
+  });
+
+  posixTest('a link comes back when it leads into the project, and not when it leads into another agent\'s folder', () => {
+    const [venv, bin, other] = [folder('projects', 'shop', '.venv', 'bin'), folder('usr', 'bin'), folder('projects', 'blog', 'bin')];
+    saveAgent('blog', { workspacePath: join(base(), 'projects', 'blog') });
+    const [good, bad] = [join(base(), 'shortcut'), join(workspace, 'blog-tools')];
+    symlinkSync(venv, good);
+    symlinkSync(other, bad);
+    left([bad, good, bin]);
+    expect(shell()).toEqual([good, bin]);
+  });
+
+  test('before anything was taken off, there is no other PATH', () => {
+    process.env.PATH = folder('projects', 'shop', '.venv', 'bin');
+    expect(shell()).toBeNull();
+    expect(toolPath.pathEntriesLeftOut()).toEqual([]);
+  });
+
+  test('one line names the entries that stay out', () => {
+    left(['', folder('projects', 'shop', '.venv', 'bin'), folder('usr', 'bin')]);
+    expect(toolPath.leftOutLine(workspace)).toBe('PATH entries this agent runs without: (an empty entry). '
+      + 'Empty and relative entries, folders that can\'t be read and folders an agent on this computer can change are left out.');
+    expect(toolPath.leftOutLine()).toContain(`(an empty entry), ${join(workspace, '.venv', 'bin')}. `);
+  });
+
+  test('with nothing left out there is no line', () => {
+    left([folder('usr', 'bin')]);
+    expect(toolPath.leftOutLine()).toBeNull();
+  });
+});
+
 describe('whether a tool is started from where it is', () => {
   // As each installer leaves it, for an agent in its default folder or in a project.
   const installs = [

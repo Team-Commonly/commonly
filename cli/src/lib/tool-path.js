@@ -224,6 +224,58 @@ export const withHomeToolBin = (input) => (folderHolding(path.join(homedir(), '.
   ? { ...(input || process.env) }
   : withHomeBin(input));
 
+// Whether an entry leads into `own`, the folder this agent works in, and
+// through no other agent's folder on the way. A folder around `own` counts only
+// for what is beside it.
+const isProjectFolder = (entry, own) => {
+  const places = path.isAbsolute(entry) ? placesOf(entry) : null;
+  if (!places?.some((place) => holds(own, place))) return false;
+  return places.every((place) => !agentFolders.some((folder) => holds(folder, place)
+    && !(holds(folder, own) && (holds(own, place) || holds(place, own)))));
+};
+
+/**
+ * `current` with the entries that lead into `workspace` back where they were,
+ * for the shell an agent runs its own commands in (F878): a project's Python
+ * environment or `node_modules/.bin`. Only for commands inside the agent's
+ * sandbox. The CLI and the tools it starts keep `current`. Null when no entry
+ * comes back.
+ */
+export const projectShellPath = (current, workspace) => {
+  if (givenPath === null || !workspace) return null;
+  const own = realOf(workspace);
+  const entries = String(current || '').split(path.delimiter).filter(Boolean);
+  let at = 0;
+  let back = false;
+  for (const entry of givenPath.split(path.delimiter)) {
+    if (isToolFolder(entry)) {
+      const found = entries.indexOf(entry, at);
+      if (found !== -1) at = found + 1;
+    } else if (isProjectFolder(entry, own)) {
+      entries.splice(at, 0, entry);
+      at += 1;
+      back = true;
+    }
+  }
+  return back ? entries.join(path.delimiter) : null;
+};
+
+/** The entries taken off PATH, once each. With a `workspace`, without those its agent's own shell has back. */
+export const pathEntriesLeftOut = (workspace = null) => {
+  if (givenPath === null) return [];
+  const own = workspace ? realOf(workspace) : null;
+  return [...new Set(givenPath.split(path.delimiter))]
+    .filter((entry) => !isToolFolder(entry) && !(own && isProjectFolder(entry, own)));
+};
+
+/** Those entries as one line for the computer's own log, or null: it names paths, so it never goes to a pod. */
+export const leftOutLine = (workspace = null) => {
+  const entries = pathEntriesLeftOut(workspace);
+  if (!entries.length) return null;
+  return `PATH entries this agent runs without: ${entries.map((entry) => entry || '(an empty entry)').join(', ')}. `
+    + 'Empty and relative entries, folders that can\'t be read and folders an agent on this computer can change are left out.';
+};
+
 // ── One tool ────────────────────────────────────────────────────────────────
 
 /** The files that start `tool` on this PATH, the one found first in front; none when it isn't there. */
@@ -294,7 +346,7 @@ export const withToolCheck = (adapter) => {
   };
   // Not a spread: an adapter's getters are read each time (requiresModel).
   const checked = Object.defineProperties({}, Object.getOwnPropertyDescriptors(adapter));
-  for (const method of ['detect', 'inventory', 'startNotice', 'versionShortfall']) {
+  for (const method of ['detect', 'inventory', 'startNotice', 'versionShortfall', 'restoresProjectPath']) {
     if (typeof adapter[method] === 'function') checked[method] = unlessTrouble(method);
   }
   checked.spawn = async (prompt, ctx) => {

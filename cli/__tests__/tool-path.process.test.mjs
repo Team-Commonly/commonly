@@ -177,6 +177,45 @@ describe('an agent already saved on this computer', () => {
     expect(out).toContain('Give the agent a project folder instead, then start it again.');
   }, 60_000);
 
+  // F878. Its log's lines about PATH, over a start and two polls for messages.
+  const pathLines = async (record, entries) => {
+    await startStub();
+    save({ agentName: 'helper', adapter: 'claude', workspacePath: join(root, 'work'), ...record });
+    const outside = fakeTool(join(root, 'home', '.npm-global', 'bin', 'claude'), 'outside', '2.1.0 (Claude Code)');
+    const { out } = await run(['agent', 'run', 'helper'], {
+      path: [...entries, dirname(outside)],
+      until: () => asked('/api/agents/runtime/events').length > 1,
+      env: { ANTHROPIC_API_KEY: 'sk-ant-fake-f878-not-a-key' },
+    });
+    if (!polled()) throw new Error(`it never waited for a message:\n${out}`);
+    return out.split('\n').filter((line) => line.includes('PATH entries this agent runs without'))
+      .map((line) => line.replace(/^.*runs without: /, '').replace(/ Empty and relative.*$/, ''));
+  };
+  const venv = () => {
+    const dir = join(root, 'work', '.venv', 'bin');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+
+  posixTest('says once at start which PATH entries it runs without', async () => {
+    const own = venv();
+    expect(await pathLines({}, [own, 'node_modules/.bin'])).toEqual([`${own}, node_modules/.bin.`]);
+  }, 60_000);
+
+  posixTest('doesn\'t name its project\'s own entries when its shell has them', async () => {
+    const environment = {
+      model: 'test-model',
+      sandbox: { trust: 'workspace', allow: ['write'] },
+      workspace: { path: join(root, 'work') },
+      mcp: [{ name: 'notes', transport: 'stdio', command: [process.execPath, join(root, 'notes.mjs')] }],
+    };
+    expect(await pathLines({ environment }, [venv(), 'node_modules/.bin'])).toEqual(['node_modules/.bin.']);
+  }, 60_000);
+
+  posixTest('says nothing about a PATH it has whole', async () => {
+    expect(await pathLines({}, [])).toEqual([]);
+  }, 60_000);
+
   // What the computer reports as installed, as the connect page reads it.
   const reported = async (servicePath) => {
     const daemonDir = join(root, 'home', '.commonly', 'daemon');
