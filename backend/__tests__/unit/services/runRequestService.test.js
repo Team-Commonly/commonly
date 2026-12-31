@@ -303,12 +303,23 @@ describe('holding a request', () => {
     expect(await hold()).toBe(true);
   });
 
-  test('a card that was not posted leaves the row moot and reports not held', async () => {
+  test('a card that was not posted leaves the row moot, without the request, and reports not held', async () => {
     postMessage.mockResolvedValue({ success: false, reason: 'refused' });
+    mockApprovalFindOneAndUpdate.mockResolvedValue({ _id: 'appr-9' });
     expect(await hold()).toBe(false);
-    const created = await mockApprovalCreate.mock.results[0].value;
-    expect(created.status).toBe('moot');
+    const [[{ _id }]] = mockApprovalCreate.mock.calls;
+    const [[filter, { $set }]] = mockApprovalFindOneAndUpdate.mock.calls;
+    expect(filter).toEqual({ _id, status: 'flagged', messageId: { $in: [null, ''] } });
+    expect($set).toMatchObject({ status: 'moot', params: { requesterUserId: 'user-b', requesterName: 'Ben' } });
+    expect(JSON.stringify($set)).not.toContain('summarize the launch notes');
     expect(recordActionApproval).not.toHaveBeenCalled();
+  });
+
+  // F856: two servers can deliver one message at the same time.
+  test('a card that was not posted here is still held when another server put it up meanwhile', async () => {
+    postMessage.mockResolvedValue({ success: false, reason: 'refused' });
+    mockApprovalFindOneAndUpdate.mockResolvedValue(null);
+    expect(await hold()).toBe('pending');
   });
 });
 

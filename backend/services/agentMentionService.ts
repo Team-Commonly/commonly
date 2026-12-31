@@ -640,7 +640,8 @@ const isMentionAutoJoinEnabled = (): boolean => (
 // gate can apply the §3.2 admin-binding carve-out without re-reading
 // `pod.contacts` (which would open a TOCTOU window if an admin removed
 // the binding mid-resolution). Caller passes the already-fetched
-// pod.contacts row so we don't re-query.
+// pod.contacts row so we don't re-query. A read that fails throws: "no such
+// contact" would be an answer, and a later try can still find one (F856).
 type ResolvedAlias =
   | { agentName: string; instanceId: string; source: 'pod' | 'sender' }
   | null;
@@ -655,16 +656,11 @@ const resolveContactAlias = async (
   if (fromPod?.agentName) {
     return { agentName: fromPod.agentName.toLowerCase(), instanceId: fromPod.instanceId || 'default', source: 'pod' };
   }
-  try {
-    const sender = await User.findById(senderUserId).select('contacts').lean() as { contacts?: Array<{ alias?: string; agentName?: string; instanceId?: string }> } | null;
-    const fromSender = (sender?.contacts || []).find((c) => (c.alias || '').toLowerCase() === lower && c.agentName);
-    if (fromSender?.agentName) {
-      return { agentName: fromSender.agentName.toLowerCase(), instanceId: fromSender.instanceId || 'default', source: 'sender' };
-    }
-  } catch (err) {
-    console.warn('[mention-autojoin] sender contacts lookup failed:', (err as Error).message);
-  }
-  return null;
+  const sender = await User.findById(senderUserId).select('contacts').lean() as { contacts?: Array<{ alias?: string; agentName?: string; instanceId?: string }> } | null;
+  const fromSender = (sender?.contacts || []).find((c) => (c.alias || '').toLowerCase() === lower && c.agentName);
+  return fromSender?.agentName
+    ? { agentName: fromSender.agentName.toLowerCase(), instanceId: fromSender.instanceId || 'default', source: 'sender' }
+    : null;
 };
 
 // The wrapper reads this stamp when a snapshot can't name the author: always
@@ -2316,10 +2312,14 @@ const enqueueWakeOnMessage = async ({
       console.warn('[unnamed-message] pick failed:', (error as Error).message);
     }
   }
-  // Without a pick a hosted agent only reads the message later. When nobody else
-  // would start on it, the next try picks again, and no one has a copy until then.
-  if (pickFailed && owed && !forPeople && alreadyWith.length === 0 && addressedTargets.size === 0
-    && !targets.some((inst) => wakeOnMessageEnabled(inst) && !hostedRunsNative(inst))) {
+  // Without a pick a hosted agent only reads the message later, also one whose task
+  // or PR it is about. When that is so, or nobody else would start on it, the next
+  // try picks again, and no one has a copy until then.
+  if (pickFailed && owed && (
+    targets.some((inst) => addressedTargets.has(installKey(inst)) && hostedRunsNative(inst))
+    || (!forPeople && alreadyWith.length === 0 && addressedTargets.size === 0
+      && !targets.some((inst) => wakeOnMessageEnabled(inst) && !hostedRunsNative(inst)))
+  )) {
     missed();
     return { woken, first, held };
   }
@@ -2576,13 +2576,21 @@ const enqueueMentions = async ({
       if (install && !await noteRunRequestRefused({ install, event, ...(owed ? { once: true } : {}) })) missed();
       return 'refused';
     };
+    // An earlier try may have put its card up, so a later one that fails doesn't say
+    // that the request won't run: the next try looks again (F856).
+    const failed = async (why: string): Promise<'refused' | 'held-for-owner'> => {
+      if (!owed?.again) return refuse(why);
+      console.warn(`[run-request] ${event.agentName}: ${why}; it is looked at again later`);
+      missed();
+      return 'held-for-owner';
+    };
     let approver: string | null = null;
     if (install) {
       try {
         approver = await approverFor(install, sender, String(userId));
       } catch (error) {
         // Fails closed when the setting is on: whether it needs the owner is unknown.
-        if (asksBeforeOthers(install)) return refuse(`owner lookup failed (${(error as Error).message})`);
+        if (asksBeforeOthers(install)) return failed(`owner lookup failed (${(error as Error).message})`);
       }
     }
     if (!install || !approver) {
@@ -2613,7 +2621,7 @@ const enqueueMentions = async ({
     } catch (error) {
       // Fails closed: the owner asked that this not run without them. A throw
       // comes before the card posts; holdRunRequest keeps what follows it.
-      return refuse(`hold failed (${(error as Error).message})`);
+      return failed(`hold failed (${(error as Error).message})`);
     }
   };
   // An agent named by two of its handles is woken once.

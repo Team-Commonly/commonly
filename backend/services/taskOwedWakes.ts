@@ -11,6 +11,7 @@
 import Task from '../models/Task';
 import type { OwedWake } from '../models/Task';
 import User from '../models/User';
+import { hasSystemLine } from '../repositories/messageOwedWakeRepository';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { emitSystemActionLine } from './systemActionLineService';
 import { saveTask, stampTask } from './taskWriteService';
@@ -60,13 +61,54 @@ const tellAgents = async (podId: unknown, task: Row, owed: OwedWake, { held, aga
   }
 };
 
+/** Add a line to the task's history. It is bookkeeping: it wakes nobody, and it isn't news that is offered again. */
+const noteOnTask = async (
+  task: Row, which: Record<string, unknown>, change: Record<string, unknown>, text: string, now: Date,
+): Promise<boolean> => {
+  const row = await saveTask(
+    { _id: task._id, ...which },
+    {
+      ...change,
+      $push: {
+        updates: {
+          text,
+          author: 'kernel-sweep',
+          authorId: null,
+          createdAt: now,
+        },
+      },
+    },
+    { returnDocument: 'after', timestamps: false, lean: true },
+  );
+  if (row) emitTaskUpdated(task.podId, row, 'updated');
+  return Boolean(row);
+};
+
+/** This wake on its task, while its claim line is still owed. */
+const withLineOwed = (owed: OwedWake) => ({ owedWakes: { $elemMatch: { id: owed.id, claimLine: true } } });
+const lineNotOwed = { $set: { 'owedWakes.$.claimLine': false } };
+
 /** Write "X claimed TASK-n" in the pod, once per claim. True when none is owed (any more). */
 const writeClaimLine = async (podId: unknown, task: Row, owed: OwedWake): Promise<boolean> => {
   if (!owed.claimLine) return true;
+  const onceKey = `task-claimed:${owed.id}`;
   try {
     const actor = await User.findById(owed.actor?.userId)
       .select('username displayName isBot botMetadata profilePicture').lean() as Row | null;
-    if (!actor) return true;
+    if (!actor) {
+      // The line can't name them, now or later. Unless an earlier try wrote it, the task
+      // says so, once: the same write ends what is owed.
+      if (!await hasSystemLine(onceKey)) {
+        await noteOnTask(
+          task,
+          withLineOwed(owed),
+          lineNotOwed,
+          'The line about this claim could not be posted in the pod: the account that claimed it no longer exists.',
+          new Date(),
+        );
+      }
+      return true;
+    }
     const username = String(actor.username);
     await emitSystemActionLine({
       podId: String(podId),
@@ -77,7 +119,7 @@ const writeClaimLine = async (podId: unknown, task: Row, owed: OwedWake): Promis
       actorIsBot: Boolean(actor.isBot),
       action: 'task-claimed',
       taskId: String(task.taskId),
-      onceKey: `task-claimed:${owed.id}`,
+      onceKey,
     });
     return true;
   } catch (err) {
@@ -89,22 +131,24 @@ const writeClaimLine = async (podId: unknown, task: Row, owed: OwedWake): Promis
 
 /**
  * One try at everything a wake owes. `allTold` is about the agents alone. The wake
- * comes off the row once all of it is `done`. Neither rejects.
+ * comes off the row once all of it is `done`. None of them rejects.
  */
 const send = (
   podId: unknown, task: Row, owed: OwedWake, how: SendHow,
-): { allTold: Promise<boolean>; done: Promise<boolean> } => {
+): { allTold: Promise<boolean>; lineWritten: Promise<boolean>; done: Promise<boolean> } => {
   const allTold = tellAgents(podId, task, owed, how);
-  const done = Promise.all([allTold, writeClaimLine(podId, task, owed)]).then(async (parts) => {
-    if (!parts.every(Boolean)) return false;
+  const lineWritten = writeClaimLine(podId, task, owed);
+  const done = Promise.all([allTold, lineWritten]).then(async ([told, written]) => {
     try {
-      await settle(task._id, owed.id);
+      if (told && written) await settle(task._id, owed.id);
+      // Only the agents are owed from here on, so giving up on them doesn't call the line missing.
+      else if (written && owed.claimLine) await stampTask({ _id: task._id, ...withLineOwed(owed) }, lineNotOwed);
     } catch (err) {
       console.warn('[task-wake] sent, but still on the task:', (err as Error).message);
     }
-    return true;
+    return told && written;
   });
-  return { allTold, done };
+  return { allTold, lineWritten, done };
 };
 
 /**
@@ -130,33 +174,20 @@ export const sendNow = async (podId: unknown, task: Row, owed: OwedWake | null):
   return { held };
 };
 
-/**
- * Drop a wake that failed for a day, and say so on the task in the same write. The
- * line is bookkeeping: it wakes nobody, and it isn't news that is offered again.
- */
-const giveUp = async (task: Row, owed: OwedWake, now: Date, allTold: boolean): Promise<void> => {
+/** Drop a wake that failed for a day, and say on the task what didn't get out, in the same write. */
+const giveUp = async (
+  task: Row, owed: OwedWake, now: Date, { allTold, lineWritten }: { allTold: boolean; lineWritten: boolean },
+): Promise<void> => {
   const change = owed.said ? `this change: "${owed.said.replace(/\s+/g, ' ').slice(0, 200)}"` : 'this task';
-  const text = allTold
-    ? 'The line about this claim could not be posted in the pod. The server tried for a day and has stopped.'
-    : `Not every agent could be told about ${change}. The server tried for a day and has stopped. Mention whoever should act on it.`;
-  const row = await saveTask(
-    { _id: task._id, 'owedWakes.id': owed.id },
-    {
-      $pull: { owedWakes: { id: owed.id } },
-      $push: {
-        updates: {
-          text,
-          author: 'kernel-sweep',
-          authorId: null,
-          createdAt: now,
-        },
-      },
-    },
-    { returnDocument: 'after', timestamps: false, lean: true },
-  );
-  if (!row) return;
-  console.error(`[task-wake] gave up on ${String(task.taskId)} in pod ${String(task.podId)} after ${owed.tries + 1} tries; owed since ${owed.at.toISOString()}`);
-  emitTaskUpdated(task.podId, row, 'updated');
+  const text = [
+    !allTold && `Not every agent could be told about ${change}.`,
+    !lineWritten && 'The line about this claim could not be posted in the pod.',
+    'The server tried for a day and has stopped.',
+    !allTold && 'Mention whoever should act on it.',
+  ].filter(Boolean).join(' ');
+  if (await noteOnTask(task, { 'owedWakes.id': owed.id }, { $pull: { owedWakes: { id: owed.id } } }, text, now)) {
+    console.error(`[task-wake] gave up on ${String(task.taskId)} in pod ${String(task.podId)} after ${owed.tries + 1} tries; owed since ${owed.at.toISOString()}`);
+  }
 };
 
 /** Send the wakes whose first send didn't finish. Safe to run in two processes at once. */
@@ -175,10 +206,13 @@ export const sendDueWakes = async (now = new Date()): Promise<void> => {
       );
       if (!taken.modifiedCount) continue;
       // eslint-disable-next-line no-await-in-loop
-      const { allTold, done } = send(task.podId, task, owed, { again: true });
+      const { allTold, lineWritten, done } = send(task.podId, task, owed, { again: true });
       // Only a try that just failed drops a wake, so none is lost untried.
       // eslint-disable-next-line no-await-in-loop
-      if (!await done && owed.tries + 1 >= GIVE_UP_AFTER_TRIES) await giveUp(task, owed, now, await allTold);
+      if (!await done && owed.tries + 1 >= GIVE_UP_AFTER_TRIES) {
+        // eslint-disable-next-line no-await-in-loop
+        await giveUp(task, owed, now, { allTold: await allTold, lineWritten: await lineWritten });
+      }
     }
   }
 };
