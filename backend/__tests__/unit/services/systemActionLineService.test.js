@@ -141,12 +141,24 @@ describe('the stopped line', () => {
     expect(mockQuery.mock.calls[1][1]).toEqual(['pod-1', since, 'nova:default', 'agent-offline']);
   });
 
-  it('says an agent last started unsandboxed may not answer in this pod, and looks for its own action', async () => {
-    await emitUnsandboxedPodLine(line);
+  it('says an agent last started unsandboxed may not answer, and looks for its own action', async () => {
+    await emitUnsandboxedPodLine({
+      ...line, refused: false, here: true, podNames: [], elsewhere: 0, leaveOnly: false,
+    });
     const [, params] = mockQuery.mock.calls[0];
-    expect(params[2]).toBe("Nova has been run without a sandbox. Run that way, it answers only in invite-only pods that aren't public or listed, so it may not answer here.");
-    expect(JSON.parse(params[3])).toMatchObject({
-      kind: 'system-action', action: 'agent-unsandboxed-pod', agentKey: 'nova:default',
+    expect(params[2]).toBe("Nova has been run without a sandbox. Run that way, it answers only while every pod it's in is private "
+      + 'and invite-only, so it may not answer, here or elsewhere. Open right now: this pod. '
+      + 'There, set “Who can join” to “Invite-only” or remove Nova.');
+    expect(JSON.parse(params[3])).toEqual({
+      kind: 'system-action',
+      action: 'agent-unsandboxed-pod',
+      actorName: 'Nova',
+      agentKey: 'nova:default',
+      refused: false,
+      leaveOnly: false,
+      here: true,
+      elsewhere: 0,
+      podNames: [],
     });
     expect(params.slice(4)).toEqual([77, 555]);
 
@@ -154,6 +166,17 @@ describe('the stopped line', () => {
     mockQuery.mockResolvedValueOnce({ rows: [] });
     await hasUnsandboxedLineSince('pod-1', 'nova:default', since);
     expect(mockQuery.mock.calls[1][1]).toEqual(['pod-1', since, 'nova:default', 'agent-unsandboxed-pod']);
+  });
+
+  it.each([
+    [{ here: true, podNames: [], elsewhere: 1 }, "this pod and another pod it's in"],
+    [{ here: false, podNames: ['Launch', 'Plans'], elsewhere: 3 }, "“Launch”, “Plans”, and other pods it's in"],
+  ])('lists the open pods, and never says how many go unnamed: %j', async (pods, list) => {
+    await emitUnsandboxedPodLine({ ...line, refused: true, leaveOnly: true, ...pods });
+    const [, params] = mockQuery.mock.calls[0];
+    expect(params[2]).toBe("Nova didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod "
+      + `it's in is private and invite-only. Open right now: ${list}. Remove Nova there so it can answer in its other pods again.`);
+    expect(JSON.parse(params[3]).elsewhere).toBe(Math.min(pods.elsewhere, 2));
   });
 
   it('says a removed agent is gone, promising nothing, and looks for its own action', async () => {

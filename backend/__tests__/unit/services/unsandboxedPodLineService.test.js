@@ -1,10 +1,12 @@
-// An agent last started without a sandbox answers only in pods that are
-// invite-only, not public and not listed. When a pod stops qualifying, or a
+// An agent last started without a sandbox answers only while every pod it is in
+// is invite-only, not public and not listed. When a pod stops qualifying, or a
 // person @mentions such an agent in a pod that doesn't, the pod says so.
+// A refused message and an added agent: __tests__/service/unsandboxedRefusal.test.js.
 
 const mockFindUserById = jest.fn();
 const mockFindBot = jest.fn();
 const mockFindPod = jest.fn();
+const mockFindPods = jest.fn();
 const mockFindInstalls = jest.fn();
 const mockFindInstall = jest.fn();
 const mockEmit = jest.fn();
@@ -16,6 +18,7 @@ jest.mock('../../../models/User', () => ({
 }));
 jest.mock('../../../models/Pod', () => ({
   findById: (...args) => mockFindPod(...args),
+  find: (...args) => mockFindPods(...args),
 }));
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
@@ -31,7 +34,7 @@ jest.mock('../../../services/agentIdentityService', () => ({
   resolveAgentDisplayLabel: (user, fallback) => user?.botMetadata?.displayName || fallback,
 }));
 
-const chain = (value) => ({ select: () => ({ lean: async () => value }) });
+const chain = (value) => ({ select: () => ({ lean: async () => value, sort: () => ({ lean: async () => value }) }) });
 
 const {
   podQualifiesForUnsandboxed, noteUnsandboxedPodSettingsChange, noteUnsandboxedMention,
@@ -57,7 +60,8 @@ beforeEach(() => {
   mockFindUserById.mockReturnValue(chain({ isBot: false }));
   mockFindBot.mockReturnValue(chain(unconfinedBot));
   mockFindPod.mockReturnValue(chain(OPEN));
-  mockFindInstalls.mockReturnValue(chain([{ agentName: 'codex', instanceId: 'nova' }]));
+  mockFindPods.mockReturnValue(chain([{ _id: 'pod-1', type: 'chat', members: [], ...OPEN }]));
+  mockFindInstalls.mockReturnValue(chain([{ agentName: 'codex', instanceId: 'nova', podId: 'pod-1' }]));
   mockFindInstall.mockReturnValue(chain({ _id: 'inst-1' }));
   mockHasLine.mockResolvedValue(false);
   mockEmit.mockResolvedValue(undefined);
@@ -84,6 +88,7 @@ describe('noteUnsandboxedPodSettingsChange', () => {
     expect(mockHasLine).toHaveBeenCalledWith('pod-1', 'codex:nova', new Date('2026-11-14T00:00:00.000Z'));
     expect(mockEmit.mock.calls[0][0]).toMatchObject({
       podId: 'pod-1', actorUserId: 'bot-1', actorIsBot: true, agentLabel: 'Nova', agentKey: 'codex:nova', messageId: null,
+      refused: false, here: true, elsewhere: 0, podNames: [], leaveOnly: false,
     });
   });
 
@@ -132,6 +137,7 @@ describe('noteUnsandboxedMention', () => {
     ['it is not installed here', () => mockFindInstall.mockReturnValue(chain(null)), {}],
     ['the pod qualifies', () => mockFindPod.mockReturnValue(chain(PRIVATE)), {}],
     ['a line already went out today', () => mockHasLine.mockResolvedValue(true), {}],
+    ['the pod was closed meanwhile', () => mockFindPods.mockReturnValue(chain([{ _id: 'pod-1', ...PRIVATE }])), {}],
   ])('says nothing when %s', async (_why, arrange, override) => {
     arrange();
     expect(await noteUnsandboxedMention({ ...mention, ...override })).toBe(false);

@@ -44,7 +44,10 @@ const { noteNeverConnectedMention, noteOfflineMention, isNeverConnectedAgent } =
   isNeverConnectedAgent: (args: { podId: string; agentName: string; instanceId: string }) => Promise<boolean>;
 };
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { noteUnsandboxedMention } = require('./unsandboxedPodLineService') as {
+const { noteUnsandboxedAgentAdded, noteUnsandboxedMention } = require('./unsandboxedPodLineService') as {
+  noteUnsandboxedAgentAdded: (args: {
+    podId: string; agentUser: unknown; agentName: string; instanceId: string;
+  }) => Promise<boolean>;
   noteUnsandboxedMention: (args: {
     podId: string; agentName: string; instanceId: string; senderId: string;
     messageId: string | null; threadRootId?: string | number | null;
@@ -773,6 +776,7 @@ const autoJoinAgentToPod = async (
   } catch (err) {
     console.warn('[mention-autojoin] system event post failed:', (err as Error).message);
   }
+  void noteUnsandboxedAgentAdded({ podId, agentUser: targetUser, agentName, instanceId });
 
   return true;
 };
