@@ -224,7 +224,7 @@ import {
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
 import {
-  leaveOutAgentFolders, toolTrouble, toolTroubleLine, withCurrentFolder,
+  leaveOutAgentFolders, leftOutLine, toolTrouble, toolTroubleLine, withCurrentFolder,
 } from '../lib/tool-path.js';
 import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import { createTurnUsageReporter } from '../lib/turn-usage.js';
@@ -7540,6 +7540,15 @@ Docs:
       Promise.resolve(adapter.startNotice?.({ unconfined: hostUnconfined || codexUnconfined }))
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
         .catch(() => {});
+      // F878: once at start, which PATH entries this agent's commands run without.
+      Promise.resolve(adapter.restoresProjectPath?.({
+        environment: runEnvironment, unconfined: hostUnconfined || codexUnconfined,
+      }))
+        .catch(() => false)
+        .then((restores) => {
+          const line = leftOutLine(restores ? record.workspacePath : null);
+          if (line) console.log(`${stamp()} [${name}] ${line}`);
+        });
 
       // F706: settles once the server has answered this run's first inbox
       // poll (performRun's onServing), so the run is receiving its messages.

@@ -93,7 +93,7 @@ import { holdWorkspaceRealpath, workspacePinDir } from '../sandbox/workspace-pin
 import { closeHeldPaths, openHeldPath } from '../sandbox/bind-fd.js';
 import { PUBLIC_SANDBOX_MODES, resolvePublicSandboxMode } from '../sandbox/mode.js';
 import { UNSANDBOXED_FLAG } from '../sandbox/host-check.js';
-import { withHomeToolBin } from '../tool-path.js';
+import { projectShellPath, withHomeToolBin } from '../tool-path.js';
 import {
   GUEST_CLAUDE, GUEST_HOME, GUEST_MCP_CONFIG, buildMicrovmRunArgs, checkMicrovmAttach, guestClaudeEnv,
   microvmSeatHome, msbHostEnv, prepareMicrovmHost, probeWhp, startMicrovmTurn, writeMicrovmTurn,
@@ -1508,6 +1508,29 @@ const createMcpConfig = async (mcpServers, ctx = {}) => {
   }
 };
 
+// F878: whether a seat's own shell gets its project's PATH entries back. Only a
+// shell inside the sandbox this computer enforces, and only a seat with a
+// per-turn folder to carry them (createMcpConfig).
+const givesShellProjectPath = ({ environment, env = process.env, platform = process.platform } = {}) => {
+  const sandbox = environment?.sandbox;
+  if (!Array.isArray(environment?.mcp) || !environment.mcp.length) return false;
+  const mode = resolvePublicSandboxMode(sandbox, platform);
+  const jailed = (platform === 'linux' && mode === 'bwrap')
+    || (platform === 'darwin' && sandbox?.trust === 'workspace' && PUBLIC_SANDBOX_MODES.has(mode));
+  if (!jailed) return false;
+  if (sandbox.trust) return workspaceGrants(sandbox).includes('write');
+  // This seat has its owner's whole environment, and keeps a file of their own.
+  return !(env || process.env).CLAUDE_ENV_FILE;
+};
+
+// Claude Code runs this file's text before each command, in the same shell.
+// Claude Code itself and its MCP servers keep the PATH they were started with.
+const writeShellEnv = async (dir, shellPath) => {
+  const file = join(dir, 'shell-env.sh');
+  await writeFile(file, `export PATH='${shellPath.replaceAll("'", "'\\''")}'\n`, { encoding: 'utf8', mode: 0o600 });
+  return file;
+};
+
 // ── argv preparation — environment-aware ────────────────────────────────────
 
 // Claude's installer puts the binary in ~/.local/bin, while launchd/supervisor
@@ -2016,6 +2039,8 @@ export default {
 
   inventory: () => claudeRuntimeInventory({ env: withClaudePath(process.env) }),
 
+  restoresProjectPath: givesShellProjectPath,
+
   // `opts` is a test seam only: `_commandResolution` overrides the Windows
   // resolver's platform/env/fs. Production calls detect() with no argument.
   async detect(opts = {}) {
@@ -2188,6 +2213,7 @@ export default {
     let providerProxy = null;
     // A login seat's gateway, when the host names one: config, not a secret.
     let publicLoginBaseUrl = null;
+    let shellEnvFile = null;
     // F661: a workspace bwrap seat's own CLAUDE_CODE_OAUTH_TOKEN, passed
     // through to the jail's environment and written nowhere.
     let ownLoginToken = null;
@@ -2221,6 +2247,7 @@ export default {
       if (ownLoginToken) Object.assign(env, { CLAUDE_CODE_OAUTH_TOKEN: ownLoginToken });
       return publicLoginBaseUrl ? Object.assign(env, { ANTHROPIC_BASE_URL: publicLoginBaseUrl }) : env;
     };
+    const withShellEnv = (env) => (shellEnvFile ? Object.assign(env, { CLAUDE_ENV_FILE: shellEnvFile }) : env);
     // The values a failure tail or reply must never echo: the seat's own, the
     // per-turn proxy token the child was handed in place of the host key, and
     // the person's own Claude token.
@@ -2422,14 +2449,18 @@ export default {
         });
       }
       if (mcpConfig?.unavailableMcp.length) throw publicMcpUnavailableError(mcpConfig.unavailableMcp);
-      const claudeEnv = withProvider(buildClaudeEnv(
+      if (mcpConfig && givesShellProjectPath({ environment: ctx.environment, env: ctx.env, platform: seatPlatform })) {
+        const shellPath = projectShellPath(withClaudePath(ctx.env).PATH, ctx.cwd);
+        if (shellPath) shellEnvFile = await writeShellEnv(mcpConfig.dir, shellPath);
+      }
+      const claudeEnv = withShellEnv(withProvider(buildClaudeEnv(
         ctx.env,
         publicClaudeState,
         mcpConfig?.expansionEnv,
         mcpConfig?.credential?.path || null,
         publicTrust,
         ctx._platform || process.platform,
-      ));
+      )));
       if ((publicNativeSandbox || publicBwrapSandbox) && ctx.commitAttributionEnv) {
         Object.assign(claudeEnv, ctx.commitAttributionEnv);
       }
@@ -2546,14 +2577,14 @@ export default {
           // keeps the checked realpath and the pin record's deny.
           workspaceRealpath,
           workspacePinDirs,
-          claudeEnv: withProvider(buildClaudeEnv(
+          claudeEnv: withShellEnv(withProvider(buildClaudeEnv(
             ctx.env,
             publicClaudeState,
             mcpConfig?.expansionEnv,
             mcpConfig?.credential?.path || null,
             publicTrust,
             ctx._platform || process.platform,
-          )),
+          ))),
         };
         if ((publicNativeSandbox || publicBwrapSandbox) && ctx.commitAttributionEnv) {
           Object.assign(retryCtx.claudeEnv, ctx.commitAttributionEnv);
