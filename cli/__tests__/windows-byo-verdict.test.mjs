@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 
 import {
   cliHintsFrom, COMMAND_GUARD, commandExitFrom, describeCause, parseRecorderLog,
-  pasteScript, prodInputs, prodOutcome, publishedOutcome, redact, unconfinedNoticeFrom, withCliSpec,
+  pasteScript, prodInputs, prodOutcome, publishedOutcome, readTogether, redact, strangersOn, unconfinedNoticeFrom, withCliSpec,
 } from '../scripts/windows-byo-verdict.mjs';
 
 const CLI_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,6 +54,58 @@ describe('the pasted script', () => {
     // A `$` in the spec is taken literally, not as a replacement pattern.
     expect(withCliSpec(PAGE[2], 'C:\\$&.tgz')).toMatch(/^npx\.cmd -y --package C:\\\$&\.tgz commonly agent run /);
     expect(() => withCliSpec('commonly.cmd agent run x', 'C:\\t.tgz')).toThrow(/not an npx run line/);
+  });
+});
+
+describe('ten long messages waiting together (F873)', () => {
+  const says = Array.from({ length: 10 }, (_, i) => `@win-byo message ${i + 1}: ${'please read all of this 你好 '.repeat(160)}`);
+  // As Claude Code sends a conversation: each turn's prompt is a text of its own.
+  const request = (...prompts) => ({ system: 'x', messages: prompts.map((text) => ({ role: 'user', content: [{ type: 'text', text }] })) });
+  const together = `[Inbox batch: 10 new events]\n\n${says.map((text, i) => `Event ${i + 1}/10\n${text.trim()}`).join('\n\n')}`;
+
+  test('one turn with all ten complete and one reply passes, and says how long it was', () => {
+    expect(readTogether({ says, requests: [{}, request(together)], replies: 1 })).toEqual({ problems: [], characters: together.length });
+    expect(together.length).toBeGreaterThan(32_767);
+  });
+
+  test('ten turns of one message each fail, though the last request carries all ten', () => {
+    const requests = says.map((_, i) => request(...says.slice(0, i + 1)));
+    expect(readTogether({ says, requests, replies: 10 }).problems)
+      .toEqual(['no turn held all 10 messages complete; the most in one was 1', '10 replies came back, not one']);
+  });
+
+  test('one message cut short fails', () => {
+    const cut = together.replace(says[6].trim(), says[6].slice(0, 4000));
+    expect(readTogether({ says, requests: [request(cut)], replies: 1 }).problems)
+      .toEqual(['no turn held all 10 messages complete; the most in one was 9']);
+  });
+
+  test('messages that fit one command prove nothing, and no request at all fails', () => {
+    const short = ['one', 'two'];
+    expect(readTogether({ says: short, requests: [request('one two')], replies: 1 }).problems)
+      .toEqual([expect.stringMatching(/^the turn's 7 characters fit one Windows command/)]);
+    expect(readTogether({ says, requests: [], replies: 0 }).problems).toHaveLength(2);
+  });
+});
+
+describe('who may open the instructions file (F873)', () => {
+  const PERSON = 'S-1-5-21-1111-2222-3333-500';
+  const own = [PERSON, 'Allow S-1-5-18', 'Allow S-1-5-32-544', `Allow ${PERSON}`];
+
+  test('the person, Administrators and SYSTEM are nobody else', () => {
+    expect(strangersOn(`${own.join('\r\n')}\r\n`)).toEqual([]);
+  });
+
+  test.each([
+    ['Guests', 'S-1-5-32-546'], ['Users', 'S-1-5-32-545'], ['Everyone', 'S-1-1-0'], ['another person', 'S-1-5-21-1111-2222-3333-1001'],
+  ])('%s may not', (_, sid) => {
+    expect(strangersOn([...own, `Allow ${sid}`].join('\n'))).toEqual([sid]);
+    expect(strangersOn([...own, `Deny ${sid}`].join('\n'))).toEqual([]);
+  });
+
+  test('rights that could not be read are not a pass', () => {
+    ['', undefined, PERSON, 'Allow S-1-5-18', `${PERSON}\nsomething else`]
+      .forEach((rights) => expect(() => strangersOn(rights)).toThrow(/not a list of rights/));
   });
 });
 

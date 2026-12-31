@@ -92,6 +92,55 @@ export const publishedOutcome = ({ problems = [], commandExit = null, delivered 
   return { fail: all, warn: [] };
 };
 
+// ── a lot to read at once (F873) ───────────────────────────────────────────
+/** The most characters one Windows command line can hold. */
+const WINDOWS_COMMAND_LIMIT = 32_767;
+
+// Every text in a model request, however the tool nests its content.
+const textsIn = (value) => {
+  if (typeof value === 'string') return [value.replace(/\r\n/g, '\n')];
+  return value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : [];
+};
+
+/**
+ * Whether the messages that waited together were read in one turn, all of them
+ * complete, with one reply. One text has to hold them all: after ten separate
+ * turns the last request carries all ten as well, but each in its own text.
+ *
+ * @returns {{ problems: string[], characters: number }} the turn's length, 0 without one
+ */
+export const readTogether = ({ says, requests, replies }) => {
+  const messages = says.map((text) => text.trim());
+  const texts = requests.flatMap(textsIn);
+  const heldBy = (text) => messages.filter((message) => text.includes(message)).length;
+  const characters = Math.max(0, ...texts.filter((text) => heldBy(text) === messages.length).map((text) => text.length));
+  const problems = [];
+  if (!characters) {
+    problems.push(`no turn held all ${messages.length} messages complete; the most in one was ${Math.max(0, ...texts.map(heldBy))}`);
+  } else if (characters <= WINDOWS_COMMAND_LIMIT) {
+    problems.push(`the turn's ${characters} characters fit one Windows command, so it proves nothing`);
+  }
+  if (replies !== 1) problems.push(`${replies} replies came back, not one`);
+  return { problems, characters };
+};
+
+const ADMINISTRATORS = 'S-1-5-32-544';
+const SYSTEM = 'S-1-5-18';
+
+/**
+ * Who may open a file besides the person, Administrators and SYSTEM. Reads the
+ * person's SID on the first line, then `Allow <SID>` or `Deny <SID>` a line: by
+ * SID, because Windows translates the names. Throws when it can't tell.
+ */
+export const strangersOn = (rights) => {
+  const [person, ...rules] = String(rights || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!/^S-1-5-21-/.test(person) || !rules.length || rules.some((rule) => !/^(Allow|Deny) S-1-[\d-]+$/.test(rule))) {
+    throw new Error(`not a list of rights: ${JSON.stringify(rights)}`);
+  }
+  return rules.filter((rule) => rule.startsWith('Allow ')).map((rule) => rule.slice('Allow '.length))
+    .filter((sid) => ![person, ADMINISTRATORS, SYSTEM].includes(sid));
+};
+
 // ── the prod walk (target=prod) ───────────────────────────────────────────
 // The page's lines against the live API with a real model. A person in the
 // pod posts the @mention; the walk reads the pod with the agent's own token

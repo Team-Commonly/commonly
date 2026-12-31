@@ -21,6 +21,7 @@ import { join } from 'path';
 
 import claude from '../src/lib/adapters/claude.js';
 import codex from '../src/lib/adapters/codex.js';
+import { strangersOn } from './windows-byo-verdict.mjs';
 
 if (process.platform !== 'win32' || !process.env.CI) {
   console.error('windows-long-prompt-check: runs on Windows, in CI only (it writes Claude Code managed settings).');
@@ -35,6 +36,14 @@ const check = (label, ok, detail = '') => {
   if (!ok) failed = true;
 };
 const folders = () => readdirSync(tmpdir()).filter((name) => INSTRUCTIONS.test(name));
+// Plain .NET calls: under the workflow's pwsh 7, Windows PowerShell can't load the
+// module Get-Acl lives in (windows-byo-smoke.mjs, windowsPowerShellEnv).
+const RIGHTS = '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; '
+  + '[IO.File]::GetAccessControl($env:READ_RIGHTS_OF).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) '
+  + '| ForEach-Object { "$($_.AccessControlType) $($_.IdentityReference.Value)" }';
+const rightsOf = (file) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', RIGHTS], {
+  encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true, timeout: 60_000, env: { ...process.env, READ_RIGHTS_OF: file },
+}).stdout;
 
 // ── the stand-in model: Messages for Claude Code, Responses for Codex ──────
 let received = [];
@@ -85,7 +94,7 @@ const server = createServer(async (req, res) => {
     received.push(body);
     // The turn is running, so its instructions file is there to be looked at.
     const folder = folders().find((name) => name.includes(`-${process.pid}-`));
-    if (folder) rights = spawnSync('icacls', [join(tmpdir(), folder, 'instructions.md')], { encoding: 'utf8' }).stdout;
+    if (folder && !rights) rights = rightsOf(join(tmpdir(), folder, 'instructions.md'));
     events(res, pathname.endsWith('/responses') ? responsesAnswer() : messagesAnswer(body.model));
     return;
   }
@@ -176,9 +185,9 @@ for (const [name, adapter, ctx] of seats) {
   } else check(`${name}, the same conversation again`, false, 'no turn left a conversation to go on with');
 }
 
-console.log(`rights on the instructions file while a turn ran:\n${rights}`);
-check('only the person, Administrators and SYSTEM may open the instructions file', Boolean(rights)
-  && !/Everyone|Authenticated Users|BUILTIN\\Users|\bUsers:/i.test(rights));
+console.log(`the person, then the rights on the instructions file while a turn ran:\n${rights}`);
+const strangers = strangersOn(rights);
+check('only the person, Administrators and SYSTEM may open the instructions file', !strangers.length, strangers.join(', '));
 check('no instructions file is left', folders().length === 0 && !existsSync(left), folders().join(', '));
 
 server.close();

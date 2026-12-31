@@ -248,7 +248,7 @@ theirs still gets the prompt as an argument, which hasn't been measured there. A
   (`cli/scripts/windows-byo-verdict.mjs`). Dispatched on main once #3437 merged, both legs passed,
   the published one on `@commonlyai/cli` 0.1.243 (2026-11-04, run 41921620690).
 - **Long messages (`byo-windows.yml`, F873):** one leg of that walk has ten @mentions of about 4,000
-  characters waiting. `cli/scripts/windows-long-prompt-check.mjs` hands the real Claude Code and Codex
+  characters waiting, and passes only when one turn held all ten complete and got one reply. `cli/scripts/windows-long-prompt-check.mjs` hands the real Claude Code and Codex
   20,000, 41,000 and 120,000 characters, with quotes, `%PATH%`, Chinese and emoji, and compares what
   reached the model with what the CLI was given. It also checks who may open the instructions file and
   that none is left. The job runs weekly too, on the newest release of both tools.

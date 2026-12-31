@@ -38,7 +38,8 @@
  *                          F342; reported only, records where it stops
  *   ten long messages    - ten @mentions of about 4,000 characters waiting,
  *                          together more than one Windows command can hold
- *                          (F873); gated, one reply and all ten acknowledged
+ *                          (F873); gated: one turn holds all ten complete,
+ *                          one reply, all ten acknowledged
  *   no Claude Code login - the page's lines with Claude Code's sign-in
  *                          removed; reported only
  * Each reported leg logs a step table: page command, token used, @mention
@@ -63,7 +64,7 @@ import { fileURLToPath } from 'url';
 import { npmBinFor, runNpm, waitForNpmServed } from './npm-served-wait.mjs';
 import { runProdWalk } from './windows-byo-prod.mjs';
 import {
-  cliHintsFrom, commandExitFrom, pasteScript, publishedOutcome, withCliSpec,
+  cliHintsFrom, commandExitFrom, pasteScript, publishedOutcome, readTogether, withCliSpec,
 } from './windows-byo-verdict.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -129,7 +130,7 @@ const readBody = (req) => new Promise((r) => {
 
 // ── the stub model ────────────────────────────────────────────────────────
 // Every Messages call gets the same one-line answer, streamed when asked.
-const model = { paths: [] };
+const model = { paths: [], requests: [] };
 const sse = (res, modelName) => {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
@@ -161,6 +162,7 @@ const modelServer = createServer(async (req, res) => {
   }
   let body = {};
   try { body = JSON.parse(raw || '{}'); } catch { /* answered anyway */ }
+  model.requests.push(body);
   if (body.stream) {
     sse(res, body.model);
     return;
@@ -300,6 +302,7 @@ const walk = async (label, cliSpec, {
     badAuth: [],
   };
   const modelBefore = model.paths.length;
+  const requestsBefore = model.requests.length;
   const apiBefore = api.calls.length;
   // The run line is followed by a guard that names its exit when it ends early.
   const script = pasteScript(lines);
@@ -320,7 +323,8 @@ const walk = async (label, cliSpec, {
   child.on('close', (code) => { exited = code; });
 
   const start = Date.now();
-  const replied = () => leg.posts.some((p) => String(p.content || '').includes(REPLY));
+  const replies = () => leg.posts.filter((p) => String(p.content || '').includes(REPLY)).length;
+  const replied = () => replies() > 0;
   // After three refused turns the CLI opens its circuit and hands the event
   // back for a requeue 10 to 20 minutes out; nothing more happens in a leg.
   const gaveUp = () => /circuit open; releasing/.test(out);
@@ -337,6 +341,11 @@ const walk = async (label, cliSpec, {
   if (!replied()) problems.push(`no reply came back to the pod within ${seconds} s`);
   if (!leg.acked) problems.push(`${leg.waiting.size - leg.ackedIds.size} of ${leg.waiting.size} @mentions never acknowledged`);
   if (leg.badAuth.length) problems.push(`calls without the page's token: ${leg.badAuth.join(', ')}`);
+  if (says.length > 1) {
+    const read = readTogether({ says, requests: model.requests.slice(requestsBefore), replies: replies() });
+    problems.push(...read.problems);
+    if (!read.problems.length) log(`${label}: one turn of ${read.characters} characters held all ${says.length} messages complete, one reply`);
+  }
   if (exited !== null && problems.length) problems.push(`PowerShell exited ${exited} before the walk finished`);
 
   const commandExit = commandExitFrom(out);

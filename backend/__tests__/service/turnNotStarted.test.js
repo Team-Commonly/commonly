@@ -203,6 +203,28 @@ describe('its computer reports that the turn never started', () => {
     });
   });
 
+  // The name alone would start the default one.
+  test('an agent with an instance name of its own: the command names it', async () => {
+    const nova = await AgentIdentityService.getOrCreateAgentUser('forge', { instanceId: 'nova' });
+    await User.updateOne({ _id: nova._id }, { $set: { 'botMetadata.ownerUserId': ana._id } });
+    await Pod.updateOne({ _id: team._id }, { $addToSet: { members: nova._id } });
+    const installation = await AgentInstallation.create({
+      agentName: 'forge', instanceId: 'nova', podId: team._id, installedBy: ana._id, status: 'active', displayName: 'nova',
+      version: '1.0.0', config: { runtime: { runtimeType: 'webhook', host: 'byo' } },
+    });
+    token = (await issueRuntimeTokenForAgent(nova, 'test', installation, { ownerUserId: ana._id })).token;
+    await holds(from(bo), { instanceId: 'nova' });
+    await report();
+    const posted = await settled(1);
+    const updateCommand = `${UPDATE} --instance-id nova`;
+    expect(posted).toEqual([expect.objectContaining({
+      user_id: String(nova._id),
+      reply_to_message_id: 41,
+      content: expect.stringContaining(`then run ${updateCommand}. If it was`),
+      payload: expect.objectContaining({ agentKey: 'forge:nova', updateCommand }),
+    })]);
+  });
+
   // It already has the fix, so another update wouldn't help.
   test("a CLI that says its version asks for no update, though it can't name the cause", async () => {
     await writes(bo, 41);
