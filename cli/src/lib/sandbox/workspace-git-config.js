@@ -34,6 +34,8 @@ import { spawnSync } from 'child_process';
 import { existsSync, readdirSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
 
+import { gitLaunch } from '../windows-command.js';
+
 // Keys whose value names a program git may run, or another file whose keys it
 // would then read. Matched on the key as git prints it: section and key lower
 // case, subsection as written. Bare-boolean keys are in BOOLEAN_KEYS below.
@@ -262,12 +264,13 @@ export const execFileRun = (file, argv, options) => new Promise((done) => {
  */
 export const codeRunningGitSetup = (workspace, { run = spawnSync, env = process.env } = {}) => {
   const { findings, steps } = runInspection(workspace, env);
+  const git = gitLaunch(env);
   let next = steps.next();
   while (!next.done) {
     const { cwd, env: callEnv, argv } = next.value;
-    next = steps.next(run('git', argv, {
+    next = steps.next(git ? run(git.command, [...git.args, ...argv], {
       cwd, env: callEnv, encoding: 'utf8', timeout: GIT_CALL_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT,
-    }));
+    }) : { status: null, error: Object.assign(new Error('git is not on PATH'), { code: 'ENOENT' }) });
   }
   return findings;
 };

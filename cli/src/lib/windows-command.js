@@ -371,6 +371,12 @@ export const resolveLaunch = (command, args, deps = {}) => {
 };
 
 /**
+ * How git is started, `{ command, args }`: on Windows by its full path, as the
+ * tools are; by name elsewhere. Null when it isn't on PATH there.
+ */
+export const gitLaunch = (env, deps = {}) => resolveWindowsCommand('git', { ...deps, env });
+
+/**
  * A stdio MCP server's argv as the runtime (Claude Code, Codex) should launch
  * it. Those runtimes spawn the server themselves, with no shell, so on Windows
  * the default `npx -y @commonlyai/mcp@latest` would hit the same `npx.cmd`
