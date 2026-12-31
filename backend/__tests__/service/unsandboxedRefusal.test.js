@@ -16,10 +16,13 @@ const path = require('path');
 const { newDb } = require('pg-mem');
 
 const pg = newDb();
+// The line's own ids start above the messages the tests write (WRITTEN).
+pg.public.none('CREATE SEQUENCE message_ids START WITH 1000');
 pg.public.none(`CREATE TABLE messages (
-  id SERIAL PRIMARY KEY, pod_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY DEFAULT nextval('message_ids'), pod_id TEXT NOT NULL, user_id TEXT NOT NULL,
   content TEXT NOT NULL, message_type TEXT NOT NULL DEFAULT 'text', payload JSONB,
-  thread_root_id INTEGER, reply_to_message_id INTEGER, top_level_answer BOOLEAN,
+  thread_root_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  reply_to_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, top_level_answer BOOLEAN,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`);
 ['0036_agent_installers.sql', '0044_agent_install_pods.sql', '0052_agent_wake_limits.sql'].forEach((file) => {
@@ -53,6 +56,8 @@ const PRIVATE = { joinPolicy: 'invite-only', publicRead: false, communityListed:
 const WHY = "forge didn't answer. It has no sandbox on its owner's computer, so it answers only while every pod it's in "
   + 'is private and invite-only.';
 const FIX = 'There, set “Who can join” to “Invite-only” or remove forge, then ask again.';
+// The messages people wrote here, which the line points at.
+const WRITTEN = [41, 42, 43, 44, 51, 60, 61, 70, 71, 81];
 jest.setTimeout(60000);
 
 let app;
@@ -139,7 +144,10 @@ beforeEach(async () => {
   await put(forge, chat);
   tokens.forge = (await issueRuntimeTokenForAgent(forge, 'test', installation, { ownerUserId: ana._id })).token;
   await Promise.all([AgentEvent.deleteMany({}), Message.deleteMany({})]);
+  await mockPool.query("DELETE FROM messages WHERE message_type = 'system'");
   await mockPool.query('DELETE FROM messages');
+  await mockPool.query(`INSERT INTO messages (id, pod_id, user_id, content) VALUES ${
+    WRITTEN.map((id) => `(${id}, '${team._id}', '${bo._id}', 'x')`).join(', ')}`);
 });
 
 describe('its computer refuses what a person wrote', () => {
@@ -203,6 +211,14 @@ describe('its computer refuses what a person wrote', () => {
     await refuse(from(bo), {}, { outcome: 'no_action', reason: 'unconfined-pod-not-private' });
     expect((await lines()).map((line) => line.content)).toEqual([`${WHY} Open right now: this pod. ${FIX}`]);
   });
+});
+
+test('they deleted the message before the report: no line, and the report is still taken', async () => {
+  await mockPool.query('DELETE FROM messages WHERE id = 41');
+  await refuse(from(bo, '41'));
+  expect(await lines()).toHaveLength(0);
+  await refuse(from(bo, '42'));
+  expect(await lines()).toEqual([expect.objectContaining({ reply_to_message_id: 42 })]);
 });
 
 describe('which pods the line says are open', () => {
@@ -347,6 +363,12 @@ describe('such an agent is added to an open pod', () => {
     const [line] = await waitForLine();
     expect(line.pod_id).toBe(String(square._id));
     expect(line.content).toBe(`${MAY} Open right now: this pod and another pod it's in. Remove forge there so it can answer in its other pods.`);
+  });
+
+  test('but asking for a pod it is already in adds nobody, so nothing is said', async () => {
+    expect((await askForPod('Launch')).status).toBe(200);
+    await settle();
+    expect(await lines()).toHaveLength(0);
   });
 
   test('by the sweep that puts it in the pods it opened', async () => {

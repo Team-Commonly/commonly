@@ -41,6 +41,7 @@ const {
 } = require('../../../services/unsandboxedPodLineService');
 
 const NOW = new Date('2026-11-14T20:00:00.000Z');
+const POD = '6a00000000000000000000b1';
 const PRIVATE = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
 const OPEN = { publicRead: false, communityListed: false, joinPolicy: 'open' };
 const unconfinedBot = {
@@ -52,7 +53,7 @@ const unconfinedBot = {
   },
 };
 const mention = {
-  podId: 'pod-1', agentName: 'codex', instanceId: 'nova', senderId: 'human-1', messageId: '555', threadRootId: null, now: NOW,
+  podId: POD, agentName: 'codex', instanceId: 'nova', senderId: 'human-1', messageId: '555', threadRootId: null, now: NOW,
 };
 
 beforeEach(() => {
@@ -60,8 +61,8 @@ beforeEach(() => {
   mockFindUserById.mockReturnValue(chain({ isBot: false }));
   mockFindBot.mockReturnValue(chain(unconfinedBot));
   mockFindPod.mockReturnValue(chain(OPEN));
-  mockFindPods.mockReturnValue(chain([{ _id: 'pod-1', type: 'chat', members: [], ...OPEN }]));
-  mockFindInstalls.mockReturnValue(chain([{ agentName: 'codex', instanceId: 'nova', podId: 'pod-1' }]));
+  mockFindPods.mockReturnValue(chain([{ _id: POD, type: 'chat', members: [], ...OPEN }]));
+  mockFindInstalls.mockReturnValue(chain([{ agentName: 'codex', instanceId: 'nova', podId: POD }]));
   mockFindInstall.mockReturnValue(chain({ _id: 'inst-1' }));
   mockHasLine.mockResolvedValue(false);
   mockEmit.mockResolvedValue(undefined);
@@ -81,40 +82,40 @@ describe('podQualifiesForUnsandboxed', () => {
 
 describe('noteUnsandboxedPodSettingsChange', () => {
   it('posts one line per unsandboxed agent once the pod stops qualifying', async () => {
-    expect(await noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW })).toBe(1);
+    expect(await noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW })).toBe(1);
     expect(mockFindBot.mock.calls[0][0]).toMatchObject({
       isBot: true, 'botMetadata.agentName': 'codex', 'botMetadata.instanceId': 'nova', 'botMetadata.hostUnconfined': true,
     });
-    expect(mockHasLine).toHaveBeenCalledWith('pod-1', 'codex:nova', new Date('2026-11-14T00:00:00.000Z'));
+    expect(mockHasLine).toHaveBeenCalledWith(POD, 'codex:nova', new Date('2026-11-14T00:00:00.000Z'));
     expect(mockEmit.mock.calls[0][0]).toMatchObject({
-      podId: 'pod-1', actorUserId: 'bot-1', actorIsBot: true, agentLabel: 'Nova', agentKey: 'codex:nova', messageId: null,
+      podId: POD, actorUserId: 'bot-1', actorIsBot: true, agentLabel: 'Nova', agentKey: 'codex:nova', messageId: null,
       refused: false, here: true, elsewhere: 0, podNames: [], leaveOnly: false,
     });
   });
 
   it('says nothing while the pod still qualifies', async () => {
     mockFindPod.mockReturnValue(chain(PRIVATE));
-    expect(await noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW })).toBe(0);
+    expect(await noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW })).toBe(0);
     expect(mockFindInstalls).not.toHaveBeenCalled();
     expect(mockEmit).not.toHaveBeenCalled();
   });
 
   it('skips agents that were not started without a sandbox', async () => {
     mockFindBot.mockReturnValue(chain(null));
-    expect(await noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW })).toBe(0);
+    expect(await noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW })).toBe(0);
     expect(mockEmit).not.toHaveBeenCalled();
   });
 
   it('says it once a day, however often the owner toggles', async () => {
     mockHasLine.mockResolvedValue(true);
-    expect(await noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW })).toBe(0);
+    expect(await noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW })).toBe(0);
     expect(mockEmit).not.toHaveBeenCalled();
   });
 
   it('reads only active installs, and a missing instance is default', async () => {
     mockFindInstalls.mockReturnValue(chain([{ agentName: 'codex' }]));
-    await noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW });
-    expect(mockFindInstalls.mock.calls[0][0]).toEqual({ podId: 'pod-1', status: 'active' });
+    await noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW });
+    expect(mockFindInstalls.mock.calls[0][0]).toEqual({ podId: POD, status: 'active' });
     expect(mockFindBot.mock.calls[0][0]).toMatchObject({ 'botMetadata.instanceId': 'default' });
   });
 });
@@ -123,10 +124,10 @@ describe('noteUnsandboxedMention', () => {
   it('replies once to a person who mentions it in a pod that does not qualify', async () => {
     expect(await noteUnsandboxedMention(mention)).toBe(true);
     expect(mockEmit.mock.calls[0][0]).toMatchObject({
-      podId: 'pod-1', agentKey: 'codex:nova', messageId: '555', threadRootId: null,
+      podId: POD, agentKey: 'codex:nova', messageId: '555', threadRootId: null,
     });
     expect(mockFindInstall.mock.calls[0][0]).toEqual({
-      podId: 'pod-1', agentName: 'codex', instanceId: 'nova', status: 'active',
+      podId: POD, agentName: 'codex', instanceId: 'nova', status: 'active',
     });
   });
 
@@ -137,7 +138,7 @@ describe('noteUnsandboxedMention', () => {
     ['it is not installed here', () => mockFindInstall.mockReturnValue(chain(null)), {}],
     ['the pod qualifies', () => mockFindPod.mockReturnValue(chain(PRIVATE)), {}],
     ['a line already went out today', () => mockHasLine.mockResolvedValue(true), {}],
-    ['the pod was closed meanwhile', () => mockFindPods.mockReturnValue(chain([{ _id: 'pod-1', ...PRIVATE }])), {}],
+    ['the pod was closed meanwhile', () => mockFindPods.mockReturnValue(chain([{ _id: POD, ...PRIVATE }])), {}],
   ])('says nothing when %s', async (_why, arrange, override) => {
     arrange();
     expect(await noteUnsandboxedMention({ ...mention, ...override })).toBe(false);
@@ -176,7 +177,7 @@ describe('two notices at once for the same agent in the same pod', () => {
 
   it('a settings change and a mention together post one line', async () => {
     await Promise.all([
-      noteUnsandboxedPodSettingsChange({ podId: 'pod-1', now: NOW }),
+      noteUnsandboxedPodSettingsChange({ podId: POD, now: NOW }),
       noteUnsandboxedMention(mention),
     ]);
     expect(mockEmit).toHaveBeenCalledTimes(1);
@@ -189,7 +190,7 @@ describe('two notices at once for the same agent in the same pod', () => {
     await Promise.all([
       noteUnsandboxedMention(mention),
       noteUnsandboxedMention({ ...mention, instanceId: 'vega' }),
-      noteUnsandboxedMention({ ...mention, podId: 'pod-2' }),
+      noteUnsandboxedMention({ ...mention, podId: '6a00000000000000000000b2' }),
     ]);
     expect(mockEmit).toHaveBeenCalledTimes(3);
   });

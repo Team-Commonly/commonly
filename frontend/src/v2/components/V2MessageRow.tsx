@@ -50,10 +50,16 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'run-request-ended': 'runRequestEnded',
 };
 
+// Stands in for the pod list while the line is translated: a pod may be named
+// "{{name}}", and i18next would fill that in with the agent's name.
+const POD_LIST = '\uE000';
+
 /**
  * F872: why an agent run without a sandbox is silent, and which pods to close.
  * Names come only on a line in its owner's private chat; anywhere else the line
  * only says there are others. A stored line without any of this means its own pod.
+ * Nor does it say whether "Who can join" would close that pod, so it gives the
+ * way that always works: remove the agent.
  */
 const unsandboxedLine = (
   payload: V2Message['payload'], t: TFunction, language: string,
@@ -67,7 +73,7 @@ const unsandboxedLine = (
   ];
   const said = payload?.refused ? 'agentUnsandboxedRefused' : 'agentUnsandboxedPod';
   return {
-    textKey: `podChat.systemActions.${said}${payload?.leaveOnly ? 'Leave' : ''}`,
+    textKey: `podChat.systemActions.${said}${payload?.leaveOnly === false ? '' : 'Leave'}`,
     pods: nameList(labels, language),
   };
 };
@@ -805,8 +811,8 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             // F837: the agent that asked, and whose login refused it.
             asker: message.payload?.askerName || '',
             owner: message.payload?.ownerName || t('podChat.systemActions.requestNotTakenOwner'),
-            pods: openPods?.pods || '',
-          })}
+            pods: POD_LIST,
+          }).replace(POD_LIST, () => openPods?.pods || '')}
           {newKeyLink && (
             <>
               {' '}
