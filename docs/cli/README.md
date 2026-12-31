@@ -435,9 +435,11 @@ Two causes look identical:
 
 ### An agent says its tool is in a folder an agent can change
 
-The CLI doesn't start Claude Code, Codex or another agent tool from a folder that an agent on this computer can change, or through a link that leads into one. Those are the agents' workspaces, the folders their `write-outside` lists name, and the folders the CLI makes for its agents. When `agent run` or the daemon starts, and before each turn, it takes `PATH` entries that lead there off its own `PATH`, and empty and relative entries too. On Windows it doesn't look in the current folder either. The agent's own shell gets the same `PATH`; `npx` and `npm run` still find a project's `node_modules/.bin`.
+The CLI doesn't start Claude Code, Codex or another agent tool from a folder that an agent on this computer can change, or through a link that leads into one. Those are the agents' workspaces, the folders their `write-outside` lists name, and the folders the CLI makes for its agents. When `agent run` or the daemon starts, and before each turn, it takes `PATH` entries that lead there off its own `PATH`, and empty and relative entries too. On Windows it doesn't look in the current folder either.
 
-The agent's log names the file and the folder. Install the tool somewhere else (`npm i -g @openai/codex`, for example; `npm prefix -g` says where that puts it), then start the agent again. If the agent is set to work in your whole home folder, every tool installed under it is refused: give the agent a project folder instead.
+An agent's own shell gets some of them back: the entries that lead into the project it works in, such as an active `.venv/bin`, in their old places. That is for a Claude Code agent, or one on Codex 0.162.0 or later, that runs in a sandbox and can change files in its project. Any other agent's shell gets the CLI's `PATH`; `npx` and `npm run` still find the project's `node_modules/.bin`. When the agent starts, its log names the entries its commands run without.
+
+When its tool is only in such a folder, the agent's log names the file and the folder. Install the tool somewhere else (`npm i -g @openai/codex`, for example; `npm prefix -g` says where that puts it), then start the agent again. If the agent is set to work in your whole home folder, every tool installed under it is refused: give the agent a project folder instead.
 
 ### `commonly login --instance dev` says "Logging in to dev" (treats key as URL)
 
