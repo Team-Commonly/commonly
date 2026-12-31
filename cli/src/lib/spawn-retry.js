@@ -162,11 +162,24 @@ export const GATEWAY_BUDGET_RE = /Budget has been exceeded!|crossed budget/;
 // to `error.providerCode`, which isn't read here because it can come from a
 // tool's JSON. That refusal stays RATE_LIMIT and probes in 60 seconds.
 const QUOTA_RE = /(?:quota|usage limit|session limit|weekly limit|credit balance|credit_balance_exhausted|out of credits|billing|insufficient[_ -]?quota|resource exhausted|spending limit)/i;
-const QUOTA_POSSESSIVE_RE = /you'?ve (?:hit|reached) your (?!rate[ -]?limit)(?:[^.\n]|\.(?=\d)){0,40}?limit/i;
+const QUOTA_POSSESSIVE_RE = /you['’]?ve (?:hit|reached) your (?!rate[ -]?limit)((?:[^.\n]|\.(?=\d)){0,40}?)limit/i;
 // The status code is not a throttle wording: "429: You've reached your Fable 5
 // limit" is an exhausted allowance that a provider reports as HTTP 429.
 const THROTTLE_WORDING_RE = /(?:rate[ -]?limit|\brate_limit_(?:exceeded|error)\b|too many requests|overloaded|capacity)/i;
 const RATE_LIMIT_RE = /(?:rate[ -]?limit|\brate_limit_(?:exceeded|error)\b|too many requests|\b429\b|overloaded|capacity)/i;
+// Providers also send these two codes with an exhausted allowance: Anthropic's
+// 429 body has "type":"rate_limit_error" beside "You've reached your Fable 5
+// limit". A limit that names a model is that allowance, so there the code is not
+// a throttle wording. "Your API limit" names none and stays a throttle. The
+// models are a list, since "API v2" and an org id also look like a name with a
+// version. One that isn't listed gets the short wait when a code is beside it.
+const RATE_LIMIT_CODE_RE = /\brate_limit_(?:exceeded|error)\b/i;
+const MODEL_NAME_RE = /\b(?:(?:opus|sonnet|haiku|fable)\b|o\d|(?:gpt|claude|codex|gemini|grok|llama|qwen|deepseek|mistral|kimi|glm)[ -]?[a-z]*[ -]?\d)/i;
+// A model's limit can be a throttle too: one counted per minute, in requests or
+// tokens, or set by a tier, or one the provider says is over within seconds.
+const THROTTLE_LIMIT_RE = /\brate|\b(?:[io]?[rt]p[smd]|requests?|tokens?|concurren\w+|tier|level|per[ -](?:second|minute))\b/i;
+const THROTTLE_AFTER_RE = /\b(?:\d[\d,.]*k? (?:requests|tokens)|[io]?[rt]p[smd]|per[ -](?:second|minute)|in (?:\d+m)?\d[\d.]* ?(?:ms|s|secs?|seconds?))\b/i;
+const THROTTLE_AFTER_CHARS = 120;
 const CONFIGURATION_RE = /(?:ENOENT|command not found|not on PATH|login required|not logged in|invalid api key|authentication failed|unauthori[sz]ed|forbidden|\b40[13]\b)/i;
 // The zone is an IANA name: Area/Location (America/Port-au-Prince, Etc/GMT+5)
 // or a bare UTC/GMT, as a CI box or container seat reports. An unknown name
@@ -190,6 +203,20 @@ const errorText = (error) => [
   .filter(Boolean)
   .map(String)
   .join('\n');
+
+// A used-up allowance of a named model, reported with a rate-limit code.
+export const modelLimitBesideRateCode = (text) => {
+  if (!RATE_LIMIT_CODE_RE.test(text)) return false;
+  const said = QUOTA_POSSESSIVE_RE.exec(text);
+  if (!said || !MODEL_NAME_RE.test(said[1]) || THROTTLE_LIMIT_RE.test(said[1])) return false;
+  const end = said.index + said[0].length;
+  return !THROTTLE_AFTER_RE.test(text.slice(end, end + THROTTLE_AFTER_CHARS));
+};
+
+// "You've hit/reached your ... limit" as a used-up allowance, not a throttle.
+const saysAllowanceUsedUp = (text) => QUOTA_POSSESSIVE_RE.test(text) && !THROTTLE_WORDING_RE.test(
+  modelLimitBesideRateCode(text) ? text.replace(new RegExp(RATE_LIMIT_CODE_RE, 'gi'), '') : text,
+);
 
 export const classifySpawnFailure = (error) => {
   const text = errorText(error);
@@ -225,12 +252,11 @@ export const classifySpawnFailure = (error) => {
   // IMMEDIATELY after "your" — so "you've hit your API rate limit" walked past
   // it into the 15-minute circuit, where main correctly gives the 60-second
   // rate-limit probe (gate on #2491; it was a regression, not a gap).
-  // A throttle wording anywhere in the text therefore wins over the shape.
+  // A throttle wording anywhere in the text therefore wins over the shape, except
+  // a bare rate-limit code beside a limit that names a model.
   // QUOTA_RE is still tested first, so an explicit quota word keeps QUOTA even
   // when the same message also mentions rate limits.
-  if (QUOTA_POSSESSIVE_RE.test(text) && !THROTTLE_WORDING_RE.test(text)) {
-    return SPAWN_FAILURE_CLASS.QUOTA;
-  }
+  if (saysAllowanceUsedUp(text)) return SPAWN_FAILURE_CLASS.QUOTA;
   if (error?.status === 429 || RATE_LIMIT_RE.test(text)) {
     return SPAWN_FAILURE_CLASS.RATE_LIMIT;
   }

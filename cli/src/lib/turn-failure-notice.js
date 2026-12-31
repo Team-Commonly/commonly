@@ -20,7 +20,9 @@
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
-import { classifySpawnFailure, GATEWAY_BUDGET_RE, SPAWN_FAILURE_CLASS } from './spawn-retry.js';
+import {
+  classifySpawnFailure, GATEWAY_BUDGET_RE, modelLimitBesideRateCode, SPAWN_FAILURE_CLASS,
+} from './spawn-retry.js';
 import { modelUnavailableFailure } from './model-unavailable.js';
 import { failureMessage } from './provider-text.js';
 
@@ -171,6 +173,13 @@ const OUT_OF_ALLOWANCE_WORDINGS = [
   ownWording(String.raw`Credit balance (?:is )?too low(?: ·| \||\n|$)`),
 ];
 
+// A model's limit with a rate-limit code beside it: the sentence, the code and
+// then the sentence, or a compact body from Anthropic or OpenAI. A failed turn's
+// stderr can quote any of them, so it opens where the vendors' wordings do.
+const MODEL_LIMIT_WORDINGS = [
+  ownWording(String.raw`(?:rate_limit_(?:exceeded|error): |\{"type":"error","error":\{"type":"rate_limit_error","message":"|\{"error":\{"message":")?You['’]?ve (?:hit|reached) your [^"\n]{0,40}?limit`),
+];
+
 const AGAIN = 'After that, send your message again if I still haven’t answered.';
 
 export const LOGIN_NOTICE = 'I can’t answer right now: the key or login on the computer I run on isn’t working. '
@@ -267,7 +276,8 @@ export const cantAnswerNotice = (error) => {
   // `signInRefused` is the goose adapter's, set from Goose's own error alone.
   if (error?.signInRefused === true || matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
   if (matches(WONT_START_WORDINGS, text)) return { cause: 'wont-start', text: WONT_START_NOTICE };
-  if (classifySpawnFailure(error) === SPAWN_FAILURE_CLASS.QUOTA && matches(OUT_OF_ALLOWANCE_WORDINGS, text)) {
+  const allowanceWordings = modelLimitBesideRateCode(text) ? MODEL_LIMIT_WORDINGS : OUT_OF_ALLOWANCE_WORDINGS;
+  if (classifySpawnFailure(error) === SPAWN_FAILURE_CLASS.QUOTA && matches(allowanceWordings, text)) {
     return { cause: 'out-of-allowance', text: OUT_OF_ALLOWANCE_NOTICE };
   }
   return null;
