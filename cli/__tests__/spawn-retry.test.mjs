@@ -219,11 +219,69 @@ describe('spawn retry policy', () => {
     'rate_limit_exceeded',
     'rate_limit_error',
     "You've hit your API limit (rate_limit_exceeded)",
+    "You've hit your API limit (rate_limit_error)",
   ])('a provider throttle without an HTTP status opens the circuit: %s', (message) => {
     const error = adapterFailure('codex turn failed', message, { exitCode: 1 });
     expect(spawnRetryPolicy({ error, consecutiveFailures: 1, intervalMs: 5000 })).toMatchObject({
       failureClass: SPAWN_FAILURE_CLASS.RATE_LIMIT, circuitOpen: true, delayMs: 60000,
     });
+  });
+
+  // The same codes beside a limit that names a model: the allowance is used up,
+  // so a probe a minute later can't be answered.
+  const MODEL_LIMIT_BODY = 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error",'
+    + '"message":"You\'ve reached your Fable 5 limit"}}';
+  test.each([
+    ['in the body', MODEL_LIMIT_BODY],
+    ['in a body broken off before its end', MODEL_LIMIT_BODY.slice(0, -3)],
+    ['in front of the sentence', "rate_limit_error: You've reached your Fable 5 limit"],
+    ['after the sentence', "You've reached your Haiku 4.5 limit (rate_limit_error)"],
+    ['the other code', "You've hit your gpt-5.4-mini limit (rate_limit_exceeded)"],
+    ['a model with no version', "You've reached your Opus limit (rate_limit_error)"],
+    ['a curly apostrophe', 'You’ve reached your Fable 5 limit (rate_limit_error)'],
+    ['a reset hours away', "You've reached your Fable 5 limit. Try again in 3 hours (rate_limit_error)"],
+    ['a quota code beside it', 'insufficient_quota (rate_limit_exceeded)'],
+    ['a weekly limit beside it', "You've hit your weekly limit (rate_limit_error)"],
+  ])('a used-up allowance waits the long cooldown with a rate-limit code beside it: %s', (_where, message) => {
+    const error = adapterFailure('claude', message, { exitCode: 1 });
+    expect(spawnRetryPolicy({ error, consecutiveFailures: 1, intervalMs: 5000 })).toMatchObject({
+      failureClass: SPAWN_FAILURE_CLASS.QUOTA, circuitOpen: true, delayMs: SPAWN_RETRY_MAX_MS,
+    });
+  });
+
+  test.each([
+    "You've reached your gpt-5 TPM limit (rate_limit_exceeded)",
+    "You've hit your Fable 5 requests per minute limit (rate_limit_error)",
+    "You've reached your gpt-5 limit of 500 requests per minute (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Please try again in 20s (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Please try again in 1m30.5s (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Retry after 20 seconds (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Please wait 20s (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Try again in 1 minute (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Try again in 5 minutes (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Try again in a few seconds (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit. Retry-After: 20 (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit of 10 concurrent requests (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit of 30,000 input tokens per min (rate_limit_exceeded)",
+    "You've reached your gpt-5 limit for tier 1 (rate_limit_exceeded)",
+    "You've reached your gpt-5 tier 1 limit (rate_limit_exceeded)",
+    "You've reached your gpt-5 token limit (rate_limit_exceeded)",
+    "You've reached your gpt-5 request limit (rate_limit_exceeded)",
+    "You've reached your gpt-5 concurrency limit (rate_limit_exceeded)",
+    "You've hit your gpt-5 per-minute limit (rate_limit_exceeded)",
+    "You've hit your Sonnet 4.5 ITPM limit (rate_limit_error)",
+    "You've hit your API v2 limit (rate_limit_exceeded)",
+    "You've hit your org-7f3 limit (rate_limit_exceeded)",
+    "You've hit your tier 1 limit (rate_limit_exceeded)",
+    "You've hit your 50 RPM limit (rate_limit_exceeded)",
+    "You've hit your gpt-5 rate_limit_exceeded",
+    "Too many requests: you've reached your Fable 5 limit (rate_limit_error)",
+  ])('a throttle stays a throttle, a model name or number in it included: %s', (message) => {
+    expect(classifySpawnFailure(new Error(message))).toBe(SPAWN_FAILURE_CLASS.RATE_LIMIT);
+  });
+
+  test('a longer identifier is not one of the codes', () => {
+    expect(classifySpawnFailure(new Error('rate_limit_exceeded_x'))).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
   });
 
   test('rate-limit probes widen instead of polling once a minute forever', () => {
