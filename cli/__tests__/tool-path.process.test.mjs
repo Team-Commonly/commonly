@@ -17,6 +17,8 @@ import http from 'http';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
+import { commonlyMcpServer } from '../src/lib/default-environment.js';
+
 const posixTest = process.platform === 'win32' ? test.skip : test;
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js');
 
@@ -25,7 +27,7 @@ let stub;
 beforeEach(() => {
   // Under /tmp: macOS caps the daemon's socket path near 104 bytes.
   root = realpathSync(mkdtempSync('/tmp/cl-'));
-  for (const dir of ['home', 'bin', 'work']) mkdirSync(join(root, dir));
+  for (const dir of ['home', 'bin', 'work', 'tmp']) mkdirSync(join(root, dir));
   // A Linux runner may have no bubblewrap, and a first run checks for it. No
   // turn starts here, so a stand-in that answers the check is enough.
   if (process.platform === 'linux') script(join(root, 'bin', 'bwrap'), 'exit 0');
@@ -33,7 +35,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (stub) await new Promise((done) => stub.server.close(done));
   stub = null;
-  rmSync(root, { recursive: true, force: true });
+  // Retried: a try to prepare tools may still be ending in there.
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const script = (file, body) => {
@@ -83,12 +86,13 @@ const startStub = async ({ events = [] } = {}) => {
   stub = { seen, server, url: `http://127.0.0.1:${server.address().port}` };
 };
 
-// Runs until it exits, or until `until()` holds (then it is stopped).
+// Runs until it exits, or until `until(its output)` holds (then it is stopped).
 const run = (args, { path, until = () => false, env = {} }) => new Promise((done) => {
   const child = spawn(process.execPath, [CLI, ...args], {
     cwd: join(root, 'work'),
     env: {
       HOME: join(root, 'home'),
+      TMPDIR: join(root, 'tmp'),
       PATH: [...path, join(root, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
       NO_UPDATE_NOTIFIER: '1',
       COMMONLY_NO_UPDATE_CHECK: '1',
@@ -98,7 +102,7 @@ const run = (args, { path, until = () => false, env = {} }) => new Promise((done
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
-  const watch = setInterval(() => { if (until()) child.kill('SIGKILL'); }, 100);
+  const watch = setInterval(() => { if (until(out)) child.kill('SIGKILL'); }, 100);
   const guard = setTimeout(() => child.kill('SIGKILL'), 40_000);
   child.on('close', (code) => { clearInterval(watch); clearTimeout(guard); done({ code, out }); });
 });
@@ -177,6 +181,66 @@ describe('an agent already saved on this computer', () => {
     expect(out).toContain('Give the agent a project folder instead, then start it again.');
   }, 60_000);
 
+  // A Codex that starts Commonly's tools with the command it is given, then
+  // answers. Its turn leaves the mark `turn`. The folder it is in.
+  const fakeCodex = () => {
+    const file = script(join(root, 'home', '.npm-global', 'bin', 'codex'), '');
+    writeFileSync(file, `#!${process.execPath}
+const { spawnSync } = require('child_process');
+const { writeFileSync } = require('fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) console.log('codex-cli 0.162.1');
+if (args.includes('exec')) {
+  writeFileSync(${JSON.stringify(join(root, 'turn'))}, '');
+  const setting = (name) => JSON.parse(args.find((arg) => arg.startsWith('mcp_servers.commonly.' + name + '=')).replace(/^[^=]*=/, ''));
+  spawnSync(setting('command'), setting('args'), { stdio: 'ignore' });
+  writeFileSync(args[args.indexOf('-o') + 1], 'Yes, I am here.');
+  console.log('{"type":"turn.completed"}');
+}
+`);
+    return dirname(file);
+  };
+  // F877. A private Codex agent with Commonly's tools and one message waiting.
+  const runCodex = async ({ entries = [], until }) => {
+    await startStub({ events: [mention] });
+    save({
+      agentName: 'helper',
+      adapter: 'codex',
+      workspacePath: join(root, 'work'),
+      environment: { model: 'test-model', mcp: [commonlyMcpServer()] },
+    });
+    return run(['agent', 'run', 'helper'], {
+      path: [...entries, fakeCodex()],
+      until,
+      env: { OPENAI_API_KEY: 'sk-fake-f877-not-a-key', COMMONLY_MCP_HOME: join(root, 'tools') },
+    });
+  };
+
+  posixTest('a private Codex agent doesn\'t start a turn while its tools can\'t be prepared', async () => {
+    // No network: neither of these reaches the registry.
+    for (const name of ['npm', 'npx']) script(join(root, 'bin', name), 'exit 1');
+    const refused = 'has no host-prepared build ready, so the model was not run and nothing was posted';
+    const { out } = await runCodex({ until: (text) => text.includes(refused) || started('turn') });
+    expect(started('turn')).toBe(false);
+    expect(out).toContain('could not prepare Commonly\'s tools yet (registry-unavailable); the first turn will try again');
+    expect(out).toContain(refused);
+  }, 60_000);
+
+  posixTest('with its tools prepared it answers, and they run on the Node the CLI finds for them', async () => {
+    const copy = join(root, 'tools', '0.3.13', 'node_modules', '@commonlyai', 'mcp');
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'package.json'), JSON.stringify({
+      name: '@commonlyai/mcp', version: '0.3.13', bin: { 'commonly-mcp': 'index.js' },
+    }));
+    writeFileSync(join(copy, 'index.js'), `require('fs').writeFileSync(${JSON.stringify(join(root, 'prepared'))}, '');`);
+    writeFileSync(join(root, 'tools', 'current'), '0.3.13\n');
+    writeFileSync(join(root, 'tools', '.warm.lock'), 'warming\n');
+    const inside = fakeTool(join(root, 'work', 'node_modules', '.bin', 'node'), 'inside', process.version);
+    const { out } = await runCodex({ entries: [dirname(inside)], until: () => posts().length > 0 });
+    if (!posts().includes('Yes, I am here.')) throw new Error(`the pod was told: ${posts()}\n${out}`);
+    expect({ prepared: started('prepared'), inside: started('inside') }).toEqual({ prepared: true, inside: false });
+  }, 60_000);
+
   // F878. Its log's lines about PATH, over a start and two polls for messages.
   const pathLines = async (record, entries) => {
     await startStub();
@@ -185,7 +249,7 @@ describe('an agent already saved on this computer', () => {
     const { out } = await run(['agent', 'run', 'helper'], {
       path: [...entries, dirname(outside)],
       until: () => asked('/api/agents/runtime/events').length > 1,
-      env: { ANTHROPIC_API_KEY: 'sk-ant-fake-f878-not-a-key' },
+      env: { ANTHROPIC_API_KEY: 'sk-ant-fake-f878-not-a-key', OPENAI_API_KEY: 'sk-fake-f877-not-a-key' },
     });
     if (!polled()) throw new Error(`it never waited for a message:\n${out}`);
     return out.split('\n').filter((line) => line.includes('PATH entries this agent runs without'))
@@ -210,6 +274,14 @@ describe('an agent already saved on this computer', () => {
       mcp: [{ name: 'notes', transport: 'stdio', command: [process.execPath, join(root, 'notes.mjs')] }],
     };
     expect(await pathLines({ environment }, [venv(), 'node_modules/.bin'])).toEqual(['node_modules/.bin.']);
+  }, 60_000);
+
+  posixTest('names its project\'s own entries only when its shell runs without them, also in the folder it gets when none is saved', async () => {
+    fakeCodex();
+    const own = join(root, 'tmp', 'commonly-agents', 'helper', 'node_modules', '.bin');
+    mkdirSync(own, { recursive: true });
+    const record = { adapter: 'codex', workspacePath: null, environment: { model: 'test-model' } };
+    expect(await pathLines(record, [own, 'node_modules/.bin'])).toEqual(['node_modules/.bin.']);
   }, 60_000);
 
   posixTest('says nothing about a PATH it has whole', async () => {

@@ -373,7 +373,7 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
         home, publicSeat: true, spawnImpl, warn, childPath: '/tmp/warm-child.mjs',
       })).toBeNull();
       expect(calls).toHaveLength(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this public turn'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this turn'));
       // A pinned declaration is also a package runner; it must not bypass the
       // public-seat rule simply because the shared home planner leaves it alone.
       expect(prepareMcpSpawn(['npx', '-y', '@commonlyai/mcp@0.3.13'], {
@@ -383,6 +383,23 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
       process.chdir(priorCwd);
       rmSync(workspace, { recursive: true, force: true });
     }
+  });
+
+  // F877: a private Codex agent.
+  test('a seat that runs only prepared tools waits for them; any other server starts as declared', () => {
+    const home = makeHome();
+    const { calls, spawnImpl } = warmSpy();
+    const warn = jest.fn();
+    const options = { home, preparedOnly: true, spawnImpl, warn, childPath: '/tmp/warm-child.mjs' };
+    expect(prepareMcpSpawn(SHIPPED_COMMAND, options)).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unavailable for this turn'));
+    for (const declared of [['npx', '-y', '@commonlyai/mcp@0.3.13'], ['npx', '-y', 'some-other-server'], ['notes-server']]) {
+      expect(prepareMcpSpawn(declared, options)).toEqual(declared);
+    }
+    const bin = installVersion(home, '0.3.13');
+    pointAt(home, '0.3.13');
+    expect(prepareMcpSpawn(SHIPPED_COMMAND, options)).toEqual(['node', bin]);
   });
 
   test('a public warm seat still executes the selected bin', () => {
@@ -427,10 +444,11 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
     expect(selectedMcpWithholdsTools(['npx', '-y', '@commonlyai/mcp@latest'], home)).toBe(false);
   });
 
-  test('a failed home read cannot return a cold package runner to a public seat', () => {
+  test('a failed home read cannot return a cold package runner to a seat that runs only prepared tools', () => {
     const home = makeHome();
     const readFile = () => { throw new Error('unreadable home'); };
     expect(prepareMcpSpawn(SHIPPED_COMMAND, { home, publicSeat: true, readFile })).toBeNull();
+    expect(prepareMcpSpawn(SHIPPED_COMMAND, { home, preparedOnly: true, readFile })).toBeNull();
     expect(prepareMcpSpawn(SHIPPED_COMMAND, { home, publicSeat: false, readFile }))
       .toEqual(SHIPPED_COMMAND);
   });
@@ -994,6 +1012,23 @@ describe('the spawn claims the version it is about to run', () => {
     expect(warn.mock.calls[0][0]).toMatch(/EEXIST/);
     expect(warn.mock.calls[0][0]).toMatch(/prune could delete/);
   });
+
+  test.each([['public', { publicSeat: true }], ['prepared-only', { preparedOnly: true }]])(
+    'a %s seat gets no command then, and one line that says why', (_kind, seat) => {
+      const home = makeHome();
+      installVersion(home, '0.3.13');
+      pointAt(home, '0.3.13');
+      writeFileSync(join(home, '0.3.13', '.inuse'), '');
+      const warn = jest.fn();
+
+      expect(prepareMcpSpawn(SHIPPED_COMMAND, {
+        home, warn, now: Date.now(), spawnImpl: () => ({ unref: () => {} }), ...seat,
+      })).toBeNull();
+      expect(warn.mock.calls.map(([line]) => line)).toEqual([
+        expect.stringMatching(/cannot claim .*0\.3\.13.*EEXIST.*unavailable for this turn, because a prune could delete/),
+      ]);
+    },
+  );
 
   test('positive control: a usable marker dir takes the home path and warns about nothing', () => {
     // Without this the arm above would also pass if the spawn ALWAYS fell back to

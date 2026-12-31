@@ -237,7 +237,7 @@ describe('codex adapter on Windows', () => {
     await codex.spawn('hi', {
       environment: { model: 'test-model', mcp: [COMMONLY_MCP()] },
       sessionId: null, _spawnImpl: impl, runtimeToken: 'cm_agent_test', instanceUrl: 'https://api.example.test',
-      _codexVersion: '0.162.1',
+      _codexVersion: '0.162.1', hostUnconfined: true,
       _commandResolution: { platform: 'linux' },
     });
     expect(calls[0].cmd).toBe('codex');

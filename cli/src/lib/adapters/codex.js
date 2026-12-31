@@ -243,7 +243,7 @@ const buildMcpOverrideArgs = (mcpServers, ctx = {}) => {
     // rewrite is before `substitutePlaceholders` because it introduces no
     // placeholder: it is a path this host resolved.
     const spawnCommand = prepareMcpSpawn(server.command, {
-      apiUrl: ctx.instanceUrl, publicSeat: ctx.publicSeat,
+      apiUrl: ctx.instanceUrl, publicSeat: ctx.publicSeat, preparedOnly: ctx.privateProfile,
     });
     if (!spawnCommand) {
       unavailableMcp.push(server.name);
@@ -930,6 +930,13 @@ const commitHookReadPaths = (commitAttributionEnv) => {
     : [];
   return { commitHooksPath, originalHookPaths };
 };
+
+// F387: only a cloud-codex pod sets the perimeter env
+// (sandbox/codex-perimeter.js), and only the operator's own opt-in makes a run
+// unconfined. Every other private seat runs under the private permission profile.
+const runsPrivateProfile = ({ sandbox, env = process.env, unconfined = false }) => (
+  sandbox?.trust !== 'public' && !codexTrustedPerimeter(env) && !unconfined
+);
 
 // F878: whether a seat's own shell gets its project's PATH entries back. Only a
 // shell inside Codex's sandbox that can write in the project, and from the
@@ -2621,6 +2628,12 @@ const codexAdapter = {
     return { found: version, required: PUBLIC_CODEX_MIN_VERSION };
   },
 
+  // F877: whether this agent's turns run Commonly's tools only from the build
+  // prepared on this computer. A confined trust says so itself (mcp-first-run.js).
+  needsPreparedTools({ environment, env = process.env, unconfined = false } = {}) {
+    return runsPrivateProfile({ sandbox: normalizeSandboxTrust(environment?.sandbox), env, unconfined });
+  },
+
   async restoresProjectPath({
     environment, env = process.env, unconfined = false, platform = process.platform, ...opts
   } = {}) {
@@ -2629,7 +2642,7 @@ const codexAdapter = {
     const publicSandboxMode = sandbox?.trust === 'public' ? sandbox.mode ?? 'workspace' : null;
     return givesShellProjectPath({
       publicSandboxMode,
-      privateProfile: publicSandboxMode === null && !codexTrustedPerimeter(env),
+      privateProfile: runsPrivateProfile({ sandbox, env }),
       version: await readCodexVersion(opts, env),
       platform,
     });
@@ -2796,6 +2809,11 @@ const codexAdapter = {
           ...(workspaceGit ? [workspaceGit] : []),
         ];
       }
+      const trustedContainerPerimeter = codexTrustedPerimeter(ctx.env || process.env);
+      const operatorUnconfined = ctx.hostUnconfined === true;
+      const privateProfile = runsPrivateProfile({
+        sandbox, env: ctx.env || process.env, unconfined: operatorUnconfined,
+      });
       // F460: a public seat's MCP servers name their ready files here; codex
       // starts them outside the seat's permission profile, beside the credential.
       const readyFileDir = sandbox?.trust === 'public' && credential ? join(dir, 'mcp-ready') : null;
@@ -2807,6 +2825,7 @@ const codexAdapter = {
         readyFileDir,
         readyFiles,
         publicSeat: sandbox?.trust === 'public',
+        privateProfile,
         ownerWoken: ctx.ownerWoken,
         handBackGuarded: ctx.handBackGuarded,
         commandResolution: { env: ctx.env || process.env, ...ctx._commandResolution },
@@ -2851,13 +2870,6 @@ const codexAdapter = {
           if (routeNames.has(name.toUpperCase())) delete childEnv[name];
         }
       }
-      // F387: only a cloud-codex pod sets the perimeter env
-      // (sandbox/codex-perimeter.js), and only the operator's own opt-in
-      // sets hostUnconfined. Every other private seat runs under the private
-      // permission profile.
-      const trustedContainerPerimeter = codexTrustedPerimeter(ctx.env || process.env);
-      const operatorUnconfined = ctx.hostUnconfined === true;
-      const privateProfile = publicSandboxMode === null && !trustedContainerPerimeter && !operatorUnconfined;
       // Before the public home is prepared, so a refused seat changes nothing.
       // A private profile uses the same permission keys, tested to the same bar.
       let codexVersion = null;

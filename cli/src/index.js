@@ -25,6 +25,7 @@ import { registerDoctor } from './commands/doctor.js';
 import { registerMcp } from './commands/mcp.js';
 import { registerTask } from './commands/task.js';
 import { CLI } from './lib/cli-hint.js';
+import { searchPathOnly } from './lib/tool-path.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(__dirname, '../package.json'), 'utf8'));
@@ -96,4 +97,5 @@ either a saved key name ("dev", "local", "default") or a full URL.
 Docs: https://github.com/Team-Commonly/commonly/blob/main/docs/cli/README.md
 `);
 
+searchPathOnly();
 program.parse(process.argv);
