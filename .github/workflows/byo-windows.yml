@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [short-20s, short-2min, short-5min, last-try, one-by-one]
+        scenario: [single-20s, single-5min, single-known, single-ten]
     steps:
       - uses: actions/checkout@v4
         with:

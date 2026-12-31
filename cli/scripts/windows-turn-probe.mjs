@@ -214,10 +214,13 @@ const enqueue = (name, chars, attempts = 0) => {
   });
   note(`WRITTEN ${name} (${content.length} characters, ${attempts} attempts used)`);
 };
+// The rule being tried: once a turn never started (Windows, over at once, no
+// code at all), the server hands this agent one message at a time.
+let oneAtATime = false;
 const claimPage = (query) => {
   const only = (query.get('onlyIds') || '').split(',').filter(Boolean);
   const pending = queue.filter((r) => r.status === 'pending' && (!only.length || only.includes(r._id)));
-  const events = pending.slice(0, Number(query.get('limit')) || 20).map((row) => {
+  const events = pending.slice(0, oneAtATime ? 1 : (Number(query.get('limit')) || 20)).map((row) => {
     Object.assign(row, {
       status: 'delivered', attempts: row.attempts + 1, deliveredAt: Date.now(), deliveryId: randomBytes(16).toString('hex'), silent: false,
     });
@@ -337,6 +340,11 @@ const apiServer = createServer(async (req, res) => {
     const { outcome, reason, failure } = JSON.parse(raw || '{}');
     note(`REPORT ${outcome} reason=${reason} ${JSON.stringify(failure || null)}`);
     if (outcome === 'failed' && !firstFailureAt) firstFailureAt = Date.now();
+    if (scenario.single && !oneAtATime && outcome === 'failed' && reason === null && failure?.platform === 'win32'
+      && failure.exitCode === null && failure.status === null && failure.providerCode === null && failure.ms < 1000) {
+      oneAtATime = true;
+      note('ONE AT A TIME from here');
+    }
     json(res, { recorded: true });
     return;
   }
@@ -378,7 +386,17 @@ const SCENARIOS = {
   // One at a time: a long one alone, then the next.
   'one-by-one': { old: [], then: [{ after: 0, name: 'one-1', chars: 4708 }, { after: 90, name: 'one-2', chars: 4708 }] },
 };
+// The same, with the server handing out one message at a time after a turn
+// that never started.
+Object.assign(SCENARIOS, {
+  'single-20s': { ...SCENARIOS['short-20s'], single: true },
+  'single-5min': { ...SCENARIOS['short-5min'], single: true },
+  // Four with two tries used, and the server knows of the failure already.
+  'single-known': { old: REAL_SIZES.slice(1), attempts: 2, known: true, single: true, then: [] },
+  'single-ten': { old: Array(10).fill(4000), single: true, then: [] },
+});
 const scenario = SCENARIOS[process.env.PROBE_SCENARIO];
+if (scenario?.known) oneAtATime = true;
 if (!scenario) { console.error(`no scenario ${process.env.PROBE_SCENARIO}`); process.exit(1); }
 const lines = pageConnectSnippet({ os: 'windows', apiUrl: API, token: TOKEN, agentName: AGENT, adapter: 'claude' }).split('\n');
 lines[2] = withCliSpec(lines[2], process.env.COMMONLY_BYO_TREE_TARBALL);
