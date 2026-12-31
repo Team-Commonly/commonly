@@ -1,6 +1,6 @@
 /**
  * F873. A Bring your own agent whose turn ended before its model ran. On Windows
- * a whole command is at most 32,767 characters, and the CLI passes what the agent
+ * a whole command is at most 32,767 characters, and older CLIs pass what the agent
  * should read inside it: a few long messages waiting together are over that, so
  * the agent's tool never starts. The agent keeps polling, so it reads as
  * connected, and the person sees nothing.
@@ -20,6 +20,7 @@ import {
   emitTurnGivenUpLine, emitTurnNotStartedLine, hasTurnGivenUpLineSince, hasTurnNotStartedLineSince,
 } from './systemActionLineService';
 import { oneAtATime, personsMessages, startOfUtcDay } from './unsandboxedPodLineService';
+import { windowsAgentRunCommand } from './cliNpxCommand';
 import { describeError } from '../utils/safeErrorLog';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -61,8 +62,8 @@ const lineOf = (agent: AgentRow, agentName: string, podId: string, beside: Besid
 });
 
 /** Posts the line when this report says so and a person is waiting. Never throws: the report already stands. */
-export async function noteTurnNotStarted({ agentUserId, report, now = new Date() }: {
-  agentUserId: unknown; report: Report; now?: Date;
+export async function noteTurnNotStarted({ agentUserId, report, olderCli, now = new Date() }: {
+  agentUserId: unknown; report: Report; olderCli: boolean; now?: Date;
 }): Promise<boolean> {
   if (!turnNeverStarted(report)) return false;
   try {
@@ -82,9 +83,14 @@ export async function noteTurnNotStarted({ agentUserId, report, now = new Date()
     const [newest] = (await personsMessages(held)).sort((a, b) => Number(b.messageId) - Number(a.messageId));
     if (!newest) return false;
     const line = lineOf(agent, agentName, podId, newest);
+    // Updating helps only a CLI from before long text left the command line. Such a
+    // CLI can't name the cause either, and only an agent started by hand on Windows
+    // sends that report.
+    const tooLong = report.reason === PROMPT_TOO_LONG;
+    const updateCommand = olderCli && !tooLong ? windowsAgentRunCommand(agentName, agent.botMetadata?.instanceId) : null;
     return await oneAtATime(`${podId}|${line.agentKey}`, async () => {
       if (await hasTurnNotStartedLineSince(podId, line.agentKey, startOfUtcDay(now))) return false;
-      await emitTurnNotStartedLine({ ...line, tooLong: report.reason === PROMPT_TOO_LONG });
+      await emitTurnNotStartedLine({ ...line, tooLong, updateCommand });
       return true;
     });
   } catch (err) {

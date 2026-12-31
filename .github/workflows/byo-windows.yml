@@ -19,8 +19,15 @@ name: Bring your own on Windows
 # reaches the gateway through a provider in its Windows system config
 # (%ProgramData%\OpenAI\Codex\config.toml), since a public seat skips the
 # user's config.toml and Codex ignores OPENAI_BASE_URL.
+#
+# windows-long-prompt-check.mjs hands the real Claude Code and Codex more text
+# than one Windows command can hold and checks that the model got all of it
+# (F873). Weekly too: both tools release often, and what they read from
+# standard input is theirs to change.
 
 on:
+  schedule:
+    - cron: '17 9 * * 1'
   pull_request:
     paths:
       - 'cli/src/**'
@@ -29,6 +36,7 @@ on:
       - 'packages/seats/**'
       - 'packages/provider-proxy/**'
       - 'cli/scripts/windows-byo-smoke.mjs'
+      - 'cli/scripts/windows-long-prompt-check.mjs'
       - 'cli/scripts/npm-served-wait.mjs'
       - 'cli/scripts/windows-byo-verdict.mjs'
       - 'cli/scripts/windows-byo-prod.mjs'
@@ -66,7 +74,7 @@ on:
         options: [published, tree]
         default: published
       codex_version:
-        description: 'prod, adapter=codex: the codex-cli version to install (walk the one a person gets from npm today)'
+        description: 'the codex-cli version to install (walk the one a person gets from npm today)'
         type: string
         default: '0.169.0'
 
@@ -81,7 +89,7 @@ concurrency:
 jobs:
   byo:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 52
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,18 +97,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      # The same Claude Code the other real-Claude smokes pin.
+      # The same Claude Code the other real-Claude smokes pin; the weekly run
+      # takes the newest, which is what a person gets.
       - name: Install Claude Code
-        run: npm i -g @anthropic-ai/claude-code@2.1.318
-      # Codex at the version the dispatch names, checked as a plain x.y.z
-      # before it reaches the shell.
+        run: npm i -g "@anthropic-ai/claude-code@${{ github.event_name == 'schedule' && 'latest' || '2.1.318' }}"
+      # Codex at the version the dispatch names (weekly: the newest), checked
+      # as a plain x.y.z before it reaches the shell.
       - name: Install Codex
-        if: inputs.target == 'prod' && inputs.adapter == 'codex'
+        if: inputs.target != 'prod' || inputs.adapter == 'codex'
         shell: bash
         env:
-          CODEX_VERSION: ${{ inputs.codex_version || '0.169.0' }}
+          CODEX_VERSION: ${{ inputs.codex_version || (github.event_name != 'schedule' && '0.169.0') || '' }}
         run: |
           set -euo pipefail
+          CODEX_VERSION="${CODEX_VERSION:-$(npm view @openai/codex version)}"
           [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "codex_version must be x.y.z"; exit 1; }
           npm i -g "@openai/codex@$CODEX_VERSION"
           codex --version
@@ -115,7 +125,7 @@ jobs:
           tgz=$(npm pack --silent --pack-destination "$RUNNER_TEMP" | tail -n 1)
           echo "tarball=$RUNNER_TEMP\\$tgz" >> "$GITHUB_OUTPUT"
       - name: Walk the page's Windows lines
-        # The npm wait is capped at 4 min; this keeps a hang that outlives the cap inside the 40-minute job.
+        # The npm wait is capped at 4 min; this keeps a hang that outlives the cap inside the job.
         timeout-minutes: 34
         env:
           COMMONLY_BYO_TREE_TARBALL: ${{ steps.pack.outputs.tarball }}
@@ -137,3 +147,7 @@ jobs:
             if ($value) { Write-Output "::add-mask::$value" }
           }
           node cli/scripts/windows-byo-smoke.mjs
+      - name: Long messages reach the real Claude Code and Codex whole
+        if: ${{ !cancelled() && inputs.target != 'prod' }}
+        timeout-minutes: 12
+        run: node cli/scripts/windows-long-prompt-check.mjs

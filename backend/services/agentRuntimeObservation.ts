@@ -63,10 +63,11 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
     // F873: known before this answers, so the next poll gets one message.
     const agentUserId = target.bot._id;
     await noteTurnNeverStarted(agentUserId, now);
-    // Then tell the person who wrote, off the runner's path as above.
+    // Then tell the person who wrote, off the runner's path as above. This report
+    // has no failure facts, so it counts only when the CLI names the cause.
     Promise.resolve()
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      .then(() => require('./turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body }))
+      .then(() => require('./turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body, olderCli: false }))
       .catch((error: Error) => console.warn('[turn-not-started] notice failed:', error.message));
   }
   return res.json({ recorded: true });

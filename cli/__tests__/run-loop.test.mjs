@@ -355,7 +355,7 @@ describe('performRun', () => {
     const settled = observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'settled');
     expect(settled).toHaveLength(1);
     const turnReports = [...mockPost.mock.calls, ...observe.mock.calls]
-      .filter(([url]) => url === '/api/agents/runtime/turn-report');
+      .filter(([url]) => url.startsWith('/api/agents/runtime/turn-report'));
     expect(turnReports).toEqual([]);
   });
 

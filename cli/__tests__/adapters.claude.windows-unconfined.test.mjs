@@ -5,6 +5,7 @@
 // `hostUnconfined` on the spawn context; the environment never carries it.
 import { jest } from '@jest/globals';
 import { EventEmitter } from 'events';
+import { readFileSync } from 'fs';
 
 import { currentJsShim, fakeFs } from './fixtures/windows-shims.cjs';
 
@@ -26,7 +27,9 @@ const windows = () => ({
 const recorder = () => {
   const calls = [];
   const impl = (cmd, args, opts) => {
-    calls.push({ cmd, args, opts });
+    // F873: the instructions are in a file, which goes with the turn.
+    const file = args[args.indexOf('--append-system-prompt-file') + 1];
+    calls.push({ cmd, args, opts, instructions: args.includes('--append-system-prompt-file') ? readFileSync(file, 'utf8') : '' });
     const proc = new EventEmitter();
     proc.stdout = new EventEmitter();
     proc.stderr = new EventEmitter();
@@ -122,8 +125,7 @@ describe('claude on native Windows with the user\'s --unsandboxed', () => {
       environment: { model: 'test-model', sandbox: { trust: 'workspace', allow: ['write'] } },
     });
     await run;
-    const { args } = calls[0];
-    const text = args[args.indexOf('--append-system-prompt') + 1] || '';
+    const text = calls[0].instructions;
     expect(text).toContain('You can read and edit the files in your working folder. You cannot run shell commands.');
     expect(text).not.toContain('run shell commands there');
     expect(text).not.toContain('.git');

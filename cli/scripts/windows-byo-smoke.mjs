@@ -36,6 +36,9 @@
  *                          must reach a reply, as "this tree" must
  *   scripts blocked, bare - the same with bare npx, as the page read before
  *                          F342; reported only, records where it stops
+ *   ten long messages    - ten @mentions of about 4,000 characters waiting,
+ *                          together more than one Windows command can hold
+ *                          (F873); gated, one reply and all ten acknowledged
  *   no Claude Code login - the page's lines with Claude Code's sign-in
  *                          removed; reported only
  * Each reported leg logs a step table: page command, token used, @mention
@@ -229,12 +232,12 @@ const apiServer = createServer(async (req, res) => {
     if (leg && !leg.delivered) {
       leg.delivered = true;
       json(res, {
-        events: [{
-          _id: leg.eventId,
+        events: [...leg.waiting].map(([eventId, content]) => ({
+          _id: eventId,
           type: 'chat.mention',
           podId: POD,
-          payload: { content: `@${AGENT} say hello from Windows`, userId: OWNER, senderIsHuman: true },
-        }],
+          payload: { content, userId: OWNER, senderIsHuman: true },
+        })),
       });
       return;
     }
@@ -256,8 +259,10 @@ const apiServer = createServer(async (req, res) => {
     json(res, { success: true, message: { _id: `m-${Date.now()}`, content: body.content } });
     return;
   }
-  if (req.method === 'POST' && leg && pathname === `/api/agents/runtime/events/${leg.eventId}/ack`) {
-    leg.acked = true;
+  const acked = /^\/api\/agents\/runtime\/events\/([^/]+)\/ack$/.exec(pathname)?.[1];
+  if (req.method === 'POST' && leg?.waiting.has(acked)) {
+    leg.ackedIds.add(acked);
+    leg.acked = leg.ackedIds.size === leg.waiting.size;
     json(res, { success: true });
     return;
   }
@@ -271,7 +276,10 @@ const killTree = (pid) => spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)
 const counts = (list) => Object.entries(list.reduce((acc, p) => ({ ...acc, [p]: (acc[p] || 0) + 1 }), {}))
   .map(([p, n]) => `${p} x${n}`).join('\n  ');
 
-const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, freshShell = false } = {}) => {
+const HELLO = [`@${AGENT} say hello from Windows`];
+const walk = async (label, cliSpec, {
+  bare = false, timeoutMs = LEG_TIMEOUT_MS, freshShell = false, says = HELLO,
+} = {}) => {
   const lines = pageConnectSnippet({ os: 'windows', apiUrl: API, token: TOKEN, agentName: AGENT, adapter: 'claude' })
     .split('\n');
   if (lines.length !== 3 || !/^npx\.cmd -y \S+ agent run /.test(lines[2])) {
@@ -283,7 +291,14 @@ const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, 
   // The line as the page read before F342: bare npx, which resolves to the .ps1 shim.
   if (bare) lines[2] = lines[2].replace(/^npx\.cmd /, 'npx ');
   const profile = mkdtempSync(join(tmpdir(), 'byo-profile-'));
-  leg = { eventId: `evt-${label.replace(/\W+/g, '-')}`, delivered: false, acked: false, posts: [], badAuth: [] };
+  leg = {
+    waiting: new Map(says.map((content, i) => [`evt-${label.replace(/\W+/g, '-')}-${i + 1}`, content])),
+    ackedIds: new Set(),
+    delivered: false,
+    acked: false,
+    posts: [],
+    badAuth: [],
+  };
   const modelBefore = model.paths.length;
   const apiBefore = api.calls.length;
   // The run line is followed by a guard that names its exit when it ends early.
@@ -320,7 +335,7 @@ const walk = async (label, cliSpec, { bare = false, timeoutMs = LEG_TIMEOUT_MS, 
   if (!leg.delivered) problems.push('the agent never polled for its @mention');
   else if (model.paths.length === modelBefore) problems.push('Claude Code never reached the model');
   if (!replied()) problems.push(`no reply came back to the pod within ${seconds} s`);
-  if (!leg.acked) problems.push('the @mention was never acknowledged');
+  if (!leg.acked) problems.push(`${leg.waiting.size - leg.ackedIds.size} of ${leg.waiting.size} @mentions never acknowledged`);
   if (leg.badAuth.length) problems.push(`calls without the page's token: ${leg.badAuth.join(', ')}`);
   if (exited !== null && problems.length) problems.push(`PowerShell exited ${exited} before the walk finished`);
 
@@ -440,6 +455,10 @@ if (tarball) {
     log(`scripts blocked: the CLI's printed commands:\n  ${hints.shim.map((line) => line.trim()).join('\n  ') || '(none)'}`);
     hints.problems.forEach((problem) => fail(`scripts blocked: ${problem}`));
   }
+  // Gated: more waiting text than one Windows command can hold (F873).
+  const says = Array.from({ length: 10 }, (_, i) => `@${AGENT} message ${i + 1}: ${'please read all of this 你好 '.repeat(160)}`);
+  publishedOutcome(await walk('ten long messages', tarball, { says })).fail
+    .forEach((problem) => fail(`ten long messages: ${problem}`));
   // Reported: the bare lines on the same policy, to show where they stop.
   const bare = await withRestrictedPolicy(() => walk('scripts blocked, bare', tarball, { bare: true, timeoutMs: REPORT_LEG_TIMEOUT_MS, freshShell: true }));
   if (bare.skipped) console.log(`::warning::scripts blocked, bare: ${bare.skipped}`);

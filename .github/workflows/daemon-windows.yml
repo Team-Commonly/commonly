@@ -67,6 +67,7 @@ jobs:
           __tests__/daemon-lock.test.mjs
           __tests__/windows-unsandboxed.test.mjs
           __tests__/windows-command.test.mjs
+          __tests__/windows-long-prompt.test.mjs
           __tests__/adapters.windows-launch.test.mjs
           __tests__/adapters.claude.windows-unconfined.test.mjs
           __tests__/native-runtime-inventory.windows.test.mjs

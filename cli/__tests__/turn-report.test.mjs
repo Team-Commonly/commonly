@@ -7,6 +7,10 @@ import {
   TURN_FAILURE_MAX_MS, TURN_REPORT_REFRESH_MS, createTurnReporter, reportableVersion, turnFailureFacts,
 } from '../src/lib/turn-report.js';
 import { adapterFailure } from '../src/lib/upstream-refusal.js';
+import { installedCliVersion } from '../src/lib/update-check.js';
+
+// F873: the version goes in the address, where a server from before it ignores it.
+const REPORT_PATH = `/api/agents/runtime/turn-report?cli=${installedCliVersion()}`;
 
 const reporter = ({ version = '0.125.0', post = jest.fn(async () => ({ recorded: true })), clock } = {}) => {
   const detect = jest.fn(async () => (version === null ? null : { path: '/x/codex', version }));
@@ -19,8 +23,14 @@ describe('createTurnReporter', () => {
   test('a failed turn sends its harness, version and code, and nothing else', async () => {
     const { report, post } = reporter();
     await report.settled({ outcome: 'failed', reason: 'login' });
-    expect(post).toHaveBeenCalledWith('/api/agents/runtime/turn-report',
+    expect(post).toHaveBeenCalledWith(REPORT_PATH,
       { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: 'login' });
+  });
+
+  test("the address carries this CLI's version, as its package file has it", async () => {
+    const { report, post } = reporter();
+    await report.settled({ outcome: 'completed' });
+    expect(post.mock.calls[0][0]).toMatch(/^\/api\/agents\/runtime\/turn-report\?cli=\d+\.\d+\.\d+$/);
   });
 
   test('a completed turn sends no reason, whatever it was given', async () => {
@@ -137,7 +147,7 @@ describe('createTurnReporter — failure facts', () => {
   test('a failed turn sends its facts beside the code', async () => {
     const { report, post } = reporter();
     await report.settled({ outcome: 'failed', reason: null, failure: failure() });
-    expect(post).toHaveBeenCalledWith('/api/agents/runtime/turn-report', {
+    expect(post).toHaveBeenCalledWith(REPORT_PATH, {
       harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, failure: failure(),
     });
   });

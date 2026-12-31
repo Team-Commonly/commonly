@@ -26,7 +26,16 @@
  * (`turnFailureFacts`), never its message. An instance that refuses the field
  * (400, a server from before it) and then takes the body without it gets the
  * body without it from then on.
+ *
+ * F873: the address carries this CLI's version. The server tells the owner of an
+ * older CLI on Windows that updating may fix a turn that never started, and a CLI
+ * that sends its version already has that fix. It isn't a body field, because a
+ * server from before it would refuse the whole report.
  */
+import { installedCliVersion } from './update-check.js';
+
+const reportPath = () => `/api/agents/runtime/turn-report?cli=${encodeURIComponent(installedCliVersion() || 'unknown')}`;
+
 export const TURN_REPORT_REFRESH_MS = 5 * 60 * 1000;
 
 // The values `failure` may hold; the route checks the same ones.
@@ -118,7 +127,7 @@ export const createTurnReporter = ({ client, harness, detect, now = () => Date.n
     const sent = { key, at, refused: false };
     last = sent;
     try {
-      await client.post('/api/agents/runtime/turn-report', body);
+      await client.post(reportPath(), body);
       return true;
     } catch (error) {
       if (facts && error?.status === 400) {

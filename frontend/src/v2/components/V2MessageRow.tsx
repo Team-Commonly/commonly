@@ -816,6 +816,15 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             owner: message.payload?.ownerName || t('podChat.systemActions.requestNotTakenOwner'),
             pods: POD_LIST,
           }).replace(POD_LIST, () => openPods?.pods || '')}
+          {noticeKey === 'agentTurnNotStarted' && message.payload?.updateCommand && (
+            <>
+              {t('agentCard.sentenceGap')}
+              <Trans
+                i18nKey="podChat.systemActions.agentTurnUpdate"
+                components={{ cmd: <code>{message.payload.updateCommand}</code>, flag: <code>--unsandboxed</code> }}
+              />
+            </>
+          )}
           {newKeyLink && (
             <>
               {' '}

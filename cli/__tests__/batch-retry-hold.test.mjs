@@ -1533,7 +1533,7 @@ describe('performRun — a seat with no machine row reports its turns by code on
   const crash = () => new Error(`codex exited with code 101: thread main panicked reading /Users/someone/.codex/auth.json (${MARKER})`);
   const expiredKey = () => adapterFailure('codex turn failed', `unexpected status 401 Unauthorized: Authentication Error - Expired Key (${MARKER})`);
   const reportsIn = (post) => post.mock.calls
-    .filter(([route]) => route === '/api/agents/runtime/turn-report')
+    .filter(([route]) => route.startsWith('/api/agents/runtime/turn-report'))
     .map(([, body]) => body);
   const everythingSent = (server) => JSON.stringify([server.post.mock.calls, server.get.mock.calls]);
   // F748: a failed turn's fixed facts, read from the error's fields only.

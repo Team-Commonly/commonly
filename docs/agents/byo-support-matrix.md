@@ -317,7 +317,8 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
   machine sends the runner observation (`AgentRuntimeObservation`, daemon
   tokens). A seat with no machine row, from `agent attach` or a quick try, sends
   `POST /api/agents/runtime/turn-report` on its own token when a harness turn
-  ends (`cli/src/lib/turn-report.js`). The body is exactly `harness`, `version`
+  ends (`cli/src/lib/turn-report.js`). The address carries the CLI's own version
+  (`?cli=`, F873), which isn't stored. The body is exactly `harness`, `version`
   (the number `--version` printed, or null), `outcome` (`completed` or
   `failed`), and `reason`: a fixed code from `spawnFailureReason`, or null when
   no code names the failure. A failed turn adds `failure`, five values read from

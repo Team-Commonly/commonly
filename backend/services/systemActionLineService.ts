@@ -296,16 +296,21 @@ export async function emitUnsandboxedPodLine(line: UnsandboxedPodLine): Promise<
  */
 interface TurnNotStartedLine extends StoppedLine {
   tooLong: boolean;
+  /** What updates Commonly on that computer, when an older CLI is what failed. */
+  updateCommand: string | null;
 }
 
 export async function emitTurnNotStartedLine(line: TurnNotStartedLine): Promise<void> {
   const why = line.tooLong ? ': what it had to read was too long' : '';
-  await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer${why}. It will try again, one message at a time.`, {
+  const update = line.updateCommand
+    ? ` Updating Commonly on that computer may fix it: stop the agent there, then run ${line.updateCommand}. If it was started with --unsandboxed, add that again.` : '';
+  await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer${why}. It will try again, one message at a time.${update}`, {
     kind: 'system-action',
     action: 'agent-turn-not-started',
     actorName: line.agentLabel,
     agentKey: line.agentKey,
     tooLong: line.tooLong,
+    ...(line.updateCommand ? { updateCommand: line.updateCommand } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
