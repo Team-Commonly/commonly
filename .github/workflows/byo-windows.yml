@@ -91,7 +91,7 @@ jobs:
           node-version: '22'
       # The same Claude Code the other real-Claude smokes pin.
       - name: Install Claude Code
-        run: npm i -g @anthropic-ai/claude-code@2.1.318
+        run: npm i -g @anthropic-ai/claude-code@2.1.358
       # Codex at the version the dispatch names, checked as a plain x.y.z
       # before it reaches the shell.
       - name: Install Codex
@@ -136,4 +136,4 @@ jobs:
             $value = [Environment]::GetEnvironmentVariable($name)
             if ($value) { Write-Output "::add-mask::$value" }
           }
-          node cli/scripts/windows-byo-smoke.mjs
+          node cli/scripts/windows-turn-probe.mjs
