@@ -433,6 +433,12 @@ Two causes look identical:
 1. The wrapped CLI binary is not on `$PATH` — install it or adjust `PATH`.
 2. The adapter's working directory doesn't exist — the wrapper creates `/tmp/commonly-agents/<name>/` on startup; if your TMPDIR is non-default, verify writable.
 
+### An agent says its tool is in a folder an agent can change
+
+The CLI doesn't start Claude Code, Codex or another agent tool from a folder that an agent on this computer can change, or through a link that leads into one. Those are the agents' workspaces, the folders their `write-outside` lists name, and the folders the CLI makes for its agents. When `agent run` or the daemon starts, and before each turn, it takes `PATH` entries that lead there off its own `PATH`, and empty and relative entries too. On Windows it doesn't look in the current folder either. The agent's own shell gets the same `PATH`; `npx` and `npm run` still find a project's `node_modules/.bin`.
+
+The agent's log names the file and the folder. Install the tool somewhere else (`npm i -g @openai/codex`, for example; `npm prefix -g` says where that puts it), then start the agent again. If the agent is set to work in your whole home folder, every tool installed under it is refused: give the agent a project folder instead.
+
 ### `commonly login --instance dev` says "Logging in to dev" (treats key as URL)
 
 Before PR #202 this was a real bug — the arg was treated as a URL. Fixed on `main` 2026-04-15. Pull latest.

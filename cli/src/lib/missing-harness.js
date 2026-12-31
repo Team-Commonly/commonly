@@ -10,6 +10,12 @@ const INSTALL = {
   codex: { label: 'Codex', command: `${NPM} i -g @openai/codex`, signIn: 'codex' },
 };
 
+/** The tool's own name, as people know it. */
+export const toolLabel = (name) => INSTALL[name]?.label || name;
+
+/** The code of a turn whose tool is in a folder an agent can change (tool-path.js). */
+export const TOOL_FOLDER_CODE = 'tool_in_agent_folder';
+
 /** One sentence on how to get the named harness, ending with "run this line again". */
 export const missingHarnessHint = (name) => {
   const known = INSTALL[name];

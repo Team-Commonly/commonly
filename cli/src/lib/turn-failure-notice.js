@@ -20,6 +20,7 @@
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
+import { TOOL_FOLDER_CODE } from './missing-harness.js';
 import {
   classifySpawnFailure, GATEWAY_BUDGET_RE, modelLimitBesideRateCode, SPAWN_FAILURE_CLASS,
 } from './spawn-retry.js';
@@ -243,6 +244,13 @@ export const CODEX_TOOLS_NOTICE = 'I can’t answer right now: the Codex on the 
   + 'I haven’t been tested with. Whoever runs me needs to update the Commonly CLI or install a Codex version I’ve '
   + `been tested with, then start me again. ${AGAIN}`;
 
+// F876: the tool is in a folder an agent can change (lib/tool-path.js). Others
+// may read the pod, so it hears no path; the seat's log has the path and the fix.
+export const TOOL_FOLDER_NOTICE = 'I can’t answer right now: on the computer I run on, my tool is in a folder an agent can '
+  + `change, so it isn’t started from there. Whoever runs me needs to install it somewhere else and start me again. ${AGAIN}`;
+export const HOME_FOLDER_NOTICE = 'I can’t answer right now: I’m set to work in the whole home folder of the computer '
+  + `I run on. Whoever runs me needs to give me a project folder and start me again. ${AGAIN}`;
+
 const matches = (wordings, text) => wordings.some((wording) => wording.test(text));
 
 /** The cause a pod should hear about, and its line, or null when it should hear nothing. */
@@ -256,6 +264,11 @@ export const cantAnswerNotice = (error) => {
   if (error?.code === PUBLIC_MCP_NOT_READY_CODE) return { cause: 'tools-unavailable', text: TOOLS_UNAVAILABLE_NOTICE };
   if (error?.code === PUBLIC_CODEX_VERSION_CODE) {
     return { cause: 'codex-version', text: codexVersionNotice(error.requiredVersion) };
+  }
+  if (error?.code === TOOL_FOLDER_CODE) {
+    return error.homeFolder
+      ? { cause: 'home-folder', text: HOME_FOLDER_NOTICE }
+      : { cause: 'tool-folder', text: TOOL_FOLDER_NOTICE };
   }
   // A check that couldn't read the tools runs again on the next turn; it gets
   // the line that names no cause if it keeps failing.
@@ -310,6 +323,7 @@ const isCommandTooLong = (error) => (error?.code === 'ENAMETOOLONG' || error?.co
 export const spawnFailureReason = (error) => {
   if (!error) return null;
   if (isCommandTooLong(error)) return 'prompt-too-long';
+  if (error.code === TOOL_FOLDER_CODE) return 'wont-start';
   if (modelUnavailableFailure(error)) return 'model-unavailable';
   const cause = cantAnswerNotice(error)?.cause;
   if (SPAWN_FAILURE_REASONS.includes(cause)) return cause;
