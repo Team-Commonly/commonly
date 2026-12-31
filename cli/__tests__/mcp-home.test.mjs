@@ -14,7 +14,7 @@
  * proves a fact about the fixture.
  */
 import { jest } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -554,6 +554,52 @@ describe('prepareMcpSpawn — the warm is kicked when it is due, and only then',
     expect(isUsableWarmHome(calls[0].args[1])).toBe(true);
     // The child reads the same value from its env, so the two cannot disagree.
     expect(calls[0].opts.env.COMMONLY_MCP_HOME).toBe(calls[0].args[1]);
+  });
+
+  // F877: a run loop that waits for the tools hears how preparing them ended.
+  describe('kickWarm tells who waits for it how the child ended', () => {
+    const endOf = (script) => new Promise((resolve) => {
+      const heard = [];
+      const spawnImpl = (cmd, args, opts) => {
+        expect(opts.env.COMMONLY_WARM_VERBOSE).toBe('1');
+        return spawn(process.execPath, ['-e', script], opts);
+      };
+      kickWarm({
+        home: makeHome(),
+        spawnImpl,
+        onResult: (result) => {
+          heard.push(result);
+          setTimeout(() => resolve(heard), 50);
+        },
+      });
+    });
+
+    test.each(Object.values(WARM_RESULTS))('%s', async (result) => {
+      expect(await endOf(`console.log(${JSON.stringify(result)})`)).toEqual([result]);
+    });
+
+    test('null when it ended without saying, or said something else', async () => {
+      expect(await endOf('')).toEqual([null]);
+      expect(await endOf('console.log("half an ans")')).toEqual([null]);
+    });
+
+    test('null, once, when it can\'t be started', async () => {
+      const heard = [];
+      kickWarm({
+        home: makeHome(),
+        spawnImpl: (_cmd, args, opts) => spawn(join(makeHome(), 'no-such-program'), args, opts),
+        onResult: (result) => heard.push(result),
+      });
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+      expect(heard).toEqual([null]);
+    });
+
+    test('a start nobody waits for stays silent', () => {
+      const calls = [];
+      kickWarm({ home: makeHome(), spawnImpl: (_cmd, _args, opts) => { calls.push(opts); return { unref: () => {} }; } });
+      expect(calls[0].stdio).toBe('ignore');
+      expect(calls[0].env).not.toHaveProperty('COMMONLY_WARM_VERBOSE');
+    });
   });
 
   test('mcpHomeDir honours the override', () => {

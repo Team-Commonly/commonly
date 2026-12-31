@@ -155,6 +155,8 @@ describe('which delivered rows the agent has posted since', () => {
     await rowsPostedSince('nova', 'default', [row], { answersOnly: true });
     expect(asked()[0]).toContain('thread_root_id IS NULL');
     expect(asked()[0]).toContain("author_kind <> 'kernel'");
-    expect(asked()[1]).toEqual(['pod-1', 'bot-1', row.since, 900, 880]);
+    // Last, the wrapper's line that its tools aren't ready yet, which is no answer (F877).
+    expect(asked()[1]).toEqual(['pod-1', 'bot-1', row.since, 900, 880, expect.stringContaining('I can’t answer yet')]);
+    expect(asked()[0]).toContain('content <> $6');
   });
 });
