@@ -13,11 +13,12 @@
 import { jest } from '@jest/globals';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import fs from 'fs';
 
 import { performInit } from '../src/commands/agent.js';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SDK_FILE = path.join(REPO_ROOT, 'examples', 'sdk', 'python', 'commonly.py');
 const BOT_FILE = path.join(REPO_ROOT, 'examples', 'hello-world-python', 'bot.py');
 

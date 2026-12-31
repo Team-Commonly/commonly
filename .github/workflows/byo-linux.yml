@@ -53,7 +53,7 @@ on:
         options: [claude, codex]
         default: claude
       runner:
-        description: 'the computer the walk runs on (macos-latest: private-codex only)'
+        description: 'the computer the walk runs on (macos-latest: private-codex, or public-codex-temp-home with codex_from=installer)'
         type: choice
         options: [ubuntu-22.04, ubuntu-24.04, macos-latest]
         default: ubuntu-22.04

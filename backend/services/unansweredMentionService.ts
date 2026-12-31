@@ -192,20 +192,19 @@ export async function agentPostedSince(
   return rows.length > 0;
 }
 
-// The Postgres row ids a retired row carries, for `answering`: every carried
-// message and the row's thread. An id that isn't one (a Mongo fallback id, or a
-// number past a Postgres int, which would make the query throw) is left out, not
+// The Postgres row ids among these. An id that isn't one (a Mongo fallback id, or
+// a number past a Postgres int, which would make the query throw) is left out, not
 // guessed at: its thread can't be matched, so only a top-level post or another
 // carried message's thread silences the line. A guard on unexpected input fails
 // toward the notice being seen (review-checklist rule 19).
-const answeringIds = (event: RetiredEvent): number[] => {
-  const payload = (event.payload || {}) as Record<string, unknown>;
-  const asId = (value: unknown) => (
-    /^\d{1,10}$/.test(String(value ?? '')) && Number(value) <= 2147483647 ? Number(value) : null);
-  const ids = [...carriedMessages(event).map((message) => message.messageId), payload.threadRootId]
-    .map(asId).filter((id): id is number => id !== null);
-  return [...new Set(ids)];
-};
+const rowIds = (values: unknown[]): number[] => [...new Set(values
+  .filter((value) => /^\d{1,10}$/.test(String(value ?? '')) && Number(value) <= 2147483647)
+  .map(Number))];
+
+const carriedIds = (event: RetiredEvent): number[] => rowIds(carriedMessages(event).map((message) => message.messageId));
+
+// For `answering`: every message a retired row carries, and the row's thread.
+const answeringIds = (event: RetiredEvent): number[] => rowIds([...carriedIds(event), event.payload?.threadRootId]);
 
 /**
  * F242: the delivered rows whose agent has posted in their pod since their
@@ -279,14 +278,14 @@ export async function noteUnansweredMention(
     if (told.has(key)) return;
     if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) return;
     // F873: given up because the agent couldn't start. The mark says so of this very
-    // message, so only a reply to it is an answer. The agent's last report can be about
-    // another pod's turn, so there any answer counts, as ever.
+    // row, so only a reply to a message it carries is an answer. The agent's last report
+    // can be about another pod's turn, so there any answer counts, as ever.
     const last = agent.lastTurn;
     const itsOwnTurn = !stillPending && Boolean(event.notStartedAt);
     const couldNotStart = itsOwnTurn
       || Boolean(!stillPending && last?.at && new Date(last.at) >= since && turnNeverStarted(last));
     if (!await agentPostedSince(pool, agent._id, podId, since, itsOwnTurn
-      ? { answering: answeringIds({ payload: { messageId } }), repliesOnly: true } : { answering })) {
+      ? { answering: carriedIds(event), repliesOnly: true } : { answering })) {
       const beside = {
         messageId: (messageId as string | number | null | undefined) ?? null,
         threadRootId: (payload.threadRootId as string | number | null | undefined) ?? null,

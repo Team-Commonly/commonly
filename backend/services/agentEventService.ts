@@ -3564,7 +3564,8 @@ class AgentEventService {
    * The oldest waiting wake and its pod. With `alone` (F873), one from a pod where
    * the client holds nothing: what it holds for a retry goes into its next turn
    * there, and this one would go with it. That is asked after each read, so a
-   * wake another poll has just taken is seen.
+   * wake another poll has just taken is seen. One that is renewed between this
+   * read and the claim isn't: a claim writes one row and can't look at another.
    */
   private static async oldestWake(
     query: Record<string, unknown>, { alone = false } = {},
