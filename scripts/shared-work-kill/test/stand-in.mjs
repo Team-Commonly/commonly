@@ -4,8 +4,8 @@
 // What is owed is still saved after a kill, as a repair outside the request at the next request,
 // unless `breaks` has 'repair'. With 'gives up' only for 24 hours; `pass` lets hours go by.
 // `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
-// With 'holds', an agent's message wakes the agent it names only after `holdMs`. With 'holds
-// the fifth', so does the fifth wake from one agent to another, if all before it were closed.
+// The fifth wake from one agent to another is held for `holdMs`, if all before it were closed;
+// not with 'never holds'. With 'holds', every message of an agent wakes only after that time.
 // With 'line first', nothing can hold a write back: it goes out before the kill.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -33,7 +33,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
   };
   const woken = new Map();
   const tooOften = (who, agent) => {
-    if (who.person || !how.has('holds the fifth')) return false;
+    if (who.person || how.has('never holds')) return false;
     // A wake that joins one still open wakes nobody by itself.
     if (events.some((e) => e.to === agent && e.status !== 'closed')) return false;
     const pair = `${who.name} ${agent}`;
@@ -216,6 +216,8 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
       if (early) { logWrites(current, first, at, id); req.socket.destroy(); return; }
       const result = run({ ...found, marked: Boolean(id), body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}, who: byToken.get((req.headers.authorization || '').slice(7)) });
       if (current && killable && (landed || !at)) logWrites(current, first, at, id);
+      // Without kills, only the servers' own log shows what was saved.
+      else if (current && !killable) written.push(...current.owed.map(({ key, agent, held }) => ({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, held, req: id, ms: Date.now() })));
       current = null;
       answer = Array.isArray(result) && typeof result[0] === 'number' ? result : [200, result];
       break;

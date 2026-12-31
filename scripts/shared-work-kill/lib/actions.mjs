@@ -8,7 +8,8 @@
 //          nothing at risk. `after` sees through the API whether it was saved;
 //          with `ownInLog` it can't, and the write must be confirmed in the log
 // apart    two owed things that the server saves side by side: see gapsOf
-// holds    the server may hold the wake, since agents woke one another too often
+// holds    the wake is one that the server should hold, since agents woke one another
+//          too often. If it holds none, the case isn't tested
 // onEvent  answers one delivery itself; without it every delivery is closed
 // after    reads through the API what was saved, and lists what is owed for it
 //

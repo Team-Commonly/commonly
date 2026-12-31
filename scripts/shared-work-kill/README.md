@@ -68,8 +68,9 @@ None of this is called broken. Where the test can't tell, it says "not tested" a
   line twice is one too many.
 - Hold a wake when agents wake one another too often, and send it later. It's still owed. The
   test sees in the log of writes that it was held, and waits up to 5 minutes more for it.
-  The report counts these wakes. A setup whose own wake is held fails the job. One case has
-  a wake held on purpose. It covers the end of the wait, not a person who acts before that.
+  The report counts these wakes. A setup whose own wake is held waits for it, or fails the job.
+  One case has a wake held on purpose, and says "not tested" if the server holds none. It
+  covers the end of the wait, not a person who acts before that.
 - Save a quiet line for the creator that rides along with their next wake. It is allowed, but
   it isn't a wake, so the creator still counts as not told.
 

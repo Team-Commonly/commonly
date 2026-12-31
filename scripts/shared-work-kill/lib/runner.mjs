@@ -13,6 +13,7 @@ const TRIES = 2;
 // How long a held wake may take, on top of the normal wait. With the times that run.mjs
 // sets, it's due within the normal wait, so this is for a server that is late.
 const HELD_MS = 5 * 60_000;
+const NONE_HELD = 'the server held no wake';
 const isHeld = (run, item) => item.type === 'wake' && Boolean(run.held?.has(item.to.name));
 // Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
 const MOST_SENT = 6;
@@ -242,7 +243,9 @@ export class Runner {
         if (told.verdict === 'kept') this.held.came += 1;
         else told.missing += ', though the log shows a held one for this agent';
       }
-      const seen = sure(item.to, item.thing, told);
+      // Then it's only one more message, and says nothing about held wakes.
+      const noneHeld = run.action.holds && !killed && !held && told.verdict === 'kept';
+      const seen = noneHeld ? { ...told, verdict: null, missing: NONE_HELD } : sure(item.to, item.thing, told);
       const risk = { ...riskOf(item, told.verdict), ...(held ? { held } : {}) };
       add(item.rule, item.thing, { ...seen, ...risk });
       const times = [...item.to.events.values()].filter(({ event }) => item.matches(event) && !isReminder(event)).map((entry) => entry.deliveries[0].at);
@@ -334,7 +337,7 @@ export class Runner {
       : { ...f, doubt: f.verdict !== 'broken', missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
     for (const [i, { action, variant, writes, found }] of controls.entries()) {
       const gap = ownGap(writes, action.own);
-      const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && 'nothing it owes came without a kill')
+      const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && (found.some((f) => f.missing === NONE_HELD) ? NONE_HELD : 'nothing it owes came without a kill'))
         || (!worthKilling(aged[i].found) && `nothing it owes came after ${HOURS} hours without a kill`) || (!gap && 'its own write isn\'t in the log');
       if (noKill) {
         for (const one of found) one.noKill = noKill;

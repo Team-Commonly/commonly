@@ -172,10 +172,18 @@ test('a wake that is held and never sent is lost', async () => {
 });
 
 test('the case with one wake too many gets it held, and every wake before it closed', async () => {
-  const how = { ...killed, does: ['holds the fifth'], holdMs: 100 };
-  const { found, held } = await quiet(how, actions.filter((a) => a.holds || /^give a task|names an agent/.test(a.name)));
+  const cases = actions.filter((a) => a.holds || /^give a task|names an agent/.test(a.name));
+  const { found, held } = await quiet({ ...killed, holdMs: 100 }, cases);
   assert.deepEqual([...new Set(found.filter((f) => f.held).map((f) => f.action))], actions.filter((a) => a.holds).map((a) => a.name));
   assert.ok(held.owed >= 3 && held.came === held.owed, JSON.stringify(held));
+});
+
+test('that case says nothing about a server that holds no wake', async () => {
+  const cases = actions.filter((a) => a.holds);
+  const { rows, held } = await quiet({ ...killed, does: ['never holds'] }, cases);
+  assert.ok(rows.length === 2 && rows.every((r) => r.verdict === 'not tested' && r.missing === 'the server held no wake'), JSON.stringify(rows));
+  assert.deepEqual(held, { owed: 0, came: 0 });
+  assert.deepEqual((await outage([], cases, undefined, ['never holds'])).skipped, [`${cases[0].name} (new agents): the server held no wake`]);
 });
 
 test('a repair after the wait is reported with how long the test waited', async () => {
@@ -251,8 +259,8 @@ test('random kills go on until enough have landed, the same for the same seed', 
 });
 
 /** The case with the 25 hours, and what the servers were doing when the time passed. */
-async function outage(breaks, cases, say = () => {}) {
-  const stack = await standIn({ breaks, ...killed });
+async function outage(breaks, cases, say = () => {}, does = []) {
+  const stack = await standIn({ breaks, does, ...killed });
   const up = [];
   const off = async () => { up.push(...stack.servers.filter((s) => s.alive).map((s) => s.name)); stack.pass(HOURS); };
   try {
