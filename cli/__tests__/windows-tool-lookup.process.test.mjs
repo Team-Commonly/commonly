@@ -1,0 +1,48 @@
+/**
+ * On Windows the CLI's tools come from PATH alone, not from the folder it runs
+ * in (F876). A real process on a real Windows: Node and cmd.exe read the
+ * setting from the process itself, which Jest's own process.env isn't.
+ */
+import { expect, test } from '@jest/globals';
+import { execFileSync, spawnSync } from 'child_process';
+import {
+  copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+const windowsTest = process.platform === 'win32' ? test : test.skip;
+const source = (path) => new URL(`../src/lib/${path}`, import.meta.url);
+
+windowsTest('programs in the folder the CLI runs in aren\'t the tool it looks for, its sign-in check or its git', () => {
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'cli-f876-')));
+  try {
+    execFileSync('git', ['init', '--quiet', folder], { cwd: tmpdir() });
+    // Node itself under both names: it answers `--version`, and no question git is asked.
+    copyFileSync(process.execPath, join(folder, 'goose.exe'));
+    copyFileSync(process.execPath, join(folder, 'git.exe'));
+    writeFileSync(join(folder, 'claude.cmd'), `@echo started> "${join(folder, 'started')}"\r\n`);
+    // As `agent run` does, this looks for an agent tool before anything else.
+    const { stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { getAdapter } from '${source('adapters/index.js')}';
+      import { runLoginStatus } from '${source('adapter-login.js')}';
+      import { resolveOriginalHooksPath } from '${source('commit-attribution.js')}';
+      const goose = await getAdapter('goose').detect();
+      await runLoginStatus('claude', ['auth', 'status', '--json']);
+      console.log(JSON.stringify({ goose, hooks: resolveOriginalHooksPath(process.cwd(), process.env) }));
+    `], {
+      cwd: folder,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => key.toUpperCase() !== 'NODEFAULTCURRENTDIRECTORYINEXEPATH')),
+    });
+    const { goose, hooks } = JSON.parse(stdout.trim().split('\n').pop() || '{}');
+    // `warnings`: git gave no answer, so the repository's files were read instead.
+    expect({ goose, claudeStarted: existsSync(join(folder, 'started')), hooks: hooks?.toLowerCase(), warnings: stderr }).toEqual({
+      goose: null, claudeStarted: false, hooks: join(folder, '.git', 'hooks').toLowerCase(), warnings: '',
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 90_000);

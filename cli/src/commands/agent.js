@@ -223,6 +223,9 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
+import {
+  leaveOutAgentFolders, toolTrouble, toolTroubleLine, withCurrentFolder,
+} from '../lib/tool-path.js';
 import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import { createTurnUsageReporter } from '../lib/turn-usage.js';
 import {
@@ -355,6 +358,13 @@ export const deleteAgentToken = (name) => {
 // just because its binary happens to be installed on the operator's machine.
 export const BOOTSTRAP_ADAPTER_DETECT_ORDER = ['claude', 'codex', 'pi'];
 export const NO_AGENT_CLI_CODE = 'no_agent_cli';
+
+// F876: the line for a tool that is installed, but in a folder an agent on
+// this computer can change; null when that isn't why it wasn't found.
+const notStartedFrom = (adapterName) => {
+  const trouble = toolTrouble(adapterName);
+  return trouble && toolTroubleLine(trouble);
+};
 // F571: the instance answered 401 to the first-run key, so the run can't sign
 // in to say why it stopped, and reports without a key instead.
 export const TOKEN_REFUSED_CODE = 'token_refused';
@@ -688,7 +698,8 @@ export const bootstrapAgentRecordFromEnv = async ({
       // F457: this run exits before it checks in, so the page would wait for
       // it forever. Say what was missing there, and how to get it here.
       await reportMissingHarness(client, adapterOverride);
-      throw new Error(`Adapter '${adapterOverride}' not found on PATH. ${missingHarnessHint(adapterOverride)}`);
+      throw new Error(notStartedFrom(adapterOverride)
+        || `Adapter '${adapterOverride}' not found on PATH. ${missingHarnessHint(adapterOverride)}`);
     }
   } else {
     const missing = [];
@@ -700,11 +711,11 @@ export const bootstrapAgentRecordFromEnv = async ({
     }
     if (!adapterName) {
       await reportMissingHarness(client, null);
-      const err = new Error(
-        `No supported agent CLI found on PATH (looked for: ${BOOTSTRAP_ADAPTER_DETECT_ORDER.join(', ')}). `
-        + 'Install one, or pass --adapter <name>.',
-      );
-      err.code = NO_AGENT_CLI_CODE;
+      const elsewhere = missing.map(notStartedFrom).filter(Boolean);
+      const err = new Error(elsewhere.join(' ')
+        || `No supported agent CLI found on PATH (looked for: ${BOOTSTRAP_ADAPTER_DETECT_ORDER.join(', ')}). `
+        + 'Install one, or pass --adapter <name>.');
+      if (!elsewhere.length) err.code = NO_AGENT_CLI_CODE;
       throw err;
     }
     // The page's command names the person's own CLI; running a different one
@@ -1457,7 +1468,8 @@ export const updateAgentConfiguration = async ({
       );
     }
     if (!await selectedAdapter.detect()) {
-      throw new Error(`Adapter '${normalizedAdapter}' not found on PATH. Install it and retry.`);
+      throw new Error(notStartedFrom(normalizedAdapter)
+        || `Adapter '${normalizedAdapter}' not found on PATH. Install it and retry.`);
     }
     runtime.adapter = normalizedAdapter;
   }
@@ -1663,7 +1675,7 @@ export const performAttach = async ({
 
   const detected = await adapter.detect();
   if (!detected) {
-    throw new Error(`${adapterName} not found on PATH. Install it and retry.`);
+    throw new Error(notStartedFrom(adapterName) || `${adapterName} not found on PATH. Install it and retry.`);
   }
   if (adapterName === 'dsh' && !envPath) {
     throw new Error('dsh requires an environment file with provider and model');
@@ -3925,6 +3937,7 @@ export const performRun = ({
       return answer.word;
     };
     try {
+      leaveOutAgentFolders({ workspacePath: agentCwd, environment: seatEnvironment });
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
       // carry the seat and the adapter's selected model/effort. `stub` exists
       // only for tests and has no commit-making child process.
@@ -3970,7 +3983,7 @@ export const performRun = ({
         sessionId,
         cwd: placement.cwd,
         skillMountDir: scratchCwd,
-        env: { ...(commitAttribution?.env || process.env), [COPY_ID_ENV]: RUNNING_COPY },
+        env: withCurrentFolder({ ...(commitAttribution?.env || process.env), [COPY_ID_ENV]: RUNNING_COPY }),
         commitAttributionEnv: commitAttribution?.sandboxEnv || null,
         memoryLongTerm,
         memoryWithheld,
@@ -7088,6 +7101,9 @@ Docs:
       });
       // F738: read before anything awaits or spawns; the watch arms below.
       const daemonPid = claimDaemonParent();
+      // F876: before the first tool is looked for. Again once the record says
+      // which folder this agent works in, and before each turn.
+      leaveOutAgentFolders();
       // F306: the seat this run is. `name` is the local key (the token file,
       // the log label, the daemon's plist); the server identity is the record's.
       let instanceId;
@@ -7279,6 +7295,7 @@ Docs:
       const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
       const loginByKeyFile = !keyFileRefusal(record.adapter)
         && Boolean(withKeyFileChoice(record, keyFileChoice)?.apiKeyFile);
+      leaveOutAgentFolders(record);
       const harnessProblems = await harnessFindings({
         adapterName: record.adapter,
         adapter: getAdapter(record.adapter),
@@ -7292,10 +7309,12 @@ Docs:
       const harnessOutcome = preflightOutcome(harnessProblems, { firstRun: bootstrapped });
       for (const line of harnessOutcome.lines) console.error(`${stamp()} [${name}] ${line}`);
       if (harnessOutcome.stop) {
-        await reportListenBlocked(
-          createClient({ instance: record.instanceUrl, token: record.runtimeToken }),
-          harnessOutcome.report,
-        );
+        const { reason, harness } = harnessOutcome.report;
+        const client = createClient({ instance: record.instanceUrl, token: record.runtimeToken });
+        // Two routes: a missing tool has its own, which a first run that found
+        // its tool only in its own folder reports on too.
+        if (reason === 'harness-missing') await reportMissingHarness(client, harness);
+        else await reportListenBlocked(client, harnessOutcome.report);
         process.exit(1);
       }
 
