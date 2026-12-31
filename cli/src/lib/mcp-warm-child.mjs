@@ -402,8 +402,8 @@ if (invokedDirectly) {
   if (isUsableWarmHome(home)) {
     warmMcpHome(home, { now: Date.now() })
       .then((result) => {
-        // A warm runs with stdio ignored; this is for a human running it by hand
-        // and for `--verbose` debugging, and it must never be on a spawn path.
+        // For a run loop that waits for the tools (kickWarm's onResult) and for a
+        // person running this by hand. Any other start runs with stdio ignored.
         if (process.env.COMMONLY_WARM_VERBOSE) process.stdout.write(`${result}\n`);
         process.exitCode = 0;
       })

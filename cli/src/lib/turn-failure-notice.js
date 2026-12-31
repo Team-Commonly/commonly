@@ -18,6 +18,7 @@
  * at most once an hour: silence there had people leave agents that had stopped.
  */
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
+import { PUBLIC_MCP_UNAVAILABLE_CODE } from './mcp-home.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
 import { TOOL_FOLDER_CODE } from './missing-harness.js';
@@ -93,6 +94,19 @@ export const cantAnswerNoticeDue = ({
     return !Number.isFinite(at) || at > boundary;
   });
 };
+
+/**
+ * F877: whether a pod is owed TOOLS_WAIT_NOTICE now. At most once an hour, and
+ * after that only for a message newer than the ones the last line was about: it
+ * said they would be answered, and that still holds.
+ */
+export const toolsWaitNoticeDue = ({
+  lastNoticeAt, seenThrough = NaN, now = Date.now(), waiting = [],
+}) => cantAnswerNoticeDue({ lastNoticeAt, now, repeat: false })
+  && (!Number.isFinite(seenThrough) || waiting.some((event) => {
+    const at = newestMessageAt(event);
+    return !Number.isFinite(at) || at > seenThrough;
+  }));
 
 const LOGIN_FAILED_WORDINGS = [
   // Not `(upstream 401)` alone: adapterFailure writes that for any "status 401"
@@ -226,6 +240,13 @@ export const CUT_OFF_NOTICE = 'I got cut off before I could finish that, so plea
 export const TOOLS_UNAVAILABLE_NOTICE = 'I can’t answer right now: the tools I use to read and post here '
   + `aren’t working on my computer. Whoever runs me needs to fix that. ${AGAIN}`;
 
+// F877: the turn never started, because Commonly's own tools aren't ready on this
+// computer. The run loop keeps the message and answers it once they are
+// (tools-wait.js). The server doesn't count this exact text as an answer: change
+// both (TOOLS_WAIT_LINE in unansweredMentionService.ts, pinned by a test).
+export const TOOLS_WAIT_NOTICE = 'I can’t answer yet: the Commonly tools I need aren’t ready on the computer I run on. '
+  + 'Whoever runs me can see why in my log. I’ll keep trying and answer your message once they’re ready.';
+
 // A failure no wording matches. After this many in a row, with a person
 // waiting, the seat says its tries failed, at most once an hour in a pod. It
 // names no cause and quotes nothing of the failure, whose text can carry a
@@ -324,6 +345,7 @@ export const spawnFailureReason = (error) => {
   if (!error) return null;
   if (isCommandTooLong(error)) return 'prompt-too-long';
   if (error.code === TOOL_FOLDER_CODE) return 'wont-start';
+  if (error.code === PUBLIC_MCP_UNAVAILABLE_CODE) return 'tools-unavailable';
   if (modelUnavailableFailure(error)) return 'model-unavailable';
   const cause = cantAnswerNotice(error)?.cause;
   if (SPAWN_FAILURE_REASONS.includes(cause)) return cause;

@@ -218,12 +218,17 @@ if (args.includes('exec')) {
 
   posixTest('a private Codex agent doesn\'t start a turn while its tools can\'t be prepared', async () => {
     // No network: neither of these reaches the registry.
-    for (const name of ['npm', 'npx']) script(join(root, 'bin', name), 'exit 1');
-    const refused = 'has no host-prepared build ready, so the model was not run and nothing was posted';
-    const { out } = await runCodex({ until: (text) => text.includes(refused) || started('turn') });
-    expect(started('turn')).toBe(false);
+    for (const name of ['npm', 'npx']) script(join(root, 'bin', name), `: > "${join(root, name)}"\nexit 1`);
+    const waits = 'Messages wait and are answered once they are';
+    const why = 'Commonly\'s tools aren\'t ready yet: npm couldn\'t look up their newest version';
+    const { out } = await runCodex({ until: (text) => text.includes(why) || started('turn') });
+    expect({ turn: started('turn'), npm: started('npm'), npx: started('npx') }).toEqual({ turn: false, npm: true, npx: false });
     expect(out).toContain('could not prepare Commonly\'s tools yet (registry-unavailable); the first turn will try again');
-    expect(out).toContain(refused);
+    expect(out).toContain(waits);
+    expect(out).toContain(why);
+    // The message isn't settled, and the pod hears nothing this early.
+    expect(stub.seen.filter(({ path }) => path.endsWith('/ack'))).toEqual([]);
+    expect(posts()).toEqual([]);
   }, 60_000);
 
   posixTest('with its tools prepared it answers, and they run on the Node the CLI finds for them', async () => {

@@ -59,8 +59,9 @@ export const MCP_HOME_ENV = 'COMMONLY_MCP_HOME';
  * narrate the failure, and the run loop posted that narration to a stranger
  * (Commonly HQ, 2026-10-15: "The commonly MCP server failed to connect… check
  * the MCP server config"). Refusing before the model call posts nothing: the
- * turn fails, the event stays unacked and is retried once the warm finishes,
- * and the seat log names the reason. Every adapter raises this one error.
+ * turn fails, the event stays unacked and is answered once the warm finishes
+ * (tools-wait.js), and the seat log names the reason. Every adapter raises this
+ * one error. `servers` names what was missing.
  */
 export const PUBLIC_MCP_UNAVAILABLE_CODE = 'public_mcp_unavailable';
 export const publicMcpUnavailableError = (names) => {
@@ -69,6 +70,7 @@ export const publicMcpUnavailableError = (names) => {
     + 'so the model was not run and nothing was posted',
   );
   error.code = PUBLIC_MCP_UNAVAILABLE_CODE;
+  error.servers = [...names];
   return error;
 };
 
@@ -434,7 +436,7 @@ const isUnpinnedShippedSpec = (spec) => (
 );
 
 /** Our own server at no fixed version: the one declaration the home stands in for. */
-const runsFromHome = (command) => (
+export const runsFromHome = (command) => (
   isShippedCommonlyMcpCommand(command) && isUnpinnedShippedSpec(String(command[2]))
 );
 
@@ -563,12 +565,16 @@ export const warmChildPath = () => join(dirname(fileURLToPath(import.meta.url)),
  * Start the warm and walk away. Detached + unref'd, so a seat that spawns and
  * exits does not wait on it, and the child is written to never throw at the
  * parent: a warm that fails costs the NEXT spawn nothing but the old version.
+ *
+ * `onResult` (F877) hears how it ended, once: one of WARM_RESULTS, or null when
+ * the child never said. It doesn't keep the process alive either.
  */
 export const kickWarm = ({
   home,
   apiUrl = null,
   spawnImpl = spawn,
   childPath = warmChildPath(),
+  onResult = null,
 } = {}) => {
   try {
     // argv entries are coerced with String(), so an undefined home reaches the
@@ -576,13 +582,29 @@ export const kickWarm = ({
     const targetHome = resolveHomeDir(home);
     const child = spawnImpl(process.execPath, [childPath, targetHome], {
       detached: true,
-      stdio: 'ignore',
+      stdio: onResult ? ['ignore', 'pipe', 'ignore'] : 'ignore',
       env: {
         ...process.env,
         COMMONLY_MCP_HOME: targetHome,
         ...(apiUrl ? { COMMONLY_WARM_API_URL: String(apiUrl) } : {}),
+        ...(onResult ? { COMMONLY_WARM_VERBOSE: '1' } : {}),
       },
     });
+    if (onResult) {
+      let said = '';
+      // Without a file left to open, a child that can't start has no streams either.
+      child.stdout?.on('data', (chunk) => { said += chunk; });
+      child.stdout?.unref?.();
+      // A child that can't start may give no 'close', so either one counts.
+      let ended = false;
+      const end = (result) => {
+        if (ended) return;
+        ended = true;
+        onResult(result);
+      };
+      child.on('error', () => end(null));
+      child.on('close', () => end(Object.values(WARM_RESULTS).find((result) => result === said.trim()) || null));
+    }
     if (child && typeof child.unref === 'function') child.unref();
     return true;
   } catch {

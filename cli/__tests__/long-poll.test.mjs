@@ -269,32 +269,34 @@ describe('agent connect (startPoller)', () => {
   test('sends waitMs, and polls again at once after a held empty answer', async () => {
     const server = fakeServer({ holdMs: 60 });
     const { handle } = poller({ longPollWaitMs: 60 });
-    await sleep(400);
+    // With a 100s interval, a third poll within 8s means no sleep after a hold.
+    const polledAgain = await within(server.untilPolls(3), 8_000);
     handle.stop();
-    // With a 100s interval, more than one poll in 400ms means no sleep after a hold.
-    expect(server.polls.length).toBeGreaterThanOrEqual(3);
+    expect(polledAgain).toBe(true);
     expect(server.polls[0]).toMatchObject({ agentName: 'my-agent', waitMs: 60 });
-  });
+  }, 10_000);
 
   test('keeps its interval against a server that answers at once', async () => {
     const server = fakeServer({ holdMs: 0 });
     const { handle } = poller({ longPollWaitMs: 25_000, intervalMs: 200 });
     await sleep(500);
+    const polledAgain = await within(server.untilPolls(2), 8_000);
     handle.stop();
-    expect(server.polls.length).toBeGreaterThanOrEqual(2);
+    expect(polledAgain).toBe(true);
     expect(server.polls.length).toBeLessThanOrEqual(4);
-  });
+  }, 10_000);
 
   test('backs off on error as before', async () => {
     const server = fakeServer({ failWith: new Error('fetch failed') });
     const { handle, errors } = poller({ longPollWaitMs: 25_000, intervalMs: 100 });
     await sleep(450);
+    const polledAgain = await within(server.untilPolls(2), 8_000);
     handle.stop();
     // 100ms, then a 100ms backoff + 100ms, then 200ms + 100ms: about 3 polls, not dozens.
-    expect(server.polls.length).toBeGreaterThanOrEqual(2);
+    expect(polledAgain).toBe(true);
     expect(server.polls.length).toBeLessThanOrEqual(4);
     expect(errors.every((e) => e.message === 'fetch failed')).toBe(true);
-  });
+  }, 10_000);
 
   test('stop() ends a held poll with no error, by aborting the request', async () => {
     const server = fakeServer({ holdMs: 20_000 });

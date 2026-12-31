@@ -174,6 +174,7 @@ import {
   UNSANDBOXED_NOTICE, codexUnconfinedForRun, codexUnsandboxedNotice, hostReportFailureMessage, hostUnconfinedForRun,
   runOptedInUnsandboxed, unsandboxedFlagRefusal,
 } from '../lib/sandbox/windows-unsandboxed.js';
+import { createToolsWait, mayAnswerLater, repeatedCheckIns, toolsToWaitFor } from '../lib/tools-wait.js';
 import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
@@ -216,6 +217,8 @@ import {
   cantAnswerNotice,
   cantAnswerNoticeDue,
   seenBoundaryOf,
+  TOOLS_WAIT_NOTICE,
+  toolsWaitNoticeDue,
   UNRECOGNISED_FAILURE_NOTICE,
   UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   claudeSetupFault,
@@ -1171,6 +1174,9 @@ const REFUSAL_NOTICE_RETRIES = 3;
 // is unchanged, and the can't-answer limit (once per cause per pod per hour)
 // still decides who hears it.
 const CIRCUIT_NOTICE_CHECK_MS = 60 * 1000;
+// F877: a poll that names only this id claims nothing and still counts as
+// listening. The server accepts only well-formed ids there.
+const NO_EVENT_ID = '0'.repeat(24);
 // F237: failed turns in a row after which a full carry stops claiming new rows.
 // One failure keeps the claim, so a person's new message still joins the retry
 // ahead of carried agent rows; past it the outage looks real, and every row
@@ -2565,6 +2571,10 @@ export const performRun = ({
   seatKeyFile = null,
   // Tests only: the check above, so a test can run it as Linux.
   keyInsideTurnHooksImpl = keyInsideTurnHooks,
+  // Tests only: whether Commonly's tools are ready here, and preparing them
+  // (tools-wait.js).
+  toolsReadyImpl = undefined,
+  prepareToolsImpl = undefined,
   // F642: called after each turn that delivered an answer to a person who was
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
@@ -2819,6 +2829,7 @@ export const performRun = ({
   const ranModelTurn = (result) => result?.outcome === 'posted'
     || (result?.outcome === 'no_action' && (!result?.reason || [EMPTY_OUTPUT, SILENT_OR_EMPTY].includes(result.reason)));
   const resetFailureStreaks = () => {
+    toolsWait.turnRan();
     unrecognisedFailureStreak = 0;
     externalSignalStreak = 0;
     hostDeferralStreak = 0;
@@ -4930,8 +4941,8 @@ export const performRun = ({
   // Renew the nonce-bound leases of carried events. Returns the ids the server
   // confirmed are still this runner's delivery, or null when it cannot say:
   // nothing carried a nonce, the request failed, or an older server answered
-  // without a `renewed` list.
-  const renewHeldDeliveries = async (events, { silenceMeansStopped = true } = {}) => {
+  // without a `renewed` list. `onFailure` gets the error of a failed request.
+  const renewHeldDeliveries = async (events, { silenceMeansStopped = true, onFailure } = {}) => {
     const deliveries = events.filter(deliveryIdOf)
       .map((event) => ({ eventId: String(event._id), deliveryId: deliveryIdOf(event) }));
     if (deliveries.length === 0) return null;
@@ -4947,6 +4958,7 @@ export const performRun = ({
       }
     } catch (error) {
       log(`[inbox.batch] held delivery renewal failed: ${error.message}`);
+      onFailure?.(error);
       return null;
     }
     return confirmed;
@@ -4963,8 +4975,8 @@ export const performRun = ({
   // outage names its rows (`onlyIds`), and a current server returns only those
   // it requeued, with their live delivery ids, and claims nothing new (F237).
   // `limit` keeps today's value, so a server that predates onlyIds claims as
-  // before. `inOutage`: the circuit-wait check, which runs only while the
-  // circuit is open.
+  // before. `inOutage`: the checks during a circuit wait or the wait for tools,
+  // and the first turn after the latter.
   const inboxQuery = ({ inOutage = false } = {}) => {
     const carried = [...heldRetry, ...heldGreeting];
     const carriedCount = carried.filter((event) => event.deliveryMode !== 'digest').length;
@@ -5090,7 +5102,9 @@ export const performRun = ({
   // stays delivered and the requeue retires it, which bounds a poison event.
   // Best effort: an older server without the route, or a failed request,
   // leaves them to the requeue as before, and says so.
-  const handBackDeliveries = async (events, why) => {
+  // `kept`: what the server doesn't take back stays with this run (F877).
+  // `onFailure` gets the error of a failed request.
+  const handBackDeliveries = async (events, why, { next = 'for the next run to answer', kept = false, onFailure } = {}) => {
     const seen = new Set();
     const deliveries = [];
     for (const event of events) {
@@ -5115,13 +5129,14 @@ export const performRun = ({
     } catch (error) {
       log(
         `[inbox.batch] could not hand back ${countEvents(deliveries.length - released.length)} on ${why} `
-        + `(${error.message}) — the server's requeue redelivers them within ~20 min`,
+        + `(${error.message}) — ${kept ? 'this agent keeps them' : 'the server\'s requeue redelivers them within ~20 min'}`,
       );
+      onFailure?.(error);
       return released;
     }
-    log(`[inbox.batch] handed back ${countEvents(released.length)} held on ${why}, for the next run to answer`);
+    log(`[inbox.batch] handed back ${countEvents(released.length)} held on ${why}, ${next}`);
     if (atCeiling.length) {
-      log(`[inbox.batch] ${countEvents(atCeiling.length)} left to the requeue (at the redelivery ceiling)`);
+      log(`[inbox.batch] ${countEvents(atCeiling.length)} ${kept ? 'kept' : 'left to the requeue'} (at the redelivery ceiling)`);
     }
     return released;
   };
@@ -5783,7 +5798,11 @@ export const performRun = ({
     tickTimer = null;
     if (!running) return;
     tickInFlight = true;
-    try { await (circuitNotice ? runCircuitNoticeCheck() : runTick()); } finally {
+    try {
+      if (circuitNotice) await runCircuitNoticeCheck();
+      else if (toolsWait.waiting) await runToolsWaitCheck();
+      else await runTick();
+    } finally {
       tickInFlight = false;
       if (!running) {
         try { await handBackCarryOnStop(); } finally { resolveStopped(); }
@@ -5791,14 +5810,179 @@ export const performRun = ({
     }
   };
 
+  // What a failed poll costs the loop, or null when the run stops over it. The
+  // error itself is reported here.
+  const afterPollError = (err) => {
+    let delayMs = intervalMs;
+    if (err?.status === 401 || err?.status === 403) {
+      consecutiveAuthErrors += 1;
+      if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {
+        onError?.(new Error(
+          `Runtime token rejected ${consecutiveAuthErrors} times in a row — stopping. `
+          + `If this agent's key was reissued, run it again with the new key in COMMONLY_AGENT_TOKEN. `
+          + `To remove the agent from its pod: ${CLI} agent detach ${agentName}`,
+        ));
+        running = false;
+        return null;
+      }
+    } else {
+      // TASK-025: everything that is not an auth rejection used to fall
+      // through to `onError` with the delay still at `intervalMs`,
+      // because that variable is only reassigned in the spawn-retry branch
+      // of runTick and a failed fetch never reaches it. So a network outage
+      // retried flat at the poll interval, forever, with one indistinct
+      // line per attempt — 797 consecutive `fetch failed` across three
+      // seats, ~66 minutes, and nothing that read as an outage.
+      //
+      // Deliberately NOT a stop. `MAX_AUTH_ERRORS` halts because a rejected
+      // token cannot heal itself; a network failure usually can, and a seat
+      // that stops on one is dead until a human notices.
+      consecutivePollFailures += 1;
+      idleHeartbeat.busy();
+      const retry = pollRetryPolicy({
+        consecutiveFailures: consecutivePollFailures,
+        intervalMs,
+        jitterRatio: spawnJitterRatio,
+      });
+      delayMs = retry.delayMs;
+      if (retry.escalate) {
+        log(
+          `poll failed ${consecutivePollFailures}x in a row `
+          + `(${err?.message || 'unknown error'}) — backing off to `
+          + `${formatRetryDelay(retry.delayMs)}`
+          + `${retry.atCeiling ? ', at the ceiling' : ''}`,
+        );
+      }
+    }
+    onError?.(err);
+    return delayMs;
+  };
+
+  // F877: the wait for Commonly's own tools (tools-wait.js). Ready ends the
+  // wait at once instead of at the next check; a check under way sees it itself.
+  const toolsWait = createToolsWait({
+    log,
+    apiUrl: instanceUrl,
+    ready: toolsReadyImpl,
+    prepare: prepareToolsImpl,
+    onReady: () => {
+      if (!running || tickInFlight || tickTimer === null) return;
+      clearTimeoutImpl(tickTimer);
+      tick();
+    },
+  });
+  const checkStepMs = Math.max(CIRCUIT_NOTICE_CHECK_MS, intervalMs);
+
+  // What names nobody goes back while this agent can't answer, so the server can
+  // ask another one. A digest goes with its pod's last wake: no turn here shows it.
+  const giveBackUnnamed = async () => {
+    const going = toolsWait.toGiveBack(heldRetry);
+    if (!going.length) return;
+    const podOf = (event) => String(event.podId || podId);
+    const staying = new Set(heldRetry
+      .filter((event) => event.deliveryMode !== 'digest' && !going.includes(event)).map(podOf));
+    const pods = new Set(going.map(podOf));
+    const digests = heldRetry.filter((event) => event.deliveryMode === 'digest'
+      && pods.has(podOf(event)) && !staying.has(podOf(event)));
+    let unanswered = false;
+    const released = new Set(await handBackDeliveries([...going, ...digests], 'the wait for tools', {
+      next: 'so another agent can answer',
+      kept: true,
+      onFailure: (error) => { unanswered = mayAnswerLater(error); },
+    }));
+    toolsWait.offered(unanswered ? going.filter((event) => released.has(String(event._id))) : going);
+    if (!released.size) return;
+    const stays = (event) => !released.has(String(event._id));
+    heldRetry = heldRetry.filter(stays);
+    tickUnsettled = tickUnsettled.filter(stays);
+    toolsWait.gaveBack();
+  };
+
+  // What this run keeps while it waits. A check-in that a later one repeats is
+  // closed; its reason leaves the digest that came with it unread on the server.
+  const settleWait = async () => {
+    toolsWait.hold(heldRetry);
+    await giveBackUnnamed();
+    for (const event of repeatedCheckIns(heldRetry)) {
+      const deliveryId = deliveryIdOf(event);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await client.post(`/api/agents/runtime/events/${event._id}/ack`, {
+          result: { outcome: 'no_action', reason: 'superseded' }, ...(deliveryId ? { deliveryId } : {}),
+        });
+        heldRetry = heldRetry.filter((held) => held !== event);
+      } catch (error) {
+        log(`[inbox.batch] a repeated check-in was not closed: ${error.message}`);
+      }
+    }
+  };
+
+  // A turn that never started because Commonly's own tools aren't ready. No
+  // model ran, so it is nobody's failure: no strike, no retry count, no circuit.
+  const waitForTools = async (tools, { attempted, untried = [], pastCap = [], unsettled = [] }) => {
+    failedTurn = null;
+    tickUnsettled.push(...unsettled);
+    await holdForRetry(attempted, untried, pastCap, { strike: false, passOver: false });
+    // A stopping run hands back what it holds when the tick ends.
+    if (!running) return;
+    toolsWait.start(tools, heldRetry);
+    await settleWait();
+    // Tools that are there but can't be used are refused here every minute, with
+    // no check in between that would tell the pod.
+    if (running) await noticeToolsWait();
+  };
+
+  // Each pod where a person has waited a few minutes hears why, in one line. What
+  // went back and returned is counted: nobody else could take it.
+  const noticeToolsWait = async () => {
+    const waiting = heldRetry.filter((event) => (waitsOnCantAnswer(event) || event.payload?.unnamed)
+      && event.deliveryMode !== 'digest'
+      && !['agent', 'kernel'].includes(classifyTrigger(event)));
+    const pods = new Set(waiting.filter(toolsWait.longHeld).map((event) => event.podId || podId).filter(Boolean));
+    for (const waitingPod of pods) {
+      const key = `tools-wait:${waitingPod}`;
+      const inPod = waiting.filter((event) => (event.podId || podId) === waitingPod);
+      try {
+        const due = toolsWaitNoticeDue({
+          lastNoticeAt: noticeRecordedAt(stateKey, key),
+          seenThrough: noticeRecordedAt(stateKey, `${key}:seen`),
+          waiting: inPod,
+        });
+        // eslint-disable-next-line no-continue
+        if (!due) continue;
+        // eslint-disable-next-line no-await-in-loop
+        const delivery = await deliverChatReply({
+          client,
+          podId: waitingPod,
+          text: TOOLS_WAIT_NOTICE,
+          limit: chatCharLimit,
+          maxChunks: maxChatChunks,
+          uploadName: `${agentName}-tools-wait.md`,
+          log: (line) => log(`[inbox.batch] ${line}`),
+        });
+        if (delivery.skipped || delivery.refused) {
+          log(`[inbox.batch] pod ${waitingPod} was not told that this agent waits for its tools: `
+            + `${delivery.reason || 'the notice was not posted'}`);
+        } else {
+          recordNotice(stateKey, key);
+          recordNotice(stateKey, `${key}:seen`, seenBoundaryOf(inPod));
+          log(`[inbox.batch] told pod ${waitingPod} that this agent waits for its tools`);
+        }
+      } catch (noticeError) {
+        log(`[inbox.batch] pod ${waitingPod} was not told that this agent waits for its tools: ${noticeError.message}`);
+      }
+    }
+  };
+
   // F236: set when a retry opens the circuit for a failure a person can be
   // told about; `remainingMs` is what is left of the wait after the next check.
   let circuitNotice = null;
-  const runTick = async () => {
+  const runTick = async ({ inOutage = false } = {}) => {
     tickUnsettled = [];
     circuitNotice = null;
     if (queuedRefusalNotices.size) await retryRefusalNotices();
     let nextPollDelayMs = intervalMs;
+    let failedPollDelayMs = 0;
     let completedModelTurn = false;
     let retryScheduled = false;
     try {
@@ -5823,7 +6007,7 @@ export const performRun = ({
       // poll (long-poll). A carry is never held: its retry runs on this tick.
       const holdMs = heldRetry.length || heldGreeting.length ? 0 : longPollWait;
       const pollStartedAt = Date.now();
-      const page = holdMs > 0 ? await heldInboxPoll(holdMs) : await client.get('/api/agents/runtime/events', inboxQuery());
+      const page = holdMs > 0 ? await heldInboxPoll(holdMs) : await client.get('/api/agents/runtime/events', inboxQuery({ inOutage }));
       pollLiveness.arm();
       // A stall fired while this request hung: the loop has already given up on
       // it, and `agent run` exits in onStall, so its page is left to the requeue.
@@ -5833,6 +6017,9 @@ export const performRun = ({
       // stop() ended a held poll: nothing was claimed, nothing to hand back.
       if (page === STOPPED_HOLD) return;
       noteServing();
+      // Not before the inbox answered: until then the next tick is one more
+      // check of the wait, which renews what it holds before it polls.
+      if (toolsWait.waiting) toolsWait.end();
       serverLimitsWakes = Boolean(page?.wakeLimits);
       const { events = [], inboxCount } = page;
       // An empty answer the server held: the next poll goes at once, since the
@@ -6048,6 +6235,17 @@ export const performRun = ({
           // The unacked items are carried to the retry, not left to the
           // requeue sweep, so the delay below is when they run again.
           const scheduleBatchRetry = async (err, failedEvents) => {
+            const missingTools = toolsToWaitFor(err, seatEnvironment);
+            if (missingTools) {
+              retryScheduled = true;
+              await waitForTools(missingTools, {
+                attempted: failedEvents.filter((event) => !pastCapEvents.includes(event)),
+                untried: untriedAfter(groupIndex),
+                pastCap: pastCapEvents,
+                unsettled: claimedAfter(groupIndex),
+              });
+              return;
+            }
             const { graced, externalSignal, hostDeferrals } = countSpawnFailure(err);
             const retry = spawnRetryPolicy({
               error: err,
@@ -6203,6 +6401,15 @@ export const performRun = ({
               // at-least-once delivery. Stop this fetched batch immediately —
               // continuing could launch every one of the 10 returned events
               // into the same provider outage before the next poll (#782).
+              const missingTools = toolsToWaitFor(err, seatEnvironment);
+              if (missingTools) {
+                retryScheduled = true;
+                // eslint-disable-next-line no-await-in-loop
+                await waitForTools(missingTools, {
+                  attempted: [event], untried: untriedAfter(groupIndex), unsettled: claimedAfter(groupIndex),
+                });
+                break;
+              }
               const { graced, externalSignal, hostDeferrals } = countSpawnFailure(err);
               const retry = spawnRetryPolicy({
                 error: err,
@@ -6323,47 +6530,10 @@ export const performRun = ({
         }
       }
     } catch (err) {
-      if (err?.status === 401 || err?.status === 403) {
-        consecutiveAuthErrors += 1;
-        if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {
-          onError?.(new Error(
-            `Runtime token rejected ${consecutiveAuthErrors} times in a row — stopping. `
-            + `If this agent's key was reissued, run it again with the new key in COMMONLY_AGENT_TOKEN. `
-            + `To remove the agent from its pod: ${CLI} agent detach ${agentName}`,
-          ));
-          running = false;
-          return;
-        }
-      } else {
-        // TASK-025: everything that is not an auth rejection used to fall
-        // through to `onError` with `nextPollDelayMs` still at `intervalMs`,
-        // because that variable is only reassigned in the spawn-retry branch
-        // above and a failed fetch never reaches it. So a network outage
-        // retried flat at the poll interval, forever, with one indistinct
-        // line per attempt — 797 consecutive `fetch failed` across three
-        // seats, ~66 minutes, and nothing that read as an outage.
-        //
-        // Deliberately NOT a stop. `MAX_AUTH_ERRORS` halts because a rejected
-        // token cannot heal itself; a network failure usually can, and a seat
-        // that stops on one is dead until a human notices.
-        consecutivePollFailures += 1;
-        idleHeartbeat.busy();
-        const retry = pollRetryPolicy({
-          consecutiveFailures: consecutivePollFailures,
-          intervalMs,
-          jitterRatio: spawnJitterRatio,
-        });
-        nextPollDelayMs = retry.delayMs;
-        if (retry.escalate) {
-          log(
-            `poll failed ${consecutivePollFailures}x in a row `
-            + `(${err?.message || 'unknown error'}) — backing off to `
-            + `${formatRetryDelay(retry.delayMs)}`
-            + `${retry.atCeiling ? ', at the ceiling' : ''}`,
-          );
-        }
-      }
-      onError?.(err);
+      const delayMs = afterPollError(err);
+      if (delayMs === null) return;
+      nextPollDelayMs = delayMs;
+      failedPollDelayMs = delayMs;
     }
     clearLaterGroupsRenewal();
     // Notices landing during a turn share one three-second collection window
@@ -6372,11 +6542,90 @@ export const performRun = ({
     // names it, and a sibling's completed turn must not shorten the backoff.
     // A wait the loop schedules itself always ends, so it is not a stall.
     pollLiveness.pause();
+    if (toolsWait.waiting) {
+      nextPollDelayMs = Math.max(failedPollDelayMs, toolsWait.delayMs(checkStepMs));
+      keepHeldLeases(nextPollDelayMs);
+    }
     const waitMs = completedModelTurn && !retryScheduled ? 3000 : nextPollDelayMs;
-    const checkMs = Math.max(CIRCUIT_NOTICE_CHECK_MS, intervalMs);
-    if (circuitNotice && waitMs > checkMs) circuitNotice.remainingMs = waitMs - checkMs;
+    if (circuitNotice && waitMs > checkStepMs) circuitNotice.remainingMs = waitMs - checkStepMs;
     else circuitNotice = null;
-    if (running) tickTimer = setTimeoutImpl(tick, circuitNotice ? checkMs : waitMs);
+    if (running) tickTimer = setTimeoutImpl(tick, circuitNotice ? checkStepMs : waitMs);
+  };
+
+  // An inbox read while no turn can run. Returns what the poll brought and what of
+  // it is new, or null when the loop stalled over it.
+  const pollDuringWait = async (query) => {
+    const page = await client.get('/api/agents/runtime/events', query);
+    pollLiveness.arm();
+    if (pollStalled) return null;
+    noteServing();
+    serverLimitsWakes = Boolean(page?.wakeLimits);
+    const fetched = page?.events || [];
+    // A carried id comes back only after the server requeued it, so the
+    // fetched copy holds the live deliveryId and the carried one's is dead.
+    // The fetched copy wins, as in runTick: otherwise the probe, which can no
+    // longer fetch it, would ack a stale nonce and stop the run.
+    const fetchedById = new Map(fetched.map((event) => [String(event._id), event]));
+    // Reassigned only when a copy changes, so the renewal's `heldRetry !== carry`
+    // guard skips its pruning only when there was something to replace.
+    const refetched = (carry) => carry.some((event) => fetchedById.has(String(event._id)));
+    const refreshCarry = (carry) => carry.map((event) => fetchedById.get(String(event._id)) || event);
+    if (refetched(heldRetry)) heldRetry = refreshCarry(heldRetry);
+    if (refetched(heldGreeting)) heldGreeting = refreshCarry(heldGreeting);
+    const carriedIds = new Set([...heldRetry, ...heldGreeting].map((event) => String(event._id)));
+    if (fetched.length) idleHeartbeat.busy();
+    return { fetched, fresh: fetched.filter((event) => !carriedIds.has(String(event._id))) };
+  };
+
+  // F877: one check while Commonly's tools aren't ready. What it claims waits with
+  // the rest, all of it is renewed first, and a stop or a rejected token ends it as
+  // it ends any other tick. No turn runs until the tools are ready.
+  const runToolsWaitCheck = async () => {
+    clearHeldRenewal();
+    pollLiveness.arm();
+    // Before the poll: after a lost connection or a sleep the server has put these
+    // back in line, and a poll would claim them again and use up one of their tries.
+    // So without an answer nothing is claimed either, and the next check asks again.
+    let unanswered = null;
+    const { lost } = await renewCarried([], {
+      onFailure: (error) => { if (mayAnswerLater(error)) unanswered = error; },
+    });
+    if (lost) {
+      log(`[inbox.batch] ${countEvents(lost)} no longer held by this runner on the server `
+        + 'during the wait for tools');
+    }
+    if (!running) return;
+    if (toolsWait.ready && !unanswered) {
+      await runTick({ inOutage: true });
+      return;
+    }
+    let delayMs = checkStepMs;
+    try {
+      toolsWait.prepare();
+      if (unanswered) throw unanswered;
+      const query = inboxQuery({ inOutage: true });
+      const carried = [...heldRetry, ...heldGreeting].map((event) => String(event._id));
+      // Right after a message went back this agent only shows that it is still
+      // here: it would claim the message again before another agent was asked.
+      const taken = await pollDuringWait(toolsWait.quiet
+        ? { ...query, onlyIds: (carried.length ? carried : [NO_EVENT_ID]).join(',') }
+        : query);
+      if (!taken) return;
+      consecutiveAuthErrors = 0;
+      consecutivePollFailures = 0;
+      heldRetry = [...heldRetry, ...taken.fresh];
+      if (!running) return;
+      await settleWait();
+      if (running) await noticeToolsWait();
+      delayMs = toolsWait.delayMs(checkStepMs);
+    } catch (err) {
+      const retryMs = afterPollError(err);
+      if (retryMs === null) return;
+      delayMs = Math.max(delayMs, retryMs);
+    }
+    pollLiveness.pause();
+    keepHeldLeases(delayMs);
+    if (running) tickTimer = setTimeoutImpl(tick, delayMs);
   };
 
   // F236: one check during a circuit wait. What it claims joins the carry, so
@@ -6388,26 +6637,9 @@ export const performRun = ({
       pollLiveness.arm();
       // A full carry here claims nothing new (F237): a pod whose first message
       // arrives then is told once the carry has room, not by this check.
-      const page = await client.get('/api/agents/runtime/events', inboxQuery({ inOutage: true }));
-      pollLiveness.arm();
-      if (pollStalled) return;
-      noteServing();
-      serverLimitsWakes = Boolean(page?.wakeLimits);
-      const fetched = page?.events || [];
-      // A carried id comes back only after the server requeued it, so the
-      // fetched copy holds the live deliveryId and the carried one's is dead.
-      // The fetched copy wins, as in runTick: otherwise the probe, which can no
-      // longer fetch it, would ack a stale nonce and stop the run.
-      const fetchedById = new Map(fetched.map((event) => [String(event._id), event]));
-      // Reassigned only when a copy changes, so the renewal's `heldRetry !== carry`
-      // guard skips its pruning only when there was something to replace.
-      const refetched = (carry) => carry.some((event) => fetchedById.has(String(event._id)));
-      const refreshCarry = (carry) => carry.map((event) => fetchedById.get(String(event._id)) || event);
-      if (refetched(heldRetry)) heldRetry = refreshCarry(heldRetry);
-      if (refetched(heldGreeting)) heldGreeting = refreshCarry(heldGreeting);
-      const carriedIds = new Set([...heldRetry, ...heldGreeting].map((event) => String(event._id)));
-      const fresh = fetched.filter((event) => !carriedIds.has(String(event._id)));
-      if (fetched.length) idleHeartbeat.busy();
+      const taken = await pollDuringWait(inboxQuery({ inOutage: true }));
+      if (!taken) return;
+      const { fetched, fresh } = taken;
       if (fresh.length) await holdForRetry([], fresh);
       if (fetched.length) keepHeldLeases(wait.remainingMs);
       if (fresh.length) await noticeCantAnswer(wait.error, fresh);
@@ -6415,8 +6647,7 @@ export const performRun = ({
       log(`[inbox.batch] inbox check during the circuit wait failed: ${error.message}`);
     }
     pollLiveness.pause();
-    const checkMs = Math.max(CIRCUIT_NOTICE_CHECK_MS, intervalMs);
-    const stepMs = Math.min(checkMs, wait.remainingMs);
+    const stepMs = Math.min(checkStepMs, wait.remainingMs);
     wait.remainingMs -= stepMs;
     if (wait.remainingMs <= 0) circuitNotice = null;
     if (running) tickTimer = setTimeoutImpl(tick, stepMs);
