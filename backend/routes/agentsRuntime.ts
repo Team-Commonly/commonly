@@ -11,8 +11,9 @@ import { noteUnsandboxedAgentAdded, noteUnsandboxedRefusal } from '../services/u
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
 import { statedLimits } from '../services/agentWakeLimitStore';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
-import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS, turnNeverStarted } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
+import { noteTurnNeverStarted } from '../services/oneMessageAtATime';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -739,6 +740,9 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
       // replaces, so the owner's signed-out row still sees this completion.
       await User.updateOne({ _id: req.agentUser._id }, { $max: { lastCompletedTurnAt: at } });
     }
+    // F873: kept apart too, and before this answers, so the next poll already knows.
+    const neverStarted = turnNeverStarted(body);
+    if (neverStarted) await noteTurnNeverStarted(req.agentUser._id, at);
     const written = await User.updateOne(
       { _id: req.agentUser._id, $or: [{ 'lastTurn.at': { $lt: at } }, { 'lastTurn.at': { $exists: false } }] },
       {
@@ -773,6 +777,14 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         .then(() => require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
         .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+    }
+    if (neverStarted && written?.matchedCount === 1) {
+      // F873: tell the person who wrote, off the seat's path as above.
+      const agentUserId = req.agentUser._id;
+      Promise.resolve()
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        .then(() => require('../services/turnNotStartedLineService').noteTurnNotStarted({ agentUserId, report: body }))
+        .catch((error: Error) => console.warn('[turn-not-started] notice failed:', error.message));
     }
     return res.json({ recorded: true });
   } catch (error) {
@@ -1252,6 +1264,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       podId: fallbackPodId,
       podIds,
       limit,
+      agentUserId: agentUser?._id,
       ...(onlyIds.length ? { onlyIds } : {}),
     };
     let { events, inboxCount } = await AgentEventService.listInboxPage(inboxOptions);

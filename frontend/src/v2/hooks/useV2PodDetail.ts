@@ -138,6 +138,8 @@ export interface V2Message {
     elsewhere?: number;
     /** One of them is public or listed, so the join setting doesn't close it. */
     leaveOnly?: boolean;
+    /** On agent-turn-not-started: its computer said why, and it's the length of what waited (F873). */
+    tooLong?: boolean;
     /** On agents-waiting: whose messages are on hold (F849). */
     scope?: 'pair' | 'pod' | 'private-chat';
     taskId?: string;
