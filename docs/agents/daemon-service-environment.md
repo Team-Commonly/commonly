@@ -81,6 +81,7 @@ Three surfaces now say so, in this order:
 | symptom | cause |
 |---|---|
 | every seat dies "at adapter detection", daemon itself is up | `PATH` — a seat's CLI is not on the service's `PATH`: node's folder, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, then on a Mac `~/.local/bin` |
+| a seat says its tool is in a folder it can change | its CLI is only in a folder an agent on this computer can change, which the daemon and `agent run` take off `PATH` ([the CLI README](../cli/README.md#an-agent-says-the-tool-it-runs-on-is-in-a-folder-it-can-change)) |
 | one seat crashes with `… is not set`, other seats fine | that seat's adapter provider key is not in the service environment |
 | seats work from a terminal but die when the service starts them | the clean-environment class: anything the interactive shell `export`s |
 | seats fine until a key was rotated | the service file holds the **install-time** value; re-run `commonly daemon install` after rotating |

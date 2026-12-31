@@ -5,7 +5,7 @@
 import { jest } from '@jest/globals';
 
 import {
-  parseCmdShim, resolveLaunch, resolveWindowsCommand, resolveWindowsCommandWithReason,
+  gitLaunch, parseCmdShim, resolveLaunch, resolveWindowsCommand, resolveWindowsCommandWithReason,
 } from '../src/lib/windows-command.js';
 import {
   currentExeShim, currentJsShim, currentShShim, fakeFs, legacyJsShim, NPM_NPX_CMD,
@@ -53,6 +53,24 @@ describe('resolveWindowsCommand — .exe and .com on PATH', () => {
     expect(result.command).toBeNull();
     expect(result.reason).toMatch(/not found on PATH/);
     expect(resolveWindowsCommand('codex', win({}))).toBeNull();
+  });
+});
+
+describe('gitLaunch', () => {
+  const GIT = 'C:\\Program Files\\Git\\cmd';
+
+  test('on Windows git is started by its full path, from PATH', () => {
+    const { env, ...deps } = win({ [`${GIT}\\git.exe`]: 'MZ' }, { Path: `${SYS};${GIT}` });
+    expect(gitLaunch(env, deps)).toEqual({ command: `${GIT}\\git.exe`, args: [] });
+  });
+
+  test('null there when PATH has no git', () => {
+    const { env, ...deps } = win({});
+    expect(gitLaunch(env, deps)).toBeNull();
+  });
+
+  test('elsewhere it is started by name', () => {
+    expect(gitLaunch({ PATH: '/usr/bin' }, { platform: 'linux' })).toEqual({ command: 'git', args: [] });
   });
 });
 

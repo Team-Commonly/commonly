@@ -49,6 +49,7 @@ import {
 import { daemonLogsDir, daemonSeatLogPath, readLogTail } from '../lib/daemon-logs.js';
 import { seatChildEnv } from '../lib/daemon-parent.js';
 import { daemonPathAdditions } from '../lib/home-bin.js';
+import { leaveOutAgentFolders, toolTrouble, withGivenPath } from '../lib/tool-path.js';
 import { watchWindowsLauncher } from '../lib/daemon-service-windows.js';
 import {
   DAEMON_LOCK_EXIT, acquireDaemonLock, daemonLockPath, daemonLockWaitMs,
@@ -97,7 +98,8 @@ export const spawnSeatChild = (recordKey, {
     stdio: ['ignore', out, out],
     // Windows: never flash a console window per seat (no-op elsewhere).
     windowsHide: true,
-    env: seatChildEnv(),
+    // The agent's own process takes agents' folders off PATH itself (F876).
+    env: seatChildEnv(withGivenPath(process.env)),
   });
 };
 
@@ -424,13 +426,17 @@ export const unregisterDaemonMachine = async ({
 // against that environment; every other detect() takes no argument (claude's
 // and codex's read one as test seams).
 export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }, { environment = null } = {}) => {
-  const candidates = [canonicalAdapterName(runtime?.adapter), 'claude', 'codex'].filter(Boolean);
+  const declared = canonicalAdapterName(runtime?.adapter);
+  const candidates = [declared, 'claude', 'codex'].filter(Boolean);
   for (const name of candidates) {
     const adapter = registry.getAdapter(name);
     // eslint-disable-next-line no-await-in-loop
     if (adapter && await (adapter.detectNeedsEnvironment ? adapter.detect(environment) : adapter.detect())) return name;
+    // F876: installed, but in a folder an agent can change. The agent still
+    // starts, so its pod hears why it can't answer.
+    if (name === declared && toolTrouble(name)) return name;
   }
-  return null;
+  return candidates.find((name) => toolTrouble(name)) || null;
 };
 
 /**
@@ -837,6 +843,7 @@ Examples:
         // that updates its CLI finds it without installing the service again.
         // The tool checks and every agent this daemon starts read this.
         Object.assign(process.env, daemonPathAdditions());
+        leaveOutAgentFolders();
         const client = createClient({ instance: record.instanceUrl, token: record.daemonToken });
         const logsDir = daemonLogsDir();
         if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
