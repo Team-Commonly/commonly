@@ -54,7 +54,8 @@ import { MCP_PACKAGE, exactVersion, parseVersion } from './mcp-server-version.js
 export const MCP_HOME_ENV = 'COMMONLY_MCP_HOME';
 /**
  * TASK-273: a public seat whose MCP server has no host-prepared build does not
- * run the turn. Spawning without its tools left the model nothing to do but
+ * run the turn, nor does a private Codex seat without a build of ours (F877).
+ * Spawning without its tools left the model nothing to do but
  * narrate the failure, and the run loop posted that narration to a stranger
  * (Commonly HQ, 2026-10-15: "The commonly MCP server failed to connect… check
  * the MCP server config"). Refusing before the model call posts nothing: the
@@ -64,7 +65,7 @@ export const MCP_HOME_ENV = 'COMMONLY_MCP_HOME';
 export const PUBLIC_MCP_UNAVAILABLE_CODE = 'public_mcp_unavailable';
 export const publicMcpUnavailableError = (names) => {
   const error = new Error(
-    `public seat refused this turn: MCP server ${names.join(', ')} has no host-prepared build yet, `
+    `this agent refused the turn: MCP server ${names.join(', ')} has no host-prepared build yet, `
     + 'so the model was not run and nothing was posted',
   );
   error.code = PUBLIC_MCP_UNAVAILABLE_CODE;
@@ -432,6 +433,11 @@ const isUnpinnedShippedSpec = (spec) => (
   spec === MCP_PACKAGE || spec === `${MCP_PACKAGE}@latest`
 );
 
+/** Our own server at no fixed version: the one declaration the home stands in for. */
+const runsFromHome = (command) => (
+  isShippedCommonlyMcpCommand(command) && isUnpinnedShippedSpec(String(command[2]))
+);
+
 /**
  * The shipped command with its spec pinned to `version`, or the command
  * unchanged when there is no version to pin to.
@@ -483,7 +489,7 @@ export const planMcpSpawn = (command, {
   newest = (h) => newestInstalledVersion(h, { readBin }),
 } = {}) => {
   const target = resolveHomeDir(home);
-  if (!isShippedCommonlyMcpCommand(command) || !isUnpinnedShippedSpec(String(command[2]))) {
+  if (!runsFromHome(command)) {
     return { command, source: 'declared', version: null, reason: 'not-the-shipped-unpinned-spec' };
   }
   const pointer = readCurrentVersion(target, { readFile });
@@ -593,12 +599,14 @@ const lockPresent = (home, { exists = defaultExists } = {}) => exists(lockPathFo
  * the probe all live in the child. A lock already held means another spawn is
  * warming, so this spawn just runs the current version. Public seats receive
  * null if that version is unavailable and the fallback is a package runner;
- * adapters omit that MCP declaration and tell the seat.
+ * adapters omit that MCP declaration and tell the seat. A `preparedOnly` seat
+ * (F877) receives null in the same case, for our own server.
  */
 export const prepareMcpSpawn = (command, {
   home,
   apiUrl = null,
   publicSeat = false,
+  preparedOnly = false,
   spawnImpl,
   childPath,
   now = Date.now(),
@@ -607,6 +615,7 @@ export const prepareMcpSpawn = (command, {
   warn = defaultWarn,
 } = {}) => {
   const resolvedHome = resolveHomeDir(home);
+  const needsBuild = publicSeat || (preparedOnly && runsFromHome(command));
   try {
     const plan = planMcpSpawn(command, { home: resolvedHome, readFile, exists });
     // Claim the version this spawn is about to execute from, BEFORE returning the
@@ -628,15 +637,15 @@ export const prepareMcpSpawn = (command, {
     const due = !lockPresent(resolvedHome, { exists })
       && warmLooksWanted(resolvedHome, plan.version, { now, readFile });
     if (due) kickWarm({ home: resolvedHome, apiUrl, spawnImpl, childPath });
-    if (publicSeat && resolved[0] === 'npx') {
-      warn('commonly: an MCP server is unavailable for this public turn; no host-prepared executable was ready');
+    if (needsBuild && resolved[0] === 'npx') {
+      warn('commonly: an MCP server is unavailable for this turn; no host-prepared executable was ready');
       return null;
     }
     return resolved;
   } catch {
     // Trusted seats retain the declared fallback. A public seat must not
     // execute a package runner from the workspace even on this failure path.
-    if (publicSeat && command?.[0] === 'npx') return null;
+    if (needsBuild && command?.[0] === 'npx') return null;
     return command;
   }
 };

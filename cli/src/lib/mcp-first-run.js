@@ -11,7 +11,8 @@
  * The gate is the adapters' own: claude.js refuses a workspace seat's turn
  * without that build too. Gated on 'public' alone, a Connect-page Claude Code
  * seat in private pods (trust 'workspace') skipped the warm and its first
- * @mention was refused (prod walk, 2026-11-05).
+ * @mention was refused (prod walk, 2026-11-05). A private Codex seat has no
+ * such trust, and its adapter asks for the build (`preparedOnly`, F877).
  */
 
 // The trusts whose spawn requires a host-prepared build.
@@ -25,12 +26,13 @@ import { warmMcpHome } from './mcp-warm-child.mjs';
 /** The warm's result when it ran, or null when this seat needed none. */
 export const prepareMcpBeforeFirstPoll = async ({
   environment,
+  preparedOnly = false,
   home,
   plan = planMcpSpawn,
   warm = warmMcpHome,
   log = () => {},
 } = {}) => {
-  if (!CONFINED_TRUSTS.has(normalizeSandboxTrust(environment?.sandbox)?.trust)) return null;
+  if (!preparedOnly && !CONFINED_TRUSTS.has(normalizeSandboxTrust(environment?.sandbox)?.trust)) return null;
   const server = Array.isArray(environment?.mcp)
     ? environment.mcp.find((entry) => entry?.name === COMMONLY_MCP_SERVER_NAME)
     : null;
