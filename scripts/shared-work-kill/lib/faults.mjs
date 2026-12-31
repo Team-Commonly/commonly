@@ -11,7 +11,9 @@ export const faults = [
   { name: 'task wake lost', what: 'the wake for a task change is never saved', where: 'saving an event', rule: WAKE },
   // The delivery cases start from such a wake, and so do agents that finished a turn.
   { name: 'message wake lost', what: 'the wake for a message is never saved', where: 'saving an event', rule: 'saved message and its wake', cases: notWaiting, newAgentsOnly: true },
-  { name: 'wake saved twice', what: 'a wake is saved twice under two ids', where: 'saving an event', rule: 'told once', scope: (r) => r.part !== CLAIM_LINE },
+  // Two copies that are held go out as one wake, and nobody is told twice.
+  { name: 'wake saved twice', what: 'a wake is saved twice under two ids', where: 'saving an event', rule: 'told once', scope: (r) => r.part !== CLAIM_LINE, cases: (action) => !action.holds },
+  { name: 'held wake kept', what: 'a held wake is never sent on', where: 'sending on what was held', rule: 'saved message and its wake', cases: (action) => action.holds },
   { name: 'result lost', what: 'a finish saves its state but not its result', where: 'changing a task', rule: 'saved whole', scope: (r) => r.action.startsWith('finish') },
   { name: 'chat line lost', what: 'the line about a claim is never saved', where: 'saving a chat line (Postgres)', rule: 'saved change and its line in the chat' },
   // Without a kill nothing is missing: the server that made the claim writes the line itself.

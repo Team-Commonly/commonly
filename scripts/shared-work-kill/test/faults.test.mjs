@@ -63,6 +63,15 @@ test('updates: the result, the clean-up and closing', async () => {
   assert.deepEqual((await send(make('close not saved'), close)).query._id, { $in: [] });
   assert.equal(await send(make('close not saved'), back), back);
 });
+test('a held wake stays held, and everything else about it goes on', async () => {
+  const kept = make('held wake kept');
+  const sendOn = { findAndModify: 'agentevents', query: { _id: 1, status: 'held', takenAt: 't' }, update: { $set: { status: 'pending' }, $unset: { takenAt: 1 } } };
+  assert.deepEqual(await send(kept, sendOn), { ...sendOn, query: { ...sendOn.query, _id: { $in: [] } } });
+  const take = { update: 'agentevents', updates: [{ q: { _id: 1, status: 'held' }, u: { $set: { takenAt: 't' } } }] };
+  const comesBack = { update: 'agentevents', updates: [{ q: { status: 'delivered' }, u: { $set: { status: 'pending' } } }] };
+  for (const cmd of [take, comesBack]) assert.equal(await send(kept, cmd), cmd);
+  assert.equal(kept.hits.length, 1);
+});
 test('the creator can be told from outside: an agent by a wake, a person by a waiting item', async () => {
   const told = make('creator told');
   await send(told, { insert: 'tasks', documents: [{ podId: new Id('p'), createdByUserId: 'a' }] });

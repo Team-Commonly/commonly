@@ -10,9 +10,9 @@ import {
 
 const BATCH = 24;
 const TRIES = 2;
-// How long a held wake may take, on top of the normal wait: the five minutes in which
-// wakes are counted, the first wait of five more, and the job that runs every minute.
-const HELD_MS = 12 * 60_000;
+// How long a held wake may take, on top of the normal wait. With the times that run.mjs
+// sets, it's due within the normal wait, so this is for a server that is late.
+const HELD_MS = 5 * 60_000;
 const isHeld = (run, item) => item.type === 'wake' && Boolean(run.held?.has(item.to.name));
 // Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
 const MOST_SENT = 6;
@@ -75,13 +75,15 @@ export class Runner {
    */
   async ready(run) {
     const { server } = this;
-    const id = newId();
-    mark(run.world, id);
-    run.context = await run.action.setup(server.base, run.world) || {};
-    const saved = await server.wakesSaved(id);
-    mark(run.world, undefined);
-    if (!run.action.keepsEvents) await settle(server.base, run.world, saved);
-    else if (!saved.includes(run.world.b1.name)) throw new Error('setup: the wake to be handed over was never saved');
+    for (const step of [run.action.setup].flat()) {
+      const id = newId();
+      mark(run.world, id);
+      run.context = await step(server.base, run.world) || {};
+      const saved = await server.wakesSaved(id);
+      mark(run.world, undefined);
+      if (!run.action.keepsEvents) await settle(server.base, run.world, saved);
+      else if (!saved.includes(run.world.b1.name)) throw new Error('setup: the wake to be handed over was never saved');
+    }
   }
 
   /** The action itself, on one server, cut at plan.gap or not at all. */

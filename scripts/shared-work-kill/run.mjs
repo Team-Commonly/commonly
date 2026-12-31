@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { checkArgs } from './lib/args.mjs';
 import { startStack } from './lib/stack.mjs';
-import { actions } from './lib/actions.mjs';
+import { actions, WAKES_PER_PAIR } from './lib/actions.mjs';
 import { age } from './lib/ageing.mjs';
 import { Runner } from './lib/runner.mjs';
 import { faults, judgeFault, judgeNoKill, judgeNoLoad, judgeTooEarly } from './lib/faults.mjs';
@@ -38,10 +38,15 @@ const say = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${t
 // The server's own times, shortened by its own settings. A delivery nobody
 // closed is due after 60 s (the shortest the server takes) and is looked for
 // every 10 s; the open-work reminder is due after 20 s and is sent on the minute.
+// Agents' wakes are counted for 60 s, and a held one waits for 30 s, then for room
+// in that count, and goes out on the minute.
 const TIMES = {
   AGENT_EVENT_REQUEUE_DELIVERED_MINUTES: '1',
   AGENT_EVENT_GC_CRON: '*/10 * * * * *',
   ASSIGNED_TASK_WAKE_DELAY_MS: '20000',
+  AGENT_WAKES_PER_PAIR: String(WAKES_PER_PAIR),
+  AGENT_WAKE_WINDOW_SECONDS: '60',
+  AGENT_WAKE_FIRST_WAIT_SECONDS: '30',
 };
 const WAIT_MS = Number(args.wait) * 1000;
 

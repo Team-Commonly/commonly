@@ -54,6 +54,7 @@ function createFault(name, log = () => {}) {
       const { owedKeys, ...copy } = doc;
       return [doc, { ...copy, _id: otherId(doc._id) }];
     }),
+    'held wake kept': () => onUpdate('agentevents', (q, set) => q.status === 'held' && set.status === 'pending', (q, u) => ({ q: never(q), u })),
     // Older servers save the result as `notes`.
     'result lost': () => onUpdate('tasks', (q, set) => set.status === 'done' && ('result' in set || 'notes' in set), (q, u) => {
       const { result, notes, ...rest } = u.$set;

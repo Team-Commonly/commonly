@@ -4,7 +4,8 @@
 // What is owed is still saved after a kill, as a repair outside the request at the next request,
 // unless `breaks` has 'repair'. With 'gives up' only for 24 hours; `pass` lets hours go by.
 // `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
-// With 'holds', an agent's message wakes the agent it names only after `holdMs`.
+// With 'holds', an agent's message wakes the agent it names only after `holdMs`. With 'holds
+// the fifth', so does the fifth wake from one agent to another, if all before it were closed.
 // With 'line first', nothing can hold a write back: it goes out before the kill.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -30,8 +31,17 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
     if (current && broken.has('setup wake')) return;
     events.push(event);
   };
-  const tell = (agent, { taskId, title }, what) => {
-    send(agent, how.has('combines') ? { content: `Several changes, one of them to "${title}"` } : { taskId, content: `${taskId} ${what}` });
+  const woken = new Map();
+  const tooOften = (who, agent) => {
+    if (who.person || !how.has('holds the fifth')) return false;
+    // A wake that joins one still open wakes nobody by itself.
+    if (events.some((e) => e.to === agent && e.status !== 'closed')) return false;
+    const pair = `${who.name} ${agent}`;
+    woken.set(pair, (woken.get(pair) || 0) + 1);
+    return woken.get(pair) > 4;
+  };
+  const tell = (agent, { taskId, title }, what, held = false) => {
+    send(agent, how.has('combines') ? { content: `Several changes, one of them to "${title}"` } : { taskId, content: `${taskId} ${what}` }, held);
     if (how.has('lists later')) send(agent, { content: `Your open work: ${taskId}, TASK-99` });
   };
   const note = (who, text) => ({ text: how.has('other words') ? 'changed' : text, author: who.name, createdAt: new Date().toISOString() });
@@ -83,7 +93,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
         status: 'pending', createdBy: c.who, updates: [note(c.who, `Created by ${c.who.name}`)],
       };
       pod.tasks.push(task);
-      if (!broken.has('task wake')) tell(task.assignee, task, 'is yours');
+      if (!broken.has('task wake')) tell(task.assignee, task, 'is yours', tooOften(c.who, task.assignee));
       return { task };
     }],
     ['POST', '/api/v1/tasks/:pod/:task/claim', (c) => {
@@ -134,7 +144,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, holdMs = 1500, k
     const names = new Set([...c.body.content.matchAll(/@(\S+)/g)].map((m) => m[1]));
     if (replied) names.add(replied.author);
     if (!broken.has('message wake')) names.forEach((name) => send(
-      name, how.has('combines') ? { messageId: 'another', coalesced: [{ messageId: message.id }] } : { messageId: message.id, content: message.content }, how.has('holds') && !c.who.person,
+      name, how.has('combines') ? { messageId: 'another', coalesced: [{ messageId: message.id }] } : { messageId: message.id, content: message.content }, (how.has('holds') && !c.who.person) || tooOften(c.who, name),
     ));
     return message;
   }

@@ -171,6 +171,13 @@ test('a wake that is held and never sent is lost', async () => {
   assert.ok(held.owed > 0 && held.came === 0, JSON.stringify(held));
 });
 
+test('the case with one wake too many gets it held, and every wake before it closed', async () => {
+  const how = { ...killed, does: ['holds the fifth'], holdMs: 100 };
+  const { found, held } = await quiet(how, actions.filter((a) => a.holds || /^give a task|names an agent/.test(a.name)));
+  assert.deepEqual([...new Set(found.filter((f) => f.held).map((f) => f.action))], actions.filter((a) => a.holds).map((a) => a.name));
+  assert.ok(held.owed >= 3 && held.came === held.owed, JSON.stringify(held));
+});
+
 test('a repair after the wait is reported with how long the test waited', async () => {
   const { rows } = await brokenRules(['task wake', 'chat line'], [...only('create a task'), ...only('claim a task')]);
   const broken = rows.filter((r) => /^broken/.test(r.verdict));

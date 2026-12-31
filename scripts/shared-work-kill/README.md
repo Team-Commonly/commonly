@@ -34,7 +34,8 @@ The test's own unit tests run anywhere, on Node 22:
   show a loss, but they don't prove a rule.
 - **faults**: does the test notice? It breaks one rule at a time on purpose, in its own
   servers. Each fault must be caught by its own rule and no other. A missed one fails the job.
-  "A claim is saved without the line that it owes" can be caught only on a server that owes it.
+  "A claim is saved without the line that it owes" can be caught only on a server that owes it,
+  and "a held wake is never sent on" only on a server that holds wakes.
 
 ## What is checked
 | action | what is owed |
@@ -44,6 +45,7 @@ The test's own unit tests run anywhere, on Node 22:
 | release or block a task | the change is saved whole; the assigned agent is woken; whoever created it is told |
 | claim a task | the claim is saved whole, and a line about it is in the chat, once |
 | a message names an agent, or a person answers one | the message is there and the agent is woken |
+| an agent wakes another once too often | the message is there and the agent is woken, later if the server holds that wake |
 | an agent asks for its events, and the answer is lost | the same event comes back |
 | an agent closes a delivery | it's closed, or it comes back; never neither |
 | an agent takes a delivery and goes silent | it comes back, and only the latest delivery can be closed |
@@ -65,8 +67,9 @@ None of this is called broken. Where the test can't tell, it says "not tested" a
 - Word its history and its chat lines in its own way, and write more than one line. The same
   line twice is one too many.
 - Hold a wake when agents wake one another too often, and send it later. It's still owed. The
-  test sees in the log of writes that it was held, and waits up to 12 minutes more for it.
-  The report counts these wakes. A setup whose own wake is held fails the job.
+  test sees in the log of writes that it was held, and waits up to 5 minutes more for it.
+  The report counts these wakes. A setup whose own wake is held fails the job. One case has
+  a wake held on purpose. It covers the end of the wait, not a person who acts before that.
 - Save a quiet line for the creator that rides along with their next wake. It is allowed, but
   it isn't a wake, so the creator still counts as not told.
 
