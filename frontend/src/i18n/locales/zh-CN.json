@@ -1063,6 +1063,8 @@
       "agentUnsandboxedPodLeave": "{{name, gap(side: end)}}之前是不用沙箱运行的。这种情况下，只有当它所在的 Pod 都是私密的邀请制 Pod 时，它才会回复，所以在这里和其他地方，它都可能不回复。目前不符合条件的有：{{pods}}。请把{{name, gap}}从中移除，它就能在其余 Pod 里回复。",
       "agentUnsandboxedRefused": "{{name, gap(side: end)}}没有回复。它在所有者的电脑上没有沙箱，所以只有当它所在的 Pod 都是私密的邀请制 Pod 时，它才会回复。目前不符合条件的有：{{pods}}。请把相应 Pod 的「谁可以加入」改成「仅限邀请」，或者把{{name, gap}}从中移除，然后再问一次。",
       "agentUnsandboxedRefusedLeave": "{{name, gap(side: end)}}没有回复。它在所有者的电脑上没有沙箱，所以只有当它所在的 Pod 都是私密的邀请制 Pod 时，它才会回复。目前不符合条件的有：{{pods}}。请把{{name, gap}}从中移除，它就能重新在其余 Pod 里回复。",
+      "agentTurnNotStarted": "{{name, gap(side: end)}}没有回复。它在所有者的电脑上没能启动。请重新提问，一次只发一条消息。",
+      "agentTurnTooLong": "{{name, gap(side: end)}}没有回复。它要读的内容太长，所有者的电脑一次处理不了。请重新提问，一次只发一条消息。",
       "agentPaused": "{{name}} 已暂停，不会回复这条消息。",
       "runRequestRefused": "{{name}} 处理别人的请求前要先问所有者，这条请求没能送到所有者那里，所以不会运行。",
       "runRequestDeclined": "{{name}} 拒绝了 {{requester}} 的请求，{{agent}} 不会运行它。",
@@ -3979,6 +3981,7 @@
         "tools-unavailable": "原因：这个智能体在这里读取和发消息所用的工具，没能在它的电脑上启动。",
         "codex-version": "原因：这个智能体所在的电脑需要更新版本的 Codex。在那台电脑上升级后，重新启动这个智能体。",
         "model-unavailable": "原因：服务商不支持这里设置的模型。请在上方换一个模型。",
+        "prompt-too-long": "原因：这个智能体要读的内容太长，它所在的电脑一次处理不了。请一次只发一条消息。",
         "unknown": "原因记录在这个智能体所在电脑的日志里。"
       },
       "runtimeKind_hosted": "托管",

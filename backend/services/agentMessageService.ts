@@ -151,6 +151,10 @@ const NO_REPLY_SENTINEL = 'NO_REPLY';
 // (cli/src/lib/turn-failure-notice.js, pinned by a test). An exact match, so
 // the exemption below can't carry anything else past the guard.
 const CUT_OFF_LINE = 'I got cut off before I could finish that, so please ask me again if anything is missing.';
+// The wrapper's line after three failures in a row that it can't name (its
+// UNRECOGNISED_FAILURE_NOTICE, pinned by service/turnNotStarted.test.js).
+const TRIES_FAILED_LINE = 'I can’t answer right now: my last few tries to answer failed. '
+  + 'Whoever runs me can look in my log. If I still haven’t answered later, send your message again.';
 // `trim()` does not remove every invisible Unicode code point. Normalize a
 // decision-only copy before total-match and leading-sentinel checks so one
 // invisible prefix cannot bypass both suppression paths. Do not rewrite the
@@ -2007,6 +2011,16 @@ class AgentMessageService {
         const err = routeError as { message?: string };
         console.warn('DM routing failed, posting error in original pod:', err.message);
       }
+    }
+
+    // F873: the chat was told a moment ago that this agent couldn't start.
+    if (sanitizedContent === TRIES_FAILED_LINE
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      && await require('./turnNotStartedLineService').toldInTheLastHour({ podId: String(podId), agentName, instanceId })) {
+      AgentMessageService.logMessageLifecycle('skipped', {
+        agentName, instanceId, podId: String(podId), reason: 'not_started_told',
+      });
+      return { success: true, skipped: true, reason: 'not_started_told' };
     }
 
     const dedupePod = sourcePod || (await Pod.findById(podId).select('type').lean() as { type?: string } | null);

@@ -290,6 +290,28 @@ export async function emitUnsandboxedPodLine(line: UnsandboxedPodLine): Promise<
 }
 
 /**
+ * F873. The agent's last turn ended before its tool ran, so a person who wrote is
+ * waiting on nothing. `tooLong` is a CLI that says why; an older one can't.
+ * Callers dedupe with `hasTurnNotStartedLineSince`.
+ */
+interface TurnNotStartedLine extends StoppedLine {
+  tooLong: boolean;
+}
+
+export async function emitTurnNotStartedLine(line: TurnNotStartedLine): Promise<void> {
+  const why = line.tooLong
+    ? `${line.agentLabel} didn't answer. What it had to read was too long for its owner's computer to take in at once.`
+    : `${line.agentLabel} didn't answer. It couldn't start on its owner's computer.`;
+  await insertSystemLine(line, `${why} Ask again, one message at a time.`, {
+    kind: 'system-action',
+    action: 'agent-turn-not-started',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+    tooLong: line.tooLong,
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
+/**
  * F270. A DM to an agent whose rows are all paused. It promises nothing: a paused
  * agent queues nothing, its owner may have gone, and a resume may land in a pod
  * this person isn't in. Callers dedupe with `hasPausedLineSince`.
@@ -517,6 +539,11 @@ export const hasRemovedLineSince = (podId: string, agentKey: string, since: Date
 /** Whether an unsandboxed-pod line for this agent sits in the pod since `since`; no pool reads as yes. */
 export const hasUnsandboxedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
   hasAgentLineSince('agent-unsandboxed-pod', podId, agentKey, since)
+);
+
+/** Whether a turn-not-started line for this agent sits in the pod since `since`; no pool reads as yes. */
+export const hasTurnNotStartedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
+  hasAgentLineSince('agent-turn-not-started', podId, agentKey, since)
 );
 
 /** Whether a paused line for this agent sits in the pod since `since`; no pool reads as yes. */

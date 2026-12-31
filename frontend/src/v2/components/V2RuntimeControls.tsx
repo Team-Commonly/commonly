@@ -26,6 +26,7 @@ export type RuntimeUpdate = { adapter?: string; model?: string; effort?: string 
 // else, or none, points at the log on the agent's computer.
 const SPAWN_FAILURE_REASONS = new Set([
   'claude-signed-out', 'login', 'wont-start', 'out-of-allowance', 'tools-unavailable', 'codex-version', 'model-unavailable',
+  'prompt-too-long',
 ]);
 const canonical = (value?: string) => value === 'claude-code' ? 'claude' : value || '';
 /**

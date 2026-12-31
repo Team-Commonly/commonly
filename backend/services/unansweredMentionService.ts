@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { askedSomeoneElse } from './mentionCoalesce';
 import { emitUnansweredMentionLine } from './systemActionLineService';
+import { toldNotStarted } from './turnNotStartedLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -252,9 +253,10 @@ export async function noteUnansweredMention(
     isBot: true,
     'botMetadata.agentName': agentName,
     'botMetadata.instanceId': instanceId,
-  }).select('username profilePicture botMetadata').lean() as {
+  }).select('username profilePicture botMetadata +lastTurn').lean() as {
     _id: unknown; username?: string; profilePicture?: string | null;
     botMetadata?: { displayName?: string; instanceId?: string };
+    lastTurn?: { outcome?: string; reason?: string | null; at?: Date } | null;
   } | null;
   if (!agent) return false;
 
@@ -269,6 +271,17 @@ export async function noteUnansweredMention(
     if (told.has(key)) return;
     if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) return;
     if (!await agentPostedSince(pool, agent._id, podId, since, { answering })) {
+      const beside = {
+        messageId: (messageId as string | number | null | undefined) ?? null,
+        threadRootId: (payload.threadRootId as string | number | null | undefined) ?? null,
+      };
+      // F873: it never started, so it isn't offline, and the chat may say so already.
+      if (await toldNotStarted({
+        agent, agentName, podId, since, beside,
+      })) {
+        told.add(key);
+        return;
+      }
       await emitUnansweredMentionLine({
         podId,
         actorUserId: String(agent._id),
@@ -278,8 +291,7 @@ export async function noteUnansweredMention(
         agentLabel: AgentIdentityService.resolveAgentDisplayLabel(agent, agentName),
         attempts: Number(event.attempts) || 0,
         ...(stillPending ? { stillPending: true } : {}),
-        messageId: (messageId as string | number | null | undefined) ?? null,
-        threadRootId: (payload.threadRootId as string | number | null | undefined) ?? null,
+        ...beside,
       });
       told.add(key);
     }
