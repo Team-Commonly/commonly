@@ -464,7 +464,8 @@ if (tarball) {
     log(`scripts blocked: the CLI's printed commands:\n  ${hints.shim.map((line) => line.trim()).join('\n  ') || '(none)'}`);
     hints.problems.forEach((problem) => fail(`scripts blocked: ${problem}`));
   }
-  // Gated: more waiting text than one Windows command can hold (F873).
+  // Gated: more waiting text than one Windows command can hold (F873). Ten is what
+  // the CLI takes in one turn unless told otherwise (`inboxBatchLimit`, agent.js).
   const says = Array.from({ length: 10 }, (_, i) => `@${AGENT} message ${i + 1}: ${'please read all of this 你好 '.repeat(160)}`);
   publishedOutcome(await walk('ten long messages', tarball, { says })).fail
     .forEach((problem) => fail(`ten long messages: ${problem}`));

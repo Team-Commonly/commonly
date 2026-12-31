@@ -186,7 +186,9 @@ for (const [name, adapter, ctx] of seats) {
 }
 
 console.log(`the person, then the rights on the instructions file while a turn ran:\n${rights}`);
-const strangers = strangersOn(rights);
+// It throws when the rights couldn't be read: that fails this check, and the ones after it still run.
+let strangers;
+try { strangers = strangersOn(rights); } catch (err) { strangers = [err.message]; }
 check('only the person, Administrators and SYSTEM may open the instructions file', !strangers.length, strangers.join(', '));
 check('no instructions file is left', folders().length === 0 && !existsSync(left), folders().join(', '));
 

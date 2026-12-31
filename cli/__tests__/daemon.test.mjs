@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 
 const daemonTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'commonly-daemon-test-'));
@@ -59,7 +60,7 @@ afterAll(() => {
 describe('daemon credential storage', () => {
   test('a bad configuration exits 78 and a saved marker parks launchd on the next start', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'commonly-daemon-run-'));
-    const entry = new URL('../src/index.js', import.meta.url).pathname;
+    const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
     try {
       const run = () => spawnSync(process.execPath, [entry, 'daemon', 'run'], {
         env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 10_000,

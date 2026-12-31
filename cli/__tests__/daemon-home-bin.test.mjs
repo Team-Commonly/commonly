@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import http from 'http';
 import fs from 'fs';
 import path, { delimiter } from 'path';
+import { fileURLToPath } from 'url';
 import { describe, expect, test } from '@jest/globals';
 
 import { daemonPathAdditions, withHomeBin } from '../src/lib/home-bin.js';
@@ -91,7 +92,7 @@ posixOnly('a daemon on the service PATH reports a Codex in ~/.local/bin on a Mac
   // Not /usr/bin: a machine with its own Codex there would answer instead.
   const servicePath = path.join(home, 'service-bin');
   fs.mkdirSync(servicePath);
-  const entry = new URL('../src/index.js', import.meta.url).pathname;
+  const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
   const child = spawn(process.execPath, [entry, 'daemon', 'run'], {
     env: {
       ...process.env, HOME: home, PATH: servicePath, CODEX_HOME: path.join(home, '.codex'), COMMONLY_NO_UPDATE_CHECK: '1',

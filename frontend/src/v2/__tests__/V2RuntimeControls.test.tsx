@@ -218,6 +218,9 @@ test('a failed spawn names its reason, or points at the log when it has none', (
   const view = render(<Controls runtime={{ ...listener, observation: { ...failed, lastSpawnFailure: 'claude-signed-out' } }} onSave={jest.fn()} />);
   expect(screen.getByTestId('runtime-spawn-failure')).toHaveTextContent(/Claude Code isn’t signed in on the computer this agent runs on/);
   view.unmount();
+  const tooLong = render(<Controls runtime={{ ...listener, observation: { ...failed, lastSpawnFailure: 'prompt-too-long' } }} onSave={jest.fn()} />);
+  expect(screen.getByTestId('runtime-spawn-failure')).toHaveTextContent(/was too long for its computer to take in at once/);
+  tooLong.unmount();
   const next = render(<Controls runtime={{ ...listener, observation: { ...failed, lastSpawnFailure: null } }} onSave={jest.fn()} />);
   expect(screen.getByTestId('runtime-spawn-failure')).toHaveTextContent('The reason is in the agent’s log on the computer it runs on.');
   next.unmount();
