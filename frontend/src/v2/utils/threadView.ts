@@ -61,11 +61,16 @@ const rootOf = (m: V2Message): string | null => (
   m.thread_root_id === null || m.thread_root_id === undefined ? null : String(m.thread_root_id)
 );
 const whenOf = (m: V2Message): string => String(m.created_at || m.createdAt || '');
-const isClaimLine = (m: V2Message): boolean => (
-  (m.message_type === 'system' || m.messageType === 'system')
-  && m.payload?.kind === 'system-action'
-  && m.payload.action === 'task-claimed'
+const isSystemLine = (m: V2Message): boolean => m.message_type === 'system' || m.messageType === 'system';
+const isActionLine = (m: V2Message, action: string): boolean => (
+  isSystemLine(m) && m.payload?.kind === 'system-action' && m.payload.action === action
 );
+const isClaimLine = (m: V2Message): boolean => isActionLine(m, 'task-claimed');
+/**
+ * "Not every agent could be told about this message" (F856). It is stored under
+ * whoever wrote that message, and it is news to them.
+ */
+export const isWakeGaveUpLine = (m: V2Message): boolean => isActionLine(m, 'wake-gave-up');
 
 /**
  * Collapse each run of two or more consecutive claim lines into one summary
@@ -174,7 +179,8 @@ const parseMs = (iso: string | null | undefined): number | null => {
  *
  * With a stored `lastReadAt`: the later of it and the viewer's own newest
  * message in the thread, the root included (writing in a thread means you saw
- * what came before).
+ * what came before). A system line stored under the viewer isn't one: the server
+ * wrote it.
  *
  * Without one, the own-message fallback applies, but never earlier than the
  * read-tracking epoch: before the epoch nobody could store a read point, so a
@@ -196,7 +202,7 @@ export const threadReadPoint = (
   let own: number | null = null;
   if (viewerId) {
     for (const m of [root, ...replies]) {
-      if (String(m.user_id || '') !== String(viewerId)) continue;
+      if (String(m.user_id || '') !== String(viewerId) || isSystemLine(m)) continue;
       const at = timeOf(m);
       if (at !== Number.NEGATIVE_INFINITY && (own === null || at > own)) own = at;
     }
@@ -208,14 +214,16 @@ export const threadReadPoint = (
   return Math.max(own, epoch);
 };
 
-/** Replies another user wrote after the read point. None without a point. */
+/** Replies the viewer didn't write, after the read point. None without a point. */
 export const unreadRepliesOf = (
   replies: V2Message[],
   viewerId: string | null | undefined,
   readPoint: number | null,
 ): V2Message[] => {
   if (readPoint === null) return [];
-  return replies.filter((r) => String(r.user_id || '') !== String(viewerId || '') && timeOf(r) > readPoint);
+  return replies.filter((r) => (
+    (String(r.user_id || '') !== String(viewerId || '') || isWakeGaveUpLine(r)) && timeOf(r) > readPoint
+  ));
 };
 
 export const buildThreadView = (

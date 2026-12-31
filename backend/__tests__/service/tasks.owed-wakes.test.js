@@ -34,6 +34,7 @@ const taskEvents = require('../../services/taskEventService');
 const { emitSystemActionLine } = require('../../services/systemActionLineService');
 const { sendDueWakes } = require('../../services/taskOwedWakes');
 const AgentEventService = require('../../services/agentEventService');
+const lineKeys = require('../../repositories/messageOwedWakeRepository');
 const hostedRuntime = require('../../services/hostedRuntimeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const RoomGrant = require('../../models/RoomGrant').default || require('../../models/RoomGrant');
@@ -642,6 +643,7 @@ describe('a task change and the wake it owes (F846)', () => {
   // F856: the chat line of a claim is owed with its wake.
   describe('the line "X claimed TASK-n"', () => {
     const written = () => emitSystemActionLine.mock.calls.map(([line]) => line);
+    const texts = async () => (await Task.findOne({ taskId: 'TASK-001' }).lean()).updates.map(({ text }) => text);
     const noPostgres = new Error('no postgres');
 
     beforeEach(async () => {
@@ -708,6 +710,96 @@ describe('a task change and the wake it owes (F846)', () => {
       ]);
       expect(await wakes('rivet')).toHaveLength(1);
       expect(error).toHaveBeenCalledWith(expect.stringContaining('gave up on TASK-001'));
+    });
+
+    test('given up on together with the wake is said in the same note', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      emitSystemActionLine.mockRejectedValue(noPostgres);
+      const enqueue = jest.spyOn(AgentEventService, 'enqueue').mockRejectedValue(new Error('no database'));
+      await claim('marlow', 1);
+      await waitFor(() => enqueue.mock.calls.length > 0 && written().length > 0);
+      await Task.updateOne({ taskId: 'TASK-001' }, { $set: { 'owedWakes.0.tries': 29 } }, { timestamps: false });
+      const before = await texts();
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(0);
+      const after = await texts();
+      expect(after.slice(0, -1)).toEqual(before);
+      expect(after.at(-1)).toMatch(
+        /^Not every agent could be told about this change: ".+"\. The line about this claim could not be posted in the pod\. The server tried for a day and has stopped\. Mention whoever should act on it\.$/,
+      );
+    });
+
+    test('is said to be missing on the task, once, when the account that claimed it is gone', async () => {
+      emitSystemActionLine.mockRejectedValueOnce(noPostgres);
+      const enqueue = jest.spyOn(AgentEventService, 'enqueue')
+        .mockRejectedValueOnce(new Error('no database')).mockRejectedValueOnce(new Error('no database'));
+      await claim('marlow', 1);
+      await waitFor(() => enqueue.mock.calls.length > 0 && written().length > 0);
+      await User.deleteOne({ username: 'marlow' });
+      const before = await texts();
+      const { updatedAt } = await Task.findOne({ taskId: 'TASK-001' }).lean();
+
+      // The wake fails once more, so what is owed is looked at twice.
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(1);
+      await sendDueWakes(later(10));
+
+      expect(await texts()).toEqual([
+        ...before,
+        'The line about this claim could not be posted in the pod: the account that claimed it no longer exists.',
+      ]);
+      expect(written()).toHaveLength(1);
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(await owedRows()).toHaveLength(0);
+      expect((await Task.findOne({ taskId: 'TASK-001' }).lean()).updatedAt).toEqual(updatedAt);
+    });
+
+    test('is not called missing when it was written, the wake failed and the account is gone', async () => {
+      jest.spyOn(AgentEventService, 'enqueue').mockRejectedValueOnce(new Error('no database'));
+      await claim('marlow', 1);
+      await waitFor(async () => (await owedRows())[0].owedWakes[0].claimLine === false);
+      await User.deleteOne({ username: 'marlow' });
+      const before = await texts();
+      await sendDueWakes(later(2));
+      expect(await texts()).toEqual(before);
+      expect(written()).toHaveLength(1);
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(await owedRows()).toHaveLength(0);
+    });
+
+    test('is not called missing when the server stopped right after it and the account is gone', async () => {
+      const known = jest.spyOn(lineKeys, 'hasSystemLine').mockRejectedValueOnce(noPostgres).mockResolvedValueOnce(true);
+      await beforeTheWake(() => claim('marlow', 1));
+      await waitFor(() => written().length === 1);
+      await User.deleteOne({ username: 'marlow' });
+      const before = await texts();
+
+      // While its key can't be read, nothing is said.
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(1);
+      await sendDueWakes(later(10));
+
+      const [{ onceKey }] = written();
+      expect(known.mock.calls).toEqual([[onceKey], [onceKey]]);
+      expect(await texts()).toEqual(before);
+      expect(written()).toHaveLength(1);
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(await owedRows()).toHaveLength(0);
+    });
+
+    test('is not called missing when it was written and only the agents are given up on', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      jest.spyOn(AgentEventService, 'enqueue').mockRejectedValue(new Error('no database'));
+      await claim('marlow', 1);
+      await waitFor(async () => (await owedRows())[0].owedWakes[0].claimLine === false);
+      emitSystemActionLine.mockRejectedValue(noPostgres);
+      await Task.updateOne({ taskId: 'TASK-001' }, { $set: { 'owedWakes.0.tries': 29 } }, { timestamps: false });
+      await sendDueWakes(later(2));
+      expect(await owedRows()).toHaveLength(0);
+      expect((await texts()).at(-1)).toMatch(
+        /^Not every agent could be told about this change: ".+"\. The server tried for a day and has stopped\. Mention whoever should act on it\.$/,
+      );
+      expect(written()).toHaveLength(1);
     });
 
     test('is not owed where there is no PostgreSQL to write it to', async () => {

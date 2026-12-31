@@ -318,10 +318,13 @@ export const holdRunRequest = async ({
     console.warn('[run-request] card post failed:', (error as Error).message);
   }
   if (!posted?.success || !posted?.message) {
-    // Nobody can answer it and it won't run, so its copy goes in the same write.
-    Object.assign(row, withoutHeldWords(row), { status: 'moot' });
-    await row.save();
-    return false;
+    // Nobody can answer it and it won't run, so its copy goes in the same write. But
+    // another server may have put this very request to the owner meanwhile (F856).
+    const ended = await ApprovalAction.findOneAndUpdate(
+      { _id: row._id, status: 'flagged', messageId: { $in: [null, ''] } },
+      { $set: { ...withoutHeldWords(row), status: 'moot' } },
+    );
+    return ended ? false : 'pending';
   }
   // The card is in the pod and answerable from there, so it is held whatever
   // happens next: the caller must not tell the asker it won't run.

@@ -205,6 +205,33 @@ describe('read point, unread count and the latest-reply preview', () => {
     expect(c.newestUnreadAgentAt).toBeNull();
   });
 
+  // F856: the server stores its line under whoever wrote the message it is about.
+  describe('a line the server wrote under my name', () => {
+    const line = (id: number, min: number, action: string) => ({
+      ...msg(id, { thread_root_id: 1, user_id: ME, created_at: at(min) }),
+      message_type: 'system',
+      payload: { kind: 'system-action', action, actorName: 'me' },
+    });
+
+    test('doesn\'t read what came before it', () => {
+      const c = view([
+        msg(1, { user_id: ME, created_at: at(0) }),
+        msg(2, { thread_root_id: 1, user_id: 'bot', user: agent, created_at: at(1) }),
+        line(3, 2, 'task-claimed'),
+      ]);
+      expect(c.unreadCount).toBe(1);
+      expect(c.unreadAgentCount).toBe(1);
+    });
+
+    test('is unread when it says that not every agent could be told', () => {
+      const messages = [msg(1, { user_id: ME, created_at: at(0) }), line(2, 5, 'wake-gave-up')];
+      const c = view(messages);
+      expect(c.unreadCount).toBe(1);
+      expect(c.unreadAgentCount).toBe(0);
+      expect(view(messages, new Map([['1', at(5)]])).unreadCount).toBe(0);
+    });
+  });
+
   test('own-message fallback: my later reply wins over an older server marker', () => {
     const c = view([
       msg(1, { user_id: 'someone', created_at: at(0) }),

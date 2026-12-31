@@ -4,7 +4,7 @@ import { HistorySearchState, V2Message, V2Start } from '../hooks/useV2PodDetail'
 import { UseV2ThreadState } from '../hooks/useV2ThreadState';
 import { WELCOME_HOSTED_ACTION, type WelcomeHostedStartState } from '../hooks/useWelcomeHostedStart';
 import { orderStarts, primaryStartIds, type WelcomePick } from '../utils/welcomePick';
-import { ThreadViewItem } from '../utils/threadView';
+import { ThreadViewItem, isWakeGaveUpLine } from '../utils/threadView';
 import { isGroupedWithPrevious } from '../utils/messageGrouping';
 import V2MessageRow from './V2MessageRow';
 import V2ThreadCard from './V2ThreadCard';
@@ -718,8 +718,11 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
         // A settled request either became the human's ruling in the flat
         // transcript above, or (a hand-back) stayed a card that shows the
         // ruling itself. Its durable ruling reply remains in the server list,
-        // but rendering it too would show the same pick twice.
-        if (settledDecisionByMessageId.has(item.rootId)) return null;
+        // but rendering it too would show the same pick twice. A line that not
+        // every agent heard of the ruling shows nowhere else, so it stays (F856).
+        if (settledDecisionByMessageId.has(item.rootId)) {
+          return item.replies.filter(isWakeGaveUpLine).map((line) => renderMessage(line, undefined));
+        }
         const rootItem = view[index - 1];
         const rootMessage = rootItem && rootItem.kind === 'message' && String(rootItem.message.id) === item.rootId
           ? rootItem.message

@@ -151,8 +151,9 @@ that was already saved, which invited a second send.
   as a listener, or collected it as the one it was for, a later try looks for nobody
   else, even if that agent has stopped or passed the message on since. An agent that
   was left a copy to read later isn't started on a later try either. When the pick
-  itself fails and nobody would start on the message without one, no agent is woken
-  on that try. A later try that can't read who wrote the message waits for the next.
+  itself fails, no other agent is woken on that try if nobody would start on the
+  message without one, or if it is about a hosted agent's task or PR. A later try that
+  can't read who wrote the message waits for the next.
 - **A wake held over the wake limit counts as told** (F849, ADR-018 D6.6). A held
   event carries the message's id, so a later try adds no second one, and the
   limit's own job sends it on. A later try of a person's message isn't that person
@@ -163,11 +164,13 @@ that was already saved, which invited a second send.
   deletes nothing on that pass.
 - **One request for an agent's owner.** A message held until the agent's owner says
   yes is saved under an id made from the message and the agent. A second try finds
-  the request and its card, so there is one answer and at most one run.
+  the request and its card, so there is one answer and at most one run. A try that
+  can't look for them refuses nothing and leaves the message to the next one.
 - **The line "X claimed TASK-n"** is owed with the claim's own wake and written once
   for it, under a key saved in the line's INSERT (`system_line_keys`). The claim's
-  answer doesn't wait for it. After a day of failed tries the task says that the line
-  is missing.
+  answer doesn't wait for it. After a day of failed tries, or once the account that
+  claimed the task is deleted, the task says that the line is missing, unless an
+  earlier try wrote it.
 
 Limits:
 
