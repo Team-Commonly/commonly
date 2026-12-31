@@ -81,7 +81,14 @@ concurrency:
 jobs:
   byo:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scenario: 20s, server: this }
+          - { scenario: known, server: this }
+          - { scenario: ten, server: this }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,7 +98,7 @@ jobs:
           node-version: '22'
       # The same Claude Code the other real-Claude smokes pin.
       - name: Install Claude Code
-        run: npm i -g @anthropic-ai/claude-code@2.1.318
+        run: npm i -g @anthropic-ai/claude-code@2.1.358
       # Codex at the version the dispatch names, checked as a plain x.y.z
       # before it reaches the shell.
       - name: Install Codex
@@ -114,10 +121,35 @@ jobs:
           npm ci --ignore-scripts
           tgz=$(npm pack --silent --pack-destination "$RUNNER_TEMP" | tail -n 1)
           echo "tarball=$RUNNER_TEMP\\$tgz" >> "$GITHUB_OUTPUT"
+      - name: The server as it was before this change
+        if: matrix.server == 'main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin 94b17e65ad9b0c513a3c3b63c605b8e1c9c7b8cf
+          rm -rf backend
+          git checkout -q 94b17e65a -- backend
+          test ! -e backend/services/oneMessageAtATime.ts
+      - name: Build the real server
+        shell: bash
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          npm ci --include=dev --no-audit --no-fund
+          npm run build
+      - name: Start Postgres
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name 'postgresql*' | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          $env:PGPASSWORD = 'root'
+          & "$env:PGBIN\psql" -h 127.0.0.1 -U postgres -c 'CREATE DATABASE commonly'
       - name: Walk the page's Windows lines
         # The npm wait is capped at 4 min; this keeps a hang that outlives the cap inside the 40-minute job.
-        timeout-minutes: 34
+        timeout-minutes: 65
         env:
+          PROBE_SCENARIO: ${{ matrix.scenario }}
           COMMONLY_BYO_TREE_TARBALL: ${{ steps.pack.outputs.tarball }}
           # A CLI fix reaches npm only after merge, so on a PR the published
           # leg is reported and this tree's leg decides. Dispatched, both do.
@@ -136,4 +168,4 @@ jobs:
             $value = [Environment]::GetEnvironmentVariable($name)
             if ($value) { Write-Output "::add-mask::$value" }
           }
-          node cli/scripts/windows-byo-smoke.mjs
+          node cli/scripts/windows-real-server-probe.mjs
