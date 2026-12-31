@@ -51,6 +51,7 @@
  * Never run it on a machine you use.
  */
 import { spawn, spawnSync } from 'child_process';
+import { randomBytes } from 'crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { createServer } from 'http';
 import { tmpdir } from 'os';
@@ -158,6 +159,7 @@ const modelServer = createServer(async (req, res) => {
   }
   let body = {};
   try { body = JSON.parse(raw || '{}'); } catch { /* answered anyway */ }
+  noteModel(raw);
   if (body.stream) {
     sse(res, body.model);
     return;
@@ -192,6 +194,59 @@ for (const dir of ['C:\\Program Files\\ClaudeCode', 'C:\\ProgramData\\ClaudeCode
 // else gets `{}`, which every best-effort read accepts.
 let leg = null;
 const api = { calls: [] };
+// The server's queue for one agent and one pod, with the rules of
+// agentEventService: a claim hands out every waiting row and counts one
+// attempt, a renewal keeps it, a client that goes silent has it put back after
+// 3 minutes, the sweep every 10 minutes puts back the rest, and a row at 3
+// attempts is given up by that sweep.
+const queue = [];
+const zero = Date.now();
+let firstFailureAt = 0;
+let lastPostAt = 0;
+const clock = () => { const t = Math.round((Date.now() - zero) / 1000); return `+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+const note = (line) => console.log(`TIMELINE ${clock()} ${line}`);
+const nameOf = (id) => queue.find((r) => r._id === id)?.name || id;
+const enqueue = (name, chars, attempts = 0) => {
+  const text = `@${AGENT} ${name}: please answer this message. `;
+  const content = `${text}${'lorem ipsum dolor '.repeat(Math.ceil(chars / 18))}`.slice(0, Math.max(chars, text.length));
+  queue.push({
+    _id: randomBytes(12).toString('hex'), name, content, attempts, status: 'pending', deliveryId: null, deliveredAt: null, silent: false, createdAt: Date.now(),
+  });
+  note(`WRITTEN ${name} (${content.length} characters, ${attempts} attempts used)`);
+};
+const claimPage = (query) => {
+  const only = (query.get('onlyIds') || '').split(',').filter(Boolean);
+  const pending = queue.filter((r) => r.status === 'pending' && (!only.length || only.includes(r._id)));
+  const events = pending.slice(0, Number(query.get('limit')) || 20).map((row) => {
+    Object.assign(row, {
+      status: 'delivered', attempts: row.attempts + 1, deliveredAt: Date.now(), deliveryId: randomBytes(16).toString('hex'), silent: false,
+    });
+    return {
+      _id: row._id, type: 'chat.mention', podId: POD, attempts: row.attempts, createdAt: new Date(row.createdAt).toISOString(),
+      payload: { content: row.content, userId: OWNER, senderIsHuman: true, deliveryId: row.deliveryId },
+    };
+  });
+  if (events.length) note(`HANDED OUT ${events.map((e) => `${nameOf(e._id)}(try ${e.attempts})`).join(' ')}`);
+  return { events, inboxCount: pending.length };
+};
+const putBack = (rows, why) => {
+  if (!rows.length) return;
+  for (const row of rows) Object.assign(row, { status: 'pending', deliveryId: null, deliveredAt: null, silent: false });
+  note(`PUT BACK (${why}) ${rows.map((r) => r.name).join(' ')}`);
+};
+const sweep = (minute) => {
+  const now = Date.now();
+  const out = queue.filter((r) => r.status === 'delivered');
+  putBack(out.filter((r) => r.attempts < 3 && r.silent && now - r.deliveredAt > 3 * 60_000), 'silent 3 min');
+  if (minute % 10 !== 0) return;
+  putBack(out.filter((r) => r.status === 'delivered' && r.attempts < 3 && now - r.deliveredAt > 10 * 60_000), '10 min');
+  const gone = out.filter((r) => r.status === 'delivered' && r.attempts >= 3 && now - r.deliveredAt > 10 * 60_000);
+  for (const row of gone) {
+    row.status = 'failed';
+    note(`GIVEN UP ${row.name}: ${lastPostAt > row.createdAt ? 'no line, the agent has posted since' : "the server's line: didn't answer this and may be offline"}`);
+  }
+};
+const noteModel = (raw) => note(`MODEL REACHED with ${[...new Set(raw.match(/\b(?:old|short|later|one)-\d\b/g) || [])].join(' ') || 'no message of ours'}`);
 const json = (res, body, status = 200) => {
   res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 };
@@ -226,23 +281,40 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && pathname === '/api/agents/runtime/events') {
-    if (leg && leg.next < leg.mentions.length && (leg.next === 0 || leg.acks.has(`${leg.eventId}-${leg.next - 1}`))) {
-      const mention = leg.mentions[leg.next];
-      leg.policy = mention.policy;
-      const id = `${leg.eventId}-${leg.next}`;
-      leg.next += 1;
-      leg.delivered = true;
-      json(res, {
-        events: [{
-          _id: id,
-          type: 'chat.mention',
-          podId: POD,
-          payload: { content: `@${AGENT} say hello from Windows${mention.pad ? `\n${'lorem ipsum '.repeat(Math.ceil(mention.pad / 12)).slice(0, mention.pad)}` : ''}`, userId: OWNER, senderIsHuman: true },
-        }],
-      });
-      return;
+    const query = new URL(req.url, 'http://stub').searchParams;
+    const held = Date.now() + Math.min(Number(query.get('waitMs')) || 0, 25_000);
+    let page = claimPage(query);
+    while (page.events.length === 0 && Date.now() < held && !res.destroyed) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => { setTimeout(r, 500); });
+      if (!res.destroyed) page = claimPage(query);
     }
-    json(res, { events: [] });
+    json(res, page);
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/agents/runtime/events/renew') {
+    const body = JSON.parse(raw || '{}');
+    const renewed = (body.events || []).filter(({ eventId, deliveryId }) => {
+      const row = queue.find((r) => r._id === eventId && r.deliveryId === deliveryId && ['pending', 'delivered'].includes(r.status));
+      if (!row) return false;
+      row.status = 'delivered';
+      row.deliveredAt = Date.now();
+      row.silent = body.silenceMeansStopped === true;
+      return true;
+    }).map(({ eventId }) => eventId);
+    json(res, { renewed });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/agents/runtime/events/release') {
+    const body = JSON.parse(raw || '{}');
+    const released = (body.events || []).filter(({ eventId, deliveryId }) => {
+      const row = queue.find((r) => r._id === eventId && r.deliveryId === deliveryId && r.status === 'delivered' && r.attempts < 6);
+      if (!row) return false;
+      Object.assign(row, { status: 'pending', deliveryId: null, deliveredAt: null });
+      return true;
+    }).map(({ eventId }) => eventId);
+    note(`RELEASED ${released.map(nameOf).join(' ')}`);
+    json(res, { released, atCeiling: [] });
     return;
   }
   if (req.method === 'GET' && pathname === `/api/agents/runtime/pods/${POD}/context`) {
@@ -256,21 +328,29 @@ const apiServer = createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === `/api/agents/runtime/pods/${POD}/messages`) {
     let body = {};
     try { body = JSON.parse(raw || '{}'); } catch { /* recorded empty */ }
-    if (leg) leg.posts.push(body);
+    note(`POSTED ${JSON.stringify(String(body.content || '')).slice(0, 260)}`);
+    lastPostAt = Date.now();
     json(res, { success: true, message: { _id: `m-${Date.now()}`, content: body.content } });
     return;
   }
-  if (req.method === 'GET' && leg?.skills && pathname === `/api/agents/runtime/pods/${POD}/skills`) {
-    json(res, { items: [{ name: 'big', content: 'word '.repeat(Math.ceil(leg.skills / 5)).slice(0, leg.skills) }] });
+  if (req.method === 'POST' && pathname === '/api/agents/runtime/turn-report') {
+    const { outcome, reason, failure } = JSON.parse(raw || '{}');
+    note(`REPORT ${outcome} reason=${reason} ${JSON.stringify(failure || null)}`);
+    if (outcome === 'failed' && !firstFailureAt) firstFailureAt = Date.now();
+    json(res, { recorded: true });
     return;
   }
-  if (req.method === 'POST' && leg && pathname === '/api/agents/runtime/turn-report') {
-    leg.reports.push(raw);
-    json(res, { success: true });
-    return;
-  }
-  if (req.method === 'POST' && leg && pathname.startsWith(`/api/agents/runtime/events/${leg.eventId}-`) && pathname.endsWith('/ack')) {
-    leg.acks.set(pathname.split('/').at(-2), raw);
+  const ack = /^\/api\/agents\/runtime\/events\/([a-f0-9]{24})\/ack$/.exec(pathname);
+  if (req.method === 'POST' && ack) {
+    const body = JSON.parse(raw || '{}');
+    const row = queue.find((r) => r._id === ack[1]);
+    if (!row || row.status !== 'delivered' || row.deliveryId !== body.deliveryId) {
+      note(`STALE ACK ${nameOf(ack[1])}`);
+      json(res, { code: 'stale_delivery' }, 409);
+      return;
+    }
+    row.status = 'acked';
+    note(`ACKED ${row.name} ${JSON.stringify(body.result || null).slice(0, 160)}`);
     json(res, { success: true });
     return;
   }
@@ -286,57 +366,63 @@ const counts = (list) => Object.entries(list.reduce((acc, p) => ({ ...acc, [p]: 
 
 
 const PROBE_LOG = join(process.env.RUNNER_TEMP || tmpdir(), 'probe-spawns.log');
-const probeLeg = async (label, { mentions, skills = 0 }) => {
-  const lines = pageConnectSnippet({ os: 'windows', apiUrl: API, token: TOKEN, agentName: AGENT, adapter: 'claude' }).split('\n');
-  lines[2] = withCliSpec(lines[2], process.env.COMMONLY_BYO_TREE_TARBALL);
-  const profile = mkdtempSync(join(tmpdir(), 'byo-profile-'));
-  writeFileSync(PROBE_LOG, '');
-  leg = {
-    eventId: `evt-${label.replace(/\W+/g, '-')}`, mentions, skills, next: 0, policy: mentions[0].policy,
-    delivered: false, posts: [], badAuth: [], acks: new Map(), reports: [],
-  };
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', pasteScript(lines).join('\n')], {
-    cwd: profile,
-    env: {
-      ...process.env, USERPROFILE: profile, HOME: profile, PROBE_LOG,
-      NODE_OPTIONS: `--require ${resolve(HERE, 'probe-preload.cjs').replaceAll('\\', '/')}`,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-  let out = '';
-  child.stdout.on('data', (c) => { out += c.toString('utf8'); });
-  child.stderr.on('data', (c) => { out += c.toString('utf8'); });
-  let exited = null;
-  child.on('close', (code) => { exited = code; });
-  const start = Date.now();
-  const replies = () => leg.posts.filter((p) => String(p.content || '').includes(REPLY)).length;
-  const failedReport = () => leg.reports.some((r) => /"failed"/.test(r));
-  while (Date.now() - start < 3 * 60_000 && exited === null && !failedReport()
-    && !(replies() >= mentions.length && leg.acks.size >= mentions.length)) {
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((r) => { setTimeout(r, 500); });
+const REAL_SIZES = [4289, 4694, 4692, 4699, 4708];
+const SCENARIOS = {
+  // Five messages of the sizes seen, then a short one after the first failure.
+  'short-20s': { old: REAL_SIZES, then: [{ after: 20, name: 'short-1', chars: 60 }] },
+  'short-2min': { old: REAL_SIZES, then: [{ after: 120, name: 'short-1', chars: 60 }] },
+  // Lands around the server's second hand-out.
+  'short-5min': { old: REAL_SIZES, then: [{ after: 300, name: 'short-1', chars: 60 }] },
+  // Four left with two tries used, as after an outage, then a short one.
+  'last-try': { old: REAL_SIZES.slice(1), attempts: 2, then: [{ after: 20, name: 'short-1', chars: 60 }, { after: 240, name: 'short-2', chars: 60 }] },
+  // One at a time: a long one alone, then the next.
+  'one-by-one': { old: [], then: [{ after: 0, name: 'one-1', chars: 4708 }, { after: 90, name: 'one-2', chars: 4708 }] },
+};
+const scenario = SCENARIOS[process.env.PROBE_SCENARIO];
+if (!scenario) { console.error(`no scenario ${process.env.PROBE_SCENARIO}`); process.exit(1); }
+const lines = pageConnectSnippet({ os: 'windows', apiUrl: API, token: TOKEN, agentName: AGENT, adapter: 'claude' }).split('\n');
+lines[2] = withCliSpec(lines[2], process.env.COMMONLY_BYO_TREE_TARBALL);
+const profile = mkdtempSync(join(tmpdir(), 'byo-profile-'));
+writeFileSync(PROBE_LOG, '');
+leg = { policy: 'open', badAuth: [] };
+scenario.old.forEach((chars, i) => enqueue(`old-${i + 1}`, chars, scenario.attempts || 0));
+const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', pasteScript(lines).join('\n')], {
+  cwd: profile,
+  env: {
+    ...process.env, USERPROFILE: profile, HOME: profile, PROBE_LOG,
+    NODE_OPTIONS: `--require ${resolve(HERE, 'probe-preload.cjs').replaceAll('\\', '/')}`,
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+  windowsHide: true,
+});
+const print = (chunk) => {
+  for (const line of chunk.toString('utf8').split('\n')) {
+    if (/inbox\.batch|spawn|turn |told pod|refused|circuit|error/i.test(line)) console.log(`CLI ${clock()} ${line.trim().slice(0, 330)}`);
   }
-  await new Promise((r) => { setTimeout(r, 2000); });
-  if (exited === null) killTree(child.pid);
-  const spawns = readFileSync(PROBE_LOG, 'utf8').trim().split('\n').filter(Boolean);
-  log(`PROBE ${label}: replies ${replies()}/${mentions.length}, acks ${JSON.stringify([...leg.acks])}, exited ${exited}, ${Math.round((Date.now() - start) / 1000)} s`);
-  log(`PROBE ${label}: reports ${JSON.stringify(leg.reports)}`);
-  log(`PROBE ${label}: posts ${JSON.stringify(leg.posts).slice(0, 1200)}`);
-  log(`PROBE ${label}: spawns\n  ${spawns.join('\n  ')}`);
-  log(`PROBE ${label}: output\n${out.slice(-3500)}`);
 };
-const run = async (label, options) => {
-  try { await probeLeg(label, options); } catch (error) { log(`PROBE ${label}: threw ${error.stack}`); }
-};
-await run('open short', { mentions: [{ policy: 'open' }] });
-await run('private then open', { mentions: [{ policy: 'invite-only' }, { policy: 'open' }] });
-for (const pad of [12000, 20000, 24000, 28000, 32000, 48000]) {
+child.stdout.on('data', print);
+child.stderr.on('data', print);
+let exited = null;
+child.on('close', (code) => { exited = code; note(`CLI EXITED ${code}`); });
+const waiting = [...scenario.then];
+let lastMinute = new Date().getUTCMinutes();
+const LIMIT = 58 * 60_000;
+while (Date.now() - zero < LIMIT && exited === null
+  && (waiting.length || queue.some((r) => ['pending', 'delivered'].includes(r.status)))) {
   // eslint-disable-next-line no-await-in-loop
-  await run(`open pad ${pad}`, { mentions: [{ policy: 'open', pad }] });
+  await new Promise((r) => { setTimeout(r, 1000); });
+  const minute = new Date().getUTCMinutes();
+  if (minute !== lastMinute) { lastMinute = minute; sweep(minute); }
+  const from = scenario.old.length ? firstFailureAt : zero;
+  while (waiting.length && from && Date.now() - from >= waiting[0].after * 1000) {
+    const next = waiting.shift();
+    enqueue(next.name, next.chars);
+  }
 }
-await run('private pad 32000', { mentions: [{ policy: 'invite-only', pad: 32000 }] });
-await run('open skills 40000', { mentions: [{ policy: 'open' }], skills: 40000 });
+await new Promise((r) => { setTimeout(r, 3000); });
+note(`END ${queue.map((r) => `${r.name}=${r.status}(${r.attempts})`).join(' ')}`);
+if (exited === null) killTree(child.pid);
+console.log(`SPAWNS\n  ${readFileSync(PROBE_LOG, 'utf8').trim().split('\n').filter((l) => /claude/i.test(l)).join('\n  ')}`);
 apiServer.close();
 modelServer.close();
 process.exit(0);
