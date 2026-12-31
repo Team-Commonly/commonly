@@ -150,9 +150,9 @@ test('waiting on for a held wake gives nothing else more time', async () => {
     // Its line comes only once the held wake has come, which is too late.
     { ...claim, after: async (...args) => (await claim.after(...args)).map((item) => (isLine(item) && !came() ? { ...item, verdict: 'broken', never: true, missing: 'the line never came' } : item)) },
   ];
-  const stack = await standIn({ does: ['holds'], holdMs: 2500, killable: true });
+  const stack = await standIn({ does: ['holds'], holdMs: 5000, killable: true });
   try {
-    const runner = new Runner({ stack, waitMs: 400, heldMs: 8000, say() {} });
+    const runner = new Runner({ stack, waitMs: 400, heldMs: 20000, say() {} });
     const found = await runner.batch(cases.map((action) => ({ action, variant: 'new agents', gap: null, server: stack.web })));
     const verdicts = (action) => found.filter((f) => f.action === action.name).map((f) => [f.rule, f.verdict]);
     assert.deepEqual(verdicts(message), [['saved message and its wake', 'kept'], ['told once', 'kept']]);

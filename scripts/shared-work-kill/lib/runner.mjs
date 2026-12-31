@@ -223,6 +223,7 @@ export class Runner {
     if (!owed) {
       // Nothing was saved, so nothing is owed. Without a kill that is a fault of the case.
       if (!killed) throw new Error(`"${run.action.name}" saved nothing without a kill`);
+      if (run.found) throw new Error(`"${run.action.name}": its saved change was gone after the longer wait`);
       for (const [rule, thing] of run.owes) add(rule, thing, { verdict: 'kept' });
       return found;
     }
