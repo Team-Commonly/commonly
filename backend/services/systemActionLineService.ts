@@ -364,7 +364,7 @@ export async function emitTurnNotStartedLine(line: TurnNotStartedLine): Promise<
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
-/** F873. That agent's message is given up after all. Callers dedupe with `hasTurnGivenUpLineSince`. */
+/** F873. That agent's message is given up after all. Callers dedupe with `sharesTurnGivenUpLineSince`. */
 export async function emitTurnGivenUpLine(line: StoppedLine & { onceKey: string }): Promise<void> {
   await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer, so it didn't answer. A shorter message may work.`, {
     kind: 'system-action',
@@ -611,10 +611,32 @@ export const hasTurnNotStartedLineSince = (podId: string, agentKey: string, sinc
   hasAgentLineSince('agent-turn-not-started', podId, agentKey, since)
 );
 
-/** Whether a turn-given-up line for this agent sits in the pod since `since`; no pool reads as yes. */
-export const hasTurnGivenUpLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
-  hasAgentLineSince('agent-turn-given-up', podId, agentKey, since)
-);
+/**
+ * Lets a message share the turn-given-up line this agent has in the pod since `since`:
+ * the message's key is saved on that line, so a later try writes it none of its own
+ * (F874). False when there is no such line, and when the key is saved already; the
+ * message's own line then finds the key taken. No pool reads as yes.
+ */
+export async function sharesTurnGivenUpLineSince(
+  podId: string, agentKey: string, since: Date, onceKey: string,
+): Promise<boolean> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as {
+    pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } | null;
+  };
+  if (!pool) return true;
+  const { rows } = await pool.query(
+    `INSERT INTO system_line_keys (key, message_id)
+     SELECT $4::text, id FROM messages
+     WHERE pod_id = $1 AND message_type = 'system' AND created_at >= $2
+       AND payload->>'action' = 'agent-turn-given-up' AND payload->>'agentKey' = $3
+     LIMIT 1
+     ON CONFLICT (key) DO NOTHING
+     RETURNING key`,
+    [podId, since, agentKey, onceKey],
+  );
+  return rows.length > 0;
+}
 
 /** Whether a paused line for this agent sits in the pod since `since`; no pool reads as yes. */
 export const hasPausedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (

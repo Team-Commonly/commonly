@@ -76,6 +76,7 @@ describe('a chat message and the wake it owes (F856)', () => {
       approvals: require('../../services/approvalActionService'),
       decisions: require('../../services/decisionRequestService'),
       systemLines: require('../../services/systemActionLineService'),
+      notStarted: require('../../services/turnNotStartedLineService'),
       handoffs: require('../../services/askFallbackService'),
       passOn: require('../../services/messageClaimHandoffService'),
       wakeLimits: require('../../repositories/agentWakeLimitRepository'),
@@ -1196,5 +1197,27 @@ describe('a chat message and the wake it owes (F856)', () => {
 
     await claimed('task-claimed:second');
     expect(await lines('task-claimed')).toHaveLength(2);
+  });
+
+  // F874. Messages given up within an hour share one line (F873).
+  it('a message that shares another one\'s line gets none of its own on a later try', async () => {
+    const givenUp = (onceKey) => services.notStarted.tellGivenUp({
+      agent: agents.rivet,
+      agentName: 'rivet',
+      podId: String(pod._id),
+      since: later(-60),
+      beside: { messageId: null },
+      onceKey,
+    });
+
+    await givenUp('unanswered:first');
+    await givenUp('unanswered:second');
+    expect(await lines('agent-turn-given-up')).toHaveLength(1);
+    await pool.query("UPDATE messages SET created_at = created_at - interval '61 minutes'");
+
+    await givenUp('unanswered:second');
+    expect(await lines('agent-turn-given-up')).toHaveLength(1);
+    await givenUp('unanswered:third');
+    expect(await lines('agent-turn-given-up')).toHaveLength(2);
   });
 });

@@ -161,9 +161,9 @@ const START_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // with no line: "ask again later" on a days-old message helps nobody, and the
 // first sweep after a deploy must not reply to a week of history.
 const UNCLAIMED_RELEASE_LINE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-// How long a retired row's line is retried after it first threw.
+// How long the line of a row that was given up stays due.
 const UNANSWERED_LINE_RETRY_MS = 24 * 60 * 60 * 1000;
-// How long a pass has its try at such a line to itself. Longer than any try takes.
+// How long a server has its try at such a line to itself. Longer than any try takes.
 const UNANSWERED_LINE_TRY_MS = 10 * 60 * 1000;
 const LINE_MARKS = { unansweredLineFailedAt: 1, unansweredLineTryAt: 1 };
 const PERSON_WAITING_FILTER = {
@@ -1147,7 +1147,7 @@ class AgentEventService {
     const attemptCap = Math.max(requeueMaxAttempts, 1);
     const retireError = `requeue cap exhausted after ${attemptCap} delivery attempts without an ack`;
 
-    // #4393: lines that threw on an earlier pass, before this one retires more.
+    // #4393, F874: lines still due from an earlier pass, before this one retires more.
     await this.retryUnansweredLines().catch((retryErr: Error) => {
       console.warn('[agent-event] unanswered-mention retry pass failed:', retryErr.message);
     });
@@ -1438,12 +1438,31 @@ class AgentEventService {
   }
 
   /**
-   * The unanswered line for a row already retired. Nothing else will look at
-   * the row again, so a line that throws is marked on it for
-   * retryUnansweredLines. `failedAt` is when it first threw: given on a retry,
-   * and kept across tries.
+   * Gives a row up and tells whoever is waiting on it. The write that ends the row also
+   * says that its line is due: no pass that gives rows up looks at it again, so if the
+   * server stops before the line is out, retryUnansweredLines writes it (F874).
+   * `unchanged` is what the row must still be, so two servers can't both end it. False
+   * when it no longer is, or when its person was told meanwhile: a later pass ends that
+   * one. A person already told that it hasn't answered gets no second line (F452).
    */
-  private static async tellRetired(event: EventDoc, failedAt?: Date): Promise<void> {
+  private static async giveUp(
+    event: EventDoc, unchanged: Record<string, unknown>, ending: Record<string, unknown>,
+  ): Promise<boolean> {
+    const now = new Date();
+    const told = event.unansweredNoticeAt ?? null;
+    const lineDue = told ? {} : { unansweredLineFailedAt: now, unansweredLineTryAt: now };
+    const ended = await AgentEvent.findOneAndUpdate(
+      { _id: event._id, unansweredNoticeAt: told, ...unchanged },
+      { $set: { ...ending, ...lineDue } },
+      { returnDocument: 'after' },
+    ).lean() as EventDoc | null;
+    if (!ended) return false;
+    if (!told) await this.tellRetired(ended);
+    return true;
+  }
+
+  /** One try at the line of a row that was given up. A line that throws stays due. */
+  private static async tellRetired(event: EventDoc): Promise<void> {
     let told: boolean;
     try {
       told = isTaskWake(event)
@@ -1454,17 +1473,17 @@ class AgentEventService {
       await AgentEvent.updateOne(
         { _id: event._id },
         {
-          $set: { unansweredLineFailedAt: failedAt ?? new Date(), ...this.toldBefore(lineErr) },
+          $set: this.toldBefore(lineErr),
           $unset: { unansweredLineTryAt: 1 },
         },
       ).catch((markErr: Error) => {
-        console.warn('[agent-event] unanswered-mention retry not marked:', markErr.message);
+        console.warn('[agent-event] unanswered-mention retry has to wait:', markErr.message);
       });
       return;
     }
     if (told) await this.markTold(event._id);
-    // No line is due any more.
-    else if (failedAt) await AgentEvent.updateOne({ _id: event._id }, { $unset: LINE_MARKS }).catch(() => undefined);
+    // No line is due.
+    else await AgentEvent.updateOne({ _id: event._id }, { $unset: LINE_MARKS }).catch(() => undefined);
   }
 
   /** Records that the row's line posted. Never throws: the line is already out. */
@@ -1480,12 +1499,12 @@ class AgentEventService {
   }
 
   /**
-   * Tries again to post the lines that threw after their rows were retired.
-   * Setting `unansweredLineTryAt` is what wins the right to post, so a second
-   * replica's pass posts nothing. The mark itself stays until the line is
-   * saved: the clean-up keeps the row, and a server that stops here leaves it
-   * to a later pass, which can't write the same line twice. Oldest try first,
-   * so rows that keep failing can't hold up the rest.
+   * Posts the lines still due on rows that were given up: the first try threw, or
+   * the server stopped (F874). Setting `unansweredLineTryAt` is what wins the right
+   * to post, so a second replica's pass posts nothing. The mark itself stays until
+   * the line is saved: the clean-up keeps the row, and a server that stops here
+   * leaves it to a later pass, which can't write the same line twice. Oldest try
+   * first, so rows that keep failing can't hold up the rest.
    */
   static async retryUnansweredLines(): Promise<number> {
     const now = Date.now();
@@ -1510,7 +1529,7 @@ class AgentEventService {
       if (claimed) {
         tried += 1;
         // eslint-disable-next-line no-await-in-loop
-        await this.tellRetired(claimed, event.unansweredLineFailedAt);
+        await this.tellRetired(claimed);
       }
     }
     return tried;
@@ -1533,19 +1552,11 @@ class AgentEventService {
     let retiredCount = 0;
     for (const event of waiting) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-      const retired = await AgentEvent.findOneAndUpdate(
-        { _id: event._id, status: 'delivered', deliveryNonce: event.deliveryNonce ?? null },
-        { $set: { status: 'failed', deliveryNonce: null, error } },
-        { returnDocument: 'after' },
-      ).lean() as EventDoc | null;
-      if (retired) {
-        retiredCount += 1;
-        // F452: a person already told it hasn't answered gets no second line.
-        if (!retired.unansweredNoticeAt) {
-          // eslint-disable-next-line no-await-in-loop
-          await this.tellRetired(retired);
-        }
-      }
+      if (await this.giveUp(
+        event,
+        { status: 'delivered', deliveryNonce: event.deliveryNonce ?? null },
+        { status: 'failed', deliveryNonce: null, error },
+      )) retiredCount += 1;
     }
     return retiredCount;
   }
@@ -1570,15 +1581,11 @@ class AgentEventService {
     let expiredCount = 0;
     for (const event of waiting) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-      const expired = await AgentEvent.findOneAndUpdate(
-        { _id: event._id, status: 'pending', updatedAt: event.updatedAt },
-        { $set: { status: 'expired', expiredAt: new Date() } },
-        { returnDocument: 'after' },
-      ).lean() as EventDoc | null;
-      if (!expired) continue;
-      expiredCount += 1;
-      // eslint-disable-next-line no-await-in-loop
-      await this.tellRetired(expired);
+      if (await this.giveUp(
+        event,
+        { status: 'pending', updatedAt: event.updatedAt },
+        { status: 'expired', expiredAt: new Date() },
+      )) expiredCount += 1;
     }
     return expiredCount;
   }
@@ -1745,33 +1752,11 @@ class AgentEventService {
     let retiredCount = 0;
     for (const event of waiting) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-      const retired = await AgentEvent.findOneAndUpdate(
-        { _id: event._id, status: 'pending', updatedAt: event.updatedAt },
-        { $set: { status: 'failed', deliveryNonce: null, error } },
-        { returnDocument: 'after' },
-      ).lean() as EventDoc | null;
-      if (retired) {
-        retiredCount += 1;
-        if (!retired.unansweredNoticeAt) {
-          try {
-            // eslint-disable-next-line no-await-in-loop
-            if (await noteUnansweredMention(retired)) await this.markTold(retired._id);
-          } catch (lineErr) {
-            // A thrown line (a failed lookup or insert) must not end in silence:
-            // put the row back so a later sweep retries it. updatedAt moves, so
-            // that is after a fresh window. A false return is silence owed, kept.
-            console.warn('[agent-event] unanswered-mention line not posted, row kept for a retry:', (lineErr as Error).message);
-            retiredCount -= 1;
-            // eslint-disable-next-line no-await-in-loop
-            await AgentEvent.updateOne(
-              { _id: retired._id, status: 'failed', error },
-              { $set: { status: 'pending', ...this.toldBefore(lineErr) }, $unset: { error: 1 } },
-            ).catch((restoreErr: Error) => {
-              console.warn('[agent-event] unanswered-mention row not restored:', restoreErr.message);
-            });
-          }
-        }
-      }
+      if (await this.giveUp(
+        event,
+        { status: 'pending', updatedAt: event.updatedAt },
+        { status: 'failed', deliveryNonce: null, error },
+      )) retiredCount += 1;
     }
     return retiredCount;
   }
@@ -1781,9 +1766,9 @@ class AgentEventService {
    * unclaimed for the requeue window since: the agent stopped and hasn't come
    * back. The person is told once that it hasn't answered yet, and the row
    * stays pending, so an agent that returns still answers. unansweredNoticeAt
-   * is set by the same compare-and-set that wins the right to post, so a
-   * second replica, a later sweep or a later retire posts nothing more. A row
-   * never claimed (attempts 0) is left to the notices posted at mention time.
+   * is set once the line is out, so a later sweep or a later retire posts nothing
+   * more. A row never claimed (attempts 0) is left to the notices posted at
+   * mention time.
    *
    * F690. A row the requeue sweep put back (claimed, never acked, never handed
    * back: a closed terminal, a killed laptop) has no release stamp, so it is
@@ -1819,52 +1804,35 @@ class AgentEventService {
     const waiting = [...released, ...abandoned.slice(0, UNANSWERED_MENTION_BATCH)];
     let noticed = 0;
     for (const event of waiting) {
-      // F873: the chat already says it will try again. Left unmarked, so if it is given
-      // up instead, the line that says so still comes. Looked at again after a fresh
-      // window, behind the others.
-      try {
-        // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-        if (await saysItTriesAgain(event)) {
-          // eslint-disable-next-line no-await-in-loop
-          await AgentEvent.updateOne(
-            { _id: event._id, status: 'pending', updatedAt: event.updatedAt }, { $currentDate: { updatedAt: true } },
-          );
-          continue;
-        }
-      } catch (readErr) {
-        // Not known, so nothing is said about this one yet. The next pass looks again.
-        console.warn('[agent-event] turn-not-started line not looked up:', (readErr as Error).message);
-        continue;
-      }
+      // Taking the row moves its updatedAt, so a second replica posts nothing, and one
+      // that isn't marked below is looked at again after a fresh window, behind the
+      // others. That is every row whose line threw, and every row whose server stopped
+      // here: the later pass can't write the same line twice (F874).
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-      const marked = await AgentEvent.findOneAndUpdate(
+      const taken = await AgentEvent.findOneAndUpdate(
         {
           _id: event._id, status: 'pending', updatedAt: event.updatedAt, unansweredNoticeAt: null,
         },
-        { $set: { unansweredNoticeAt: new Date() } },
+        { $currentDate: { updatedAt: true } },
         { returnDocument: 'after' },
       ).lean() as EventDoc | null;
-      // Marked before the line is tried, so two replicas can't both post. A
-      // false return (the agent posted since, or no one waiting) is the line
-      // correctly not owed, and the mark stays. A thrown line (a failed lookup
-      // or insert) clears the mark, so a later sweep retries rather than leave
-      // the person in silence; updatedAt moves, so that is after a fresh window.
-      if (marked) {
+      if (!taken) continue;
+      try {
+        // F873: the chat already says it will try again. Left unmarked, so if it is
+        // given up instead, the line that says so still comes.
+        // eslint-disable-next-line no-await-in-loop
+        if (await saysItTriesAgain(taken)) continue;
+        // False when no line is due (the agent posted since, or no one is waiting).
+        // The row is marked then too.
+        // eslint-disable-next-line no-await-in-loop
+        await noteUnansweredMention(taken, { stillPending: true });
+        // eslint-disable-next-line no-await-in-loop
+        await this.markTold(taken._id);
         noticed += 1;
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          await noteUnansweredMention(marked, { stillPending: true });
-        } catch (lineErr) {
-          console.warn('[agent-event] unanswered-mention line not posted, mark cleared for a retry:', (lineErr as Error).message);
-          noticed -= 1;
-          // eslint-disable-next-line no-await-in-loop
-          await AgentEvent.updateOne(
-            { _id: marked._id, unansweredNoticeAt: marked.unansweredNoticeAt },
-            { $set: { unansweredNoticeAt: null, ...this.toldBefore(lineErr) } },
-          ).catch((restoreErr: Error) => {
-            console.warn('[agent-event] unanswered-mention mark not cleared:', restoreErr.message);
-          });
-        }
+      } catch (lineErr) {
+        console.warn('[agent-event] unanswered-mention line not posted, left to a later pass:', (lineErr as Error).message);
+        // eslint-disable-next-line no-await-in-loop
+        await AgentEvent.updateOne({ _id: taken._id }, { $set: this.toldBefore(lineErr) }).catch(() => undefined);
       }
     }
     return noticed;
@@ -2072,11 +2040,9 @@ class AgentEventService {
     const personCeiling = only ? new Date(now.getTime() - START_PENDING_MAX_AGE_MS) : ceiling;
     const open = { status: 'pending', deliveryMode: { $ne: 'digest' }, ...targetFilter };
     const closing = {
-      $set: {
-        status: 'failed',
-        error: 'stranded: this agent runs in-process and the event was not run in time; '
-          + 'closed so it does not sit pending unanswered',
-      },
+      status: 'failed',
+      error: 'stranded: this agent runs in-process and the event was not run in time; '
+        + 'closed so it does not sit pending unanswered',
     };
     // A person's mention closes on its own, so whoever closed it tells them once.
     // Past this batch they wait for the next pass rather than close in silence.
@@ -2094,20 +2060,11 @@ class AgentEventService {
     let closed = 0;
     for (const event of [...mentions, ...usedUp]) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
-      const retired = await AgentEvent.findOneAndUpdate(
-        { _id: event._id, status: 'pending' }, closing, { returnDocument: 'after' },
-      ).lean() as EventDoc | null;
-      if (retired) {
-        closed += 1;
-        if (!retired.unansweredNoticeAt) {
-          // eslint-disable-next-line no-await-in-loop
-          await this.tellRetired(retired);
-        }
-      }
+      if (await this.giveUp(event, { status: 'pending' }, closing)) closed += 1;
     }
     const closedResult = await AgentEvent.updateMany(
       { ...open, $nor: [PERSON_WAITING_FILTER, TASK_WAKE_FILTER, aboutToRun(attemptCap)], createdAt: { $lt: ceiling } },
-      closing,
+      { $set: closing },
     ) as { modifiedCount?: number };
     closed += closedResult?.modifiedCount || 0;
     const youngest = new Date(now.getTime() - (only ? 0 : STRANDED_PENDING_MIN_AGE_MS));

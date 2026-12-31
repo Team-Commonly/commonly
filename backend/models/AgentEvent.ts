@@ -166,10 +166,11 @@ export interface IAgentEvent extends Document {
   // answered yet. One marker for every unanswered line, so a row never gets a
   // second one, whichever pass reaches it next.
   unansweredNoticeAt?: Date | null;
-  // When posting that line threw after the row was retired (#4393). Absent when
-  // no line is due; agentEventService.retryUnansweredLines tries again.
+  // Since when that line is due on a row that was given up: set in the same write
+  // (F874), and named for the time when only a line that threw was marked (#4393).
+  // Absent when none is due; agentEventService.retryUnansweredLines tries again.
   unansweredLineFailedAt?: Date;
-  // When a pass last began to try that line again. It has the row to itself for a while.
+  // When a server last began to try that line. It has the row to itself for a while.
   unansweredLineTryAt?: Date;
   // A row can carry several people's messages: the ones already told when a
   // later one's line threw, so a retry doesn't tell them twice.
@@ -322,7 +323,7 @@ AgentEventSchema.index(
   { partialFilterExpression: { offers: { $type: 'string' } }, name: 'offers_carried' },
 );
 
-// The lines left to retry: holds only the few rows whose line threw.
+// The lines still due on rows that were given up: only ever a few.
 AgentEventSchema.index(
   { unansweredLineFailedAt: 1 },
   { partialFilterExpression: { unansweredLineFailedAt: { $exists: true } }, name: 'unanswered_line_retry' },
