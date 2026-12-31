@@ -17,7 +17,7 @@
 
 import { turnNeverStarted, PROMPT_TOO_LONG } from '../config/spawnFailureReasons';
 import {
-  emitTurnGivenUpLine, emitTurnNotStartedLine, hasTurnGivenUpLineSince, hasTurnNotStartedLineSince,
+  emitTurnGivenUpLine, emitTurnNotStartedLine, hasTurnNotStartedLineSince, sharesTurnGivenUpLineSince,
 } from './systemActionLineService';
 import { oneAtATime, personsMessages, startOfUtcDay } from './unsandboxedPodLineService';
 import { windowsAgentRunCommand } from './cliNpxCommand';
@@ -111,8 +111,8 @@ export async function saysItTriesAgain(event: {
 /**
  * Says that a message was given up because the agent couldn't start. Messages
  * given up within an hour of each other share one line, unless the later one was
- * written after it. `onceKey` is for a try that comes after that hour: it writes
- * no second line for the same message. Throws as its caller does.
+ * written after it. `onceKey` names this message, whichever line it got, so a try
+ * that comes after that hour writes no second one. Throws as its caller does.
  */
 export async function tellGivenUp({
   agent, agentName, podId, since, beside, onceKey, now = new Date(),
@@ -122,7 +122,8 @@ export async function tellGivenUp({
   const line = lineOf(agent, agentName, podId, beside);
   const from = new Date(Math.max(since.getTime(), now.getTime() - HOUR_MS));
   await oneAtATime(`${podId}|${line.agentKey}`, async () => {
-    if (!await hasTurnGivenUpLineSince(podId, line.agentKey, from)) await emitTurnGivenUpLine({ ...line, onceKey });
+    if (await sharesTurnGivenUpLineSince(podId, line.agentKey, from, onceKey)) return;
+    await emitTurnGivenUpLine({ ...line, onceKey });
   });
 }
 

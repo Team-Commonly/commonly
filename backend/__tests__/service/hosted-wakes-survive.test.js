@@ -531,6 +531,37 @@ describe('a task wake the server gives up on', () => {
     expect(await lines(1)).toEqual([expect.stringMatching(LINE)]);
   });
 
+  // F874.
+  it.each([['before', []], ['after', [expect.stringMatching(LINE)]]])(
+    'says so once when the server stops just %s it did', async (when, written) => {
+      const event = await wakeAbout(await task(1, { assignee: 'rivet' }), 'rivet');
+      await spent(event);
+      const save = Task.findOneAndUpdate.bind(Task);
+      jest.spyOn(Task, 'findOneAndUpdate').mockImplementation((...args) => {
+        if (when === 'before') throw new Error('the server stopped');
+        return save(...args);
+      });
+      const update = AgentEvent.updateOne.bind(AgentEvent);
+      await new Promise((stopped) => {
+        jest.spyOn(AgentEvent, 'updateOne').mockImplementation((filter, ...rest) => {
+          if (String(filter._id) !== String(event._id)) return update(filter, ...rest);
+          stopped();
+          return new Promise(() => {});
+        });
+        Service.garbageCollect();
+      });
+      jest.restoreAllMocks();
+      expect((await rowOf(event)).status).toBe('failed');
+      expect(await lines(1)).toEqual(written);
+
+      await AgentEvent.collection.updateOne({ _id: event._id }, { $set: { unansweredLineTryAt: ago(HOUR) } });
+      await Service.garbageCollect();
+      await Service.garbageCollect();
+      expect(await lines(1)).toEqual([expect.stringMatching(LINE)]);
+      expect(await rowOf(event)).toMatchObject({ unansweredNoticeAt: expect.any(Date) });
+    },
+  );
+
   it('tries again when a line could not be saved, and writes none of them twice', async () => {
     await setHosted(STOPPED);
     await wakeAbout(await task(1));

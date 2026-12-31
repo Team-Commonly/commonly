@@ -131,9 +131,20 @@ webhook or a native agent has no listener to stop, and a reach read that fails
 counts as still listening. A requeued row is never retired by this pass. The
 requeue cap and the expiry still bound it.
 
-One marker on the event, `unansweredNoticeAt`, records that the person was told.
-It is set by the compare-and-set that wins the right to post. Every later pass
-(a second replica, the next sweep, either retire) stays silent for a marked row.
+One marker on the event, `unansweredNoticeAt`, records that the person was told,
+or needn't be because the agent has posted since. It is set once that is known,
+after any line is saved, and every later pass stays silent for a marked row. Two
+replicas can't both write a line: each pass first takes the row with a
+compare-and-set.
+
+**When the server stops halfway (F874).** The write that gives a row up also sets
+`unansweredLineFailedAt`: its line is due. The mark goes once the line is saved,
+or when none is owed. If the server stops in between, a later pass writes the
+line, normally within 20 minutes of the server being back. A line still due after
+a day is dropped. "Hasn't answered yet" works the same way: its row isn't marked
+until its line is saved, so a later pass tries again. None of these tries can
+write a line twice. A message's key is saved together with its line, or on the
+line it shares with another message, and a task takes the same line only once.
 
 - An idle stop (`stop()`) cancels the scheduled tick, so a run waiting out a
   circuit exits at once. `stop()` returns one promise that resolves once the

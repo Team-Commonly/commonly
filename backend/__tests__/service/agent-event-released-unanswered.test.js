@@ -179,7 +179,9 @@ describe('(2) a released row below the cap, unclaimed for the window', () => {
     );
     await collect();
 
-    expect(await status(event)).toBe('failed');
+    const silent = await AgentEvent.findById(event._id).lean();
+    expect(silent.status).toBe('failed');
+    expect(silent).not.toHaveProperty('unansweredLineFailedAt');
     expect(await lines()).toHaveLength(1);
   });
 
@@ -317,7 +319,7 @@ describe('a line that throws is retried, not lost', () => {
   const failOnce = () => jest.spyOn(mockPool, 'query').mockRejectedValueOnce(new Error('pg unavailable'));
   const ageOut = (event) => AgentEvent.collection.updateOne({ _id: event._id }, { $set: { updatedAt: minutesAgo(30) } });
 
-  test('the notice: the mark is cleared, and the next sweep past the window posts once', async () => {
+  test('the notice: the row isn\'t marked, and the next sweep past the window posts once', async () => {
     const event = await released({ attempts: 2 });
     const query = failOnce();
 
@@ -333,18 +335,15 @@ describe('a line that throws is retried, not lost', () => {
     expect((await AgentEvent.findById(event._id).lean()).unansweredNoticeAt).toBeInstanceOf(Date);
   });
 
-  test('the retire: the row goes back to pending, and the next sweep retires it with one line', async () => {
+  test('the retire: the row stays given up, and the next sweep posts its line once', async () => {
     const event = await released({ attempts: 4 });
     const query = failOnce();
 
     await collect();
     query.mockRestore();
-    const kept = await AgentEvent.findById(event._id).lean();
-    expect(kept.status).toBe('pending');
-    expect(kept.error).toBeUndefined();
+    expect(await status(event)).toBe('failed');
     expect(await lines()).toHaveLength(0);
 
-    await ageOut(event);
     await collect();
     await collect();
     expect(await status(event)).toBe('failed');
