@@ -45,6 +45,14 @@ describe('daemonPathAdditions', () => {
     expect(daemonPathAdditions({ PATH: 'C:\\bin' }, { platform: 'win32', home })).toEqual({});
   });
 
+  // An empty entry means the current folder, not a folder of tools.
+  test.each([['last', ['/usr/bin', '']], ['first', ['', '/usr/bin']], ['in between', ['/usr/bin', '', '/usr/bin']]])(
+    'an empty entry %s is dropped', (_where, entries) => {
+      const { PATH } = daemonPathAdditions({ PATH: entries.join(delimiter) }, { platform: 'darwin', home });
+      expect(PATH.split(delimiter)).toEqual([...entries.filter(Boolean), path.join(home, '.local', 'bin')]);
+    },
+  );
+
   test('an unset PATH stays unset, so the system default still applies', () => {
     expect(daemonPathAdditions({}, { platform: 'darwin', home })).toEqual({});
   });
