@@ -6,6 +6,8 @@ const agent = new mongoose.Types.ObjectId();
 const machineId = 'test-machine';
 const mockNoteSignedOut = jest.fn(async () => true);
 jest.mock('../../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: (...args) => mockNoteSignedOut(...args) }));
+const mockNoteNotStarted = jest.fn(async () => true);
+jest.mock('../../../services/turnNotStartedLineService', () => ({ noteTurnNotStarted: (...args) => mockNoteNotStarted(...args) }));
 const request = (body) => ({ body: { ...body, agentName: 'receipt-seat', instanceId: 'default' },
   machine: { ownerUserId: String(owner), machineId },
   agentUser: { _id: agent, botMetadata: { machineId } },
@@ -129,9 +131,10 @@ it('keeps when a turn last completed across the next spawn, and moves it only on
   expect((await row()).lastCompletedAt).toEqual(completed);
 });
 
-// The reason codes live in the CLI, the model and Settings. A code one side
-// lacks fails quietly (a 400 the runner swallows, or "see the log"), so the
-// three lists are pinned equal here.
+// The reason codes live in the CLI, the model and Settings. A code the server or
+// Settings lacks fails quietly (a 400 the runner swallows, or "see the log"), so
+// those two are pinned equal, and the CLI sends none they lack. The server takes
+// a new code first, so the CLI may be behind by the ones named here.
 it('keeps the spawn failure reasons the same in the CLI, the model and Settings', () => {
   const fs = require('fs');
   const path = require('path');
@@ -142,7 +145,8 @@ it('keeps the spawn failure reasons the same in the CLI, the model and Settings'
   };
   const cli = listIn('cli/src/lib/turn-failure-notice.js', /export const SPAWN_FAILURE_REASONS = (\[[^\]]*\])/);
   const settings = listIn('frontend/src/v2/components/V2RuntimeControls.tsx', /const SPAWN_FAILURE_REASONS = new Set\((\[[^\]]*\])\)/);
-  expect([...cli].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
+  const NOT_SENT_YET = ['prompt-too-long'];
+  expect([...cli, ...NOT_SENT_YET].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
   expect([...settings].sort()).toEqual([...SPAWN_FAILURE_REASONS].sort());
 });
 
@@ -174,6 +178,23 @@ it.each([
   expect(res.statusCode).toBe(200);
   if (told) expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: agent, reason: body.reason });
   else expect(mockNoteSignedOut).not.toHaveBeenCalled();
+});
+// F873: the code for a turn that never started tells the person who wrote, and the
+// agent's next poll already gets one message at a time.
+it.each([
+  [{ event: 'settled', outcome: 'failed', reason: 'prompt-too-long' }, true],
+  [{ event: 'settled', outcome: 'failed', reason: 'login' }, false],
+  [{ event: 'settled', outcome: 'failed' }, false],
+  [{ event: 'settled', outcome: 'completed' }, false],
+])('tells the person waiting of %o: %p', async (body, told) => {
+  mockNoteNotStarted.mockClear();
+  const res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  await new Promise(setImmediate);
+  expect(mockNoteNotStarted.mock.calls).toEqual(told ? [[{ agentUserId: agent, report: expect.objectContaining(body) }]] : []);
+  const { turnNotStartedAt } = await User.findById(agent).select('+turnNotStartedAt').lean();
+  expect(turnNotStartedAt).toEqual(told ? expect.any(Date) : undefined);
 });
 it('a notice that throws at once, or rejects, never fails the observation', async () => {
   const body = { event: 'settled', outcome: 'failed', reason: 'login' };
