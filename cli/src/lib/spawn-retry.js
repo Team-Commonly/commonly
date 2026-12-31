@@ -165,8 +165,8 @@ const QUOTA_RE = /(?:quota|usage limit|session limit|weekly limit|credit balance
 const QUOTA_POSSESSIVE_RE = /you'?ve (?:hit|reached) your (?!rate[ -]?limit)(?:[^.\n]|\.(?=\d)){0,40}?limit/i;
 // The status code is not a throttle wording: "429: You've reached your Fable 5
 // limit" is an exhausted allowance that a provider reports as HTTP 429.
-const THROTTLE_WORDING_RE = /(?:rate[ -]?limit|too many requests|overloaded|capacity)/i;
-const RATE_LIMIT_RE = /(?:rate[ -]?limit|too many requests|\b429\b|overloaded|capacity)/i;
+const THROTTLE_WORDING_RE = /(?:rate[ -]?limit|\brate_limit_(?:exceeded|error)\b|too many requests|overloaded|capacity)/i;
+const RATE_LIMIT_RE = /(?:rate[ -]?limit|\brate_limit_(?:exceeded|error)\b|too many requests|\b429\b|overloaded|capacity)/i;
 const CONFIGURATION_RE = /(?:ENOENT|command not found|not on PATH|login required|not logged in|invalid api key|authentication failed|unauthori[sz]ed|forbidden|\b40[13]\b)/i;
 // The zone is an IANA name: Area/Location (America/Port-au-Prince, Etc/GMT+5)
 // or a bare UTC/GMT, as a CI box or container seat reports. An unknown name
