@@ -78,7 +78,13 @@ const makeHome = async () => {
     await mkdir(dirname(join(home, rel)), { recursive: true });
     await writeFile(join(home, rel), body);
   }
-  installCodexIn(home);
+  try {
+    installCodexIn(home);
+  } catch (error) {
+    // No caller has the folder yet, so nobody else would remove it.
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
   const workspace = join(home, '.commonly', 'workspaces', 'self');
   await mkdir(workspace, { recursive: true });
   git(workspace, 'init', '-q');
