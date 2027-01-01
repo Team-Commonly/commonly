@@ -3558,7 +3558,10 @@ class AgentEventService {
    * its client went away between the claim and the answer. Undoes exactly the
    * claim: fenced on this delivery's nonce, so a row since acked, requeued or
    * re-claimed is left alone, and a wake gets back the attempt the claim
-   * charged. Returns how many rows went back to pending.
+   * charged. F883: the marks of the unread context on that page go too, as in
+   * returnAttempts below. Rows go back one by one, so the next poll can take the
+   * wake before its context is back, and that answer would mark context read that
+   * nobody was shown. Returns how many rows went back to pending.
    */
   static async unclaimUnsent(events: EventDoc[]): Promise<number> {
     let restored = 0;
@@ -3569,7 +3572,9 @@ class AgentEventService {
       const result = await AgentEvent.updateOne(
         { _id: String(event._id), status: 'delivered', deliveryNonce: nonce },
         {
-          $set: { status: 'pending', deliveredAt: null, deliveryNonce: null },
+          $set: {
+            status: 'pending', deliveredAt: null, deliveryNonce: null, digestSnapshotAt: null, digestRollupRevision: null,
+          },
           ...(event.deliveryMode === 'digest' ? {} : { $inc: { attempts: -1 } }),
         },
       ).catch(() => null) as { modifiedCount?: number } | null;
