@@ -1,0 +1,17 @@
+services:
+  backend:
+    environment:
+      - SMTP2GO_BASE_URL=http://email-sink:8080/v3
+      - CONNECTOR_SECRET_KEYS=${CONNECTOR_SECRET_KEYS}
+      - CONNECTOR_SECRET_ACTIVE_KEY=walk
+  email-sink:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    command: ["node", "dist/services/stagingEmailSink.js"]
+    environment:
+      - PORT=8080
+      - EMAIL_SINK_READ_TOKEN=${WALK_SINK_TOKEN}
+    networks:
+      - commonly

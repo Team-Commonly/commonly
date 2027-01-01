@@ -1,0 +1,45 @@
+name: Account deletion walk
+# Builds this branch, starts it on the runner and walks an account deletion.
+on:
+  push:
+    branches: ['ci-try/deletion-walk*']
+permissions:
+  contents: read
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Settings for a throwaway copy
+        run: |
+          umask 077
+          {
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "PG_PASSWORD=$(openssl rand -hex 24)"
+            echo "REGISTRATION_INVITE_ONLY=false"
+            echo "SMTP2GO_API_KEY=email-sink"
+            echo "SMTP2GO_FROM_EMAIL=walk@example.com"
+            echo "CONNECTOR_SECRET_KEYS=walk:$(openssl rand -base64 32)"
+            echo "WALK_SINK_TOKEN=$(openssl rand -hex 24)"
+          } > .env
+      - name: Build and start
+        run: |
+          C="docker compose --env-file .env -f docker-compose.local.yml -f walk/compose.walk.yml"
+          $C up -d --build mongo postgres email-sink backend
+          for i in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5000/api/health/ready)" = 200 ] && exit 0
+            sleep 5
+          done
+          $C logs --tail 80 backend; exit 1
+      - name: Walk
+        run: |
+          set -a; . ./.env; set +a
+          docker compose --env-file .env -f docker-compose.local.yml -f walk/compose.walk.yml \
+            exec -T -w /app -e WALK_SINK_TOKEN -e WALK_MODE=full backend node - < walk/walk.cjs
+      - name: Backend errors
+        if: always()
+        run: |
+          docker compose --env-file .env -f docker-compose.local.yml -f walk/compose.walk.yml logs --no-log-prefix backend 2>&1 \
+            | grep -iE 'account-deletion|error|refused' | tail -60 \
+            | sed -E 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[jwt]/g; s/cm_[a-z]+_[A-Za-z0-9_-]+/[token]/g' || true
