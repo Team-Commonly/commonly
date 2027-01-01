@@ -18,7 +18,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package-lock.json'
       - run: cd backend && npm ci --include=dev && npm run build
-      - run: cd frontend && npm install --legacy-peer-deps && VITE_API_URL=http://localhost:5055 npm run build
+      - run: cd frontend && npm install --legacy-peer-deps && REACT_APP_API_URL=http://localhost:5055 npm run build && grep -rlq "localhost:5055" build
       - uses: actions/upload-artifact@v4
         with:
           name: built
