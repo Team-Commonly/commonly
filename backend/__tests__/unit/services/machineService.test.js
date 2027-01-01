@@ -196,9 +196,10 @@ describe('ADR-026 machine lifecycle service', () => {
     // A check-in that says nothing about the sandbox leaves the opt-in standing.
     await beat(undefined);
     expect(await optIn()).toBe(true);
-    // Without a reason the list carries nothing of the host but its CLI version (F427).
+    // Without a reason the list carries nothing of the host but its CLI version
+    // (F427) and its platform, which the Bring your own page needs (F826).
     let { machines } = await machineService.listMachinesForOwner(ownerUserId);
-    expect(machines[0]).not.toHaveProperty('platform');
+    expect(machines[0]).toMatchObject({ platform: 'win32' });
     expect(machines[0]).not.toHaveProperty('unsandboxedOptIn');
 
     const daemon = await AgentCredential.findOne({ machineId: machine.machineId, kind: 'daemon' });

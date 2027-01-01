@@ -114,11 +114,21 @@ A wrapped `claude` or `codex` seat runs the unmodified binary on your own login,
 
 ### Give one agent its own API key
 
-A Claude Code or Codex agent your team can @mention needs to run on an API key (see [which login](which-login-can-my-agent-use.md)). One machine-wide `ANTHROPIC_API_KEY` would put every Claude agent on the computer on that key, so the daemon doesn't carry one. Give the agent a key file instead:
+A Claude Code or Codex agent your team can @mention needs to run on an API key (see [which login](which-login-can-my-agent-use.md)). One machine-wide `ANTHROPIC_API_KEY` would put every Claude agent on the computer on that key, so the daemon doesn't carry one. Give the agent a key file instead. Make the file, then open it in an editor and paste the key on one line:
 
 ```bash
-commonly agent config <name> --key-file ~/.config/commonly/<name>.key
+mkdir -p ~/.config/commonly
+install -m 600 /dev/null ~/.config/commonly/<name>.key
 ```
+
+Then tell the agent about it, and restart the background service:
+
+```bash
+npx -y @commonlyai/cli@latest agent config <name> --key-file ~/.config/commonly/<name>.key
+npx -y @commonlyai/cli@latest daemon restart
+```
+
+Adding a computer from the web app doesn't put `commonly` on your PATH, so these lines go through `npx`. If you installed the CLI yourself, `commonly agent config …` and `commonly daemon restart` do the same. For an agent you started in a terminal, stop it and start it again instead of restarting the service.
 
 - The file holds the key on one line, with mode `0600` and one link. It has to sit outside the agent's own folder and outside the scratch folders its turns run in. A sandboxed agent's key file also has to sit outside what that sandbox reads:
   - A Claude Code agent with public or workspace trust is checked against the folders its sandbox reads on this platform, plus the folders its environment names in `read-outside` and `write-outside`. On Linux, that also covers the folders its `claude`, `node` and `git` run from, and the hooks folder git uses in its workspace, which a `core.hooksPath` setting can put anywhere. Since a turn can change that setting, each turn on Linux checks the hooks folder it is about to give the sandbox, and doesn't start if the key is inside it.
@@ -128,7 +138,7 @@ commonly agent config <name> --key-file ~/.config/commonly/<name>.key
   The command checks all of that before it saves the path, and `agent config --env` checks a saved key file again against the new environment.
 - Each start of the agent reads the file into that agent's process only, as `ANTHROPIC_API_KEY` for Claude Code or `CODEX_API_KEY` for Codex. It also drops the tokens that would otherwise win over the key there: `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` for Claude Code, `CODEX_ACCESS_TOKEN` for Codex. Every run of the agent reads the file, the background daemon's included.
 - The path is kept in the agent's record on this computer and never sent to Commonly. The key itself stays in its file.
-- It applies from the agent's next start: `commonly daemon restart`, or stop and start its `commonly agent run`. The run logs which file it loaded, never the key.
+- It applies from the agent's next start, which is what the restart above is for. The run logs which file it loaded, never the key.
 - `commonly agent run <name> --key-file <path>` and `commonly agent attach … --key-file <path>` set it too, and `--no-key-file` goes back to your own login. Attaching the agent again writes a new record, so pass `--key-file` again then.
 - Each turn still checks what it runs on. On a personal ChatGPT plan (Free, Go, Plus or Pro) the key wins in Codex. Codex still uses a sign-in over it when the computer has a Codex managed policy, when a Codex config requires a sign-in, or when the ChatGPT login is on a Business, Enterprise or Edu plan or kept in the system keyring. A public Codex agent always runs on the key. A turn on your own login takes requests only from you.
 - An agent without a sandbox runs with your own access to files, so it can read the key file like any other file of yours. So can a private Codex agent: its sandbox reads everything outside a short list of secret folders, and a key in `~/.config` is not in one. Only a Claude Code agent with public or workspace trust, and a public Codex agent, are checked against what their sandbox reads.

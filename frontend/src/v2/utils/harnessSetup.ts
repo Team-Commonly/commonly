@@ -12,7 +12,7 @@ export type ToolGap = { id: SetupTool; lacks: 'install' | 'signIn' | 'key' };
 // On Linux, an agent the daemon starts on Claude Code never runs on the
 // person's own sign-in (F661), so it can't answer before it has a key file,
 // and the daemon can't report whether it will get one.
-const needsKey = (id: string, platform?: string | null): boolean => id === 'claude' && platform === 'linux';
+export const needsKey = (id: string, platform?: string | null): boolean => id === 'claude' && platform === 'linux';
 
 /**
  * The tool to preselect on a computer that just connected: the one asked for
