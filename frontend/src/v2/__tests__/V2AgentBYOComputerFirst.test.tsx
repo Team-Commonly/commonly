@@ -187,6 +187,48 @@ describe('with no computer on file', () => {
     expect(screen.queryByTestId('byo-single-command')).toBeNull();
     expect(singleAgentButton()).toBeEnabled();
   });
+
+  test('nor is an answer that holds no list', async () => {
+    machines = undefined;
+    await open();
+    expect(screen.queryByTestId('byo-single-command')).toBeNull();
+    expect(singleAgentButton()).toBeEnabled();
+  });
+});
+
+// The page reads the computers again when the pod changes. What someone typed
+// must not vanish because that read found none.
+describe('a form someone is filling in stays when a later read finds no computer', () => {
+  const pickSecondPod = async () => {
+    await act(async () => { fireEvent.change(screen.getByDisplayValue(/Workspace/), { target: { value: 'def456' } }); });
+    await settle();
+  };
+  beforeEach(() => {
+    const answers = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url === '/api/pods' ? Promise.resolve({
+      data: [{ _id: 'abc123', name: 'Workspace', type: 'chat', createdBy: { _id: 'u1' } }, { _id: 'def456', name: 'Second', type: 'chat' }],
+    }) : answers(url)));
+  });
+
+  test('the computer on file was removed', async () => {
+    machines = [computer()];
+    await open();
+    await act(async () => { fireEvent.click(screen.getByTestId('byo-mode-byo')); });
+    machines = [];
+    await pickSecondPod();
+    expect(screen.getByTestId('byo-add-computer')).toBeInTheDocument();
+    expect(screen.queryByTestId('byo-single-command')).toBeNull();
+    expect(singleAgentButton()).toBeEnabled();
+  });
+
+  test('the first read had failed', async () => {
+    machinesFail = true;
+    await open();
+    machinesFail = false;
+    await pickSecondPod();
+    expect(screen.queryByTestId('byo-single-command')).toBeNull();
+    expect(singleAgentButton()).toBeEnabled();
+  });
 });
 
 test('someone with a computer on file sees no extra step', async () => {
@@ -349,5 +391,45 @@ describe('what the computer lacks is said before the agent is created', () => {
     await open('?mode=machine');
     expect(stop()).toBeNull();
     expect(addButton()).toBeEnabled();
+  });
+});
+
+describe('opening the page', () => {
+  const asked = (url) => axios.get.mock.calls.filter(([to]) => to.split('?')[0] === url).length;
+
+  test('asks for the pods, hosting and computers once each, though it picks the pod itself', async () => {
+    await open();
+    await act(async () => { fireEvent.click(screen.getByTestId('byo-single-command')); });
+    expect(screen.getByDisplayValue(/Workspace/)).toHaveValue('abc123');
+    expect(asked('/api/pods')).toBe(1);
+    expect(asked('/api/hosted/availability')).toBe(1);
+    expect(asked('/api/machines')).toBe(1);
+  });
+
+  test('a slow pod list holds back neither of the other two', async () => {
+    const answers = axios.get.getMockImplementation();
+    let podsAnswer;
+    axios.get.mockImplementation((url) => (url === '/api/pods'
+      ? new Promise((resolve) => { podsAnswer = () => resolve(answers(url)); }) : answers(url)));
+    await open();
+    expect(asked('/api/hosted/availability')).toBe(1);
+    expect(asked('/api/machines')).toBe(1);
+    await act(async () => { podsAnswer(); });
+    await settle();
+    expect(screen.getByTestId('byo-add-computer')).toBeInTheDocument();
+    expect(asked('/api/pods')).toBe(1);
+  });
+
+  test('a pod the person picks is read afresh', async () => {
+    const answers = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url === '/api/pods' ? Promise.resolve({
+      data: [{ _id: 'abc123', name: 'Workspace', type: 'chat', createdBy: { _id: 'u1' } }, { _id: 'def456', name: 'Second', type: 'chat' }],
+    }) : answers(url)));
+    await open();
+    await act(async () => { fireEvent.click(screen.getByTestId('byo-single-command')); });
+    await act(async () => { fireEvent.change(screen.getByDisplayValue(/Workspace/), { target: { value: 'def456' } }); });
+    await settle();
+    expect(asked('/api/pods')).toBe(2);
+    expect(asked('/api/machines')).toBe(2);
   });
 });

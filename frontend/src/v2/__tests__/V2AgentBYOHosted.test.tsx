@@ -148,8 +148,10 @@ describe('V2AgentBYO — Run it here', () => {
     await act(async () => { answerAvailability({ data: { configured: false, caps: { agentsPerUser: 0, turnsPerDay: 0 } } }); });
     expect(screen.queryByRole('button', { name: /get my connect command/i })).not.toBeInTheDocument();
 
-    // No computers either: bringing your own runtime is the only path.
+    // No computers either: bringing your own runtime is the only path, and its
+    // form waits behind the link (F826).
     await act(async () => { answerMachines({ data: { machines: [] } }); });
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
     expect(screen.queryByTestId('byo-mode-unchosen')).not.toBeInTheDocument();
   });

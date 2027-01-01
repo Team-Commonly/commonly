@@ -82,12 +82,18 @@ describe('V2AgentBYO on Windows', () => {
     await act(async () => { await i18n.changeLanguage('en'); });
   });
 
+  // With no computer on file, Bring your own opens on adding one, and the form
+  // waits behind a link (F826).
+  const openForm = async () => {
+    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
+  };
+
   const issue = async () => {
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } }) // /api/registry/install
       .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } }); // runtime-tokens
-    const act2 = await screen.findByTestId('byo-mode-byo');
-    fireEvent.click(act2);
+    await openForm();
     const install = await screen.findByRole('button', { name: /^(Get my connect command|获取)/ });
     await waitFor(() => expect(install).toBeEnabled());
     fireEvent.click(install);
@@ -119,7 +125,7 @@ describe('V2AgentBYO on Windows', () => {
   test('before install there is no "won’t answer" notice, and the connect command leads', async () => {
     setUserAgent(WINDOWS);
     renderPage();
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     const install = await screen.findByRole('button', { name: /^Get my connect command/ });
     expect(install).toHaveClass('v2-byo__submit');
     expect(install).not.toHaveClass('v2-byo__submit--quiet');
@@ -133,7 +139,7 @@ describe('V2AgentBYO on Windows', () => {
   test('the PowerShell quick-try line comes before the connectors caveat, which says connectors are optional', async () => {
     setUserAgent(WINDOWS);
     renderPage();
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     const quickTry = await screen.findByTestId('byo-quick-try');
     const caveat = screen.getByTestId('byo-no-connectors');
     expect(quickTry.compareDocumentPosition(caveat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -144,7 +150,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(WINDOWS);
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     const quickTry = await screen.findByTestId('byo-quick-try');
     const caveat = screen.getByTestId('byo-no-connectors');
     expect(quickTry.compareDocumentPosition(caveat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -181,7 +187,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(WINDOWS);
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/^快速试用：你要在 PowerShell 里运行一条命令，关闭那个窗口后它就会停止。/);
     expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('这台电脑上已登录的 Claude Code。');
   });
@@ -301,7 +307,7 @@ describe('V2AgentBYO on Windows', () => {
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } })
       .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     // The link's pod is the full form's, so it can issue before the list loads.
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^Get my connect command/ })
       .some((b) => !b.hasAttribute('disabled'))).toBe(true));
@@ -318,7 +324,7 @@ describe('V2AgentBYO on Windows', () => {
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } })
       .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token', connectCode: `cmc_${'A'.repeat(22)}`, connectCodeExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString() } });
-    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await openForm();
     const install = await screen.findByRole('button', { name: /^Get my connect command/ });
     await waitFor(() => expect(install).toBeEnabled());
     fireEvent.click(install);
@@ -335,6 +341,7 @@ describe('V2AgentBYO on Windows', () => {
     window.history.replaceState({}, '', '/?adapter=codex');
     renderPage();
     // Without hosting the page opens on Bring your own, with no mode choice.
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } })
       .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });

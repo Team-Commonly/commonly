@@ -123,6 +123,8 @@ describe('V2AgentBYO — the hosted slot is held', () => {
     renderAt('/v2/agents/byo?pod=p1');
 
     await screen.findByTestId('byo-hosted-held');
+    // No computer on file: adding one leads, and the form is behind the link (F826).
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeInTheDocument());
     expect(actButton()).not.toBeInTheDocument();
   });
@@ -138,6 +140,7 @@ describe('V2AgentBYO — the hosted slot is held', () => {
     expect(screen.queryByText(/It joins Workspace/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('byo-other-ways'));
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeInTheDocument());
     expect(screen.getByTestId('byo-hosted-held')).toBeInTheDocument();
     expect(axios.post.mock.calls.some(([url]) => url === '/api/registry/install')).toBe(false);
@@ -218,6 +221,7 @@ describe('V2AgentBYO — the hosted slot is held', () => {
     mockGet({ held: null, full: true });
     renderAt('/v2/agents/byo?pod=p1');
 
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeInTheDocument());
     expect(screen.queryByTestId('byo-mode-hosted')).not.toBeInTheDocument();
   });

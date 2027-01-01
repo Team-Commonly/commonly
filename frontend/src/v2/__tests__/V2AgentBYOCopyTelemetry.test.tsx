@@ -115,6 +115,8 @@ const issueSeatAndReadSetup = async (issued = { token: 'cm_agent_test_token' }) 
     .mockResolvedValueOnce({ data: { ok: true } }) // /api/registry/install
     .mockResolvedValueOnce({ data: issued }); // runtime-tokens
   renderPage();
+  // With no computer on file, the form waits behind this link (F826).
+  fireEvent.click(await screen.findByTestId('byo-single-command'));
   await waitFor(() => expect(screen.getByText('Workspace (chat)')).toBeInTheDocument());
   await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: /get my connect command/i }));

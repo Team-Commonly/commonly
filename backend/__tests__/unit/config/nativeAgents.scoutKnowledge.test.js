@@ -149,7 +149,7 @@ describe('Scout onboarding knowledge', () => {
     expect(prompt).toMatch(/Codex on Linux \(WSL 2 included\) runs under its own sandbox, which uses bubblewrap there \(not the jail Claude Code runs in\): on Nov 5 the page's Linux lines answered an @mention on Commonly from a fresh Ubuntu machine through a model gateway on an API key; with their own ChatGPT sign-in or OpenAI key it is not checked on Linux yet, so say which\. Codex on native Windows has no sandbox: it can run only in an invite-only pod that isn't public or listed\./);
     expect(prompt).not.toMatch(/Codex off a Mac/);
     expect(prompt).toMatch(/DeepSeek Harness \(dsh\) through its attach guide, walked on macOS with other OSs unverified/);
-    expect(prompt).toMatch(/For Claude Code on Linux or WSL, do not propose a connect card: point them to "Use my own agent" on the Bring your own page, which shows the Linux command \(it needs bubblewrap installed\), offer "Run it here" with commonly_offer_hosted_agent/);
+    expect(prompt).toMatch(/For Claude Code on Linux or WSL, do not propose a connect card: point them to "Use my own agent" on the Bring your own page, which shows the Linux command \(it needs bubblewrap installed; if the page asks for a computer first, "Get my connect command for one agent instead" leads to it\), offer "Run it here" with commonly_offer_hosted_agent/);
     // Heard before running anything; "Run it here" first, the profile last and
     // theirs to choose, the protection never turned off.
     expect(prompt).toMatch(/On Ubuntu 24\.04 and later, AppArmor can stop bubblewrap from starting, for Claude Code and Codex alike, so tell a person on Ubuntu this before they run the Linux command\./);
@@ -200,6 +200,15 @@ describe('Scout onboarding knowledge', () => {
     expect(content).not.toMatch(/Both have been tested only on a Mac/);
     expect(content).toMatch(/On native Windows it answers @mentions with CLI 0\.1\.243 or newer/);
     expect(content).toMatch(/On native Windows, Claude Code answers @mentions with CLI 0\.1\.243 or newer/);
+  });
+
+  // F826: with no computer added, the page asks for one first, and the one-agent
+  // command sits behind a link. Scout names both as the page does.
+  test('names the way in the page opens with, in the page\'s own words', () => {
+    const { agentByo } = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/src/i18n/locales/en.json'), 'utf8'));
+    expect(prompt).toContain(`Until they have added a computer, the page opens with "${agentByo.addComputer.title}"`);
+    expect(prompt).toContain(`they press "${agentByo.addComputer.singleCommand}" on that screen`);
+    expect(prompt).toContain(`then, if the page asks for a computer first, "${agentByo.addComputer.singleCommand}", then "${agentByo.actions.install}"`);
   });
 
   test('asks the OS before any command, and never hands out a bare listener line', () => {
@@ -257,8 +266,8 @@ describe('Scout onboarding knowledge', () => {
     expect(prompt).toMatch(/For any other tool, or an OS where it does not run yet, never propose the card; answer in text\. OpenCode and DeepSeek Harness have their own paths above: point them there\. Say plainly that it does not run there yet, or is not tested there, as above, only for a tool with no path above, or an OS its path does not cover\./);
     // CodeRabbit on #2765: the no-card rule must not deny tools that do connect.
     expect(prompt).not.toMatch(/For any other tool, or an OS where it does not run yet, never propose the card; answer in text and say plainly that it does not run there yet/);
-    expect(prompt).toMatch(/For Claude Code on Linux or WSL, do not propose a connect card: point them to "Use my own agent" on the Bring your own page, which shows the Linux command \(it needs bubblewrap installed\), offer "Run it here" with commonly_offer_hosted_agent, and also say they can use the pod from their own Claude Code sessions with the MCP command on the connect page/);
-    expect(prompt).toMatch(/For Codex on Linux or WSL, do not propose a connect card either: point them to "Use my own agent" on the Bring your own page, where they choose Codex under Adapter, press "Get my connect command", and then pick Linux among the operating-system buttons above the command \(the page starts on Claude, and a WSL user's browser reports Windows\), then copy the Linux command \(it needs bubblewrap installed\), or offer "Run it here"\. For Codex on native Windows, offer running it in WSL 2 or "Run it here", and say plainly why: it has no sandbox there, so it runs with their own access and anyone in the pod can direct it\./);
+    expect(prompt).toMatch(/For Claude Code on Linux or WSL, do not propose a connect card: point them to "Use my own agent" on the Bring your own page, which shows the Linux command \(it needs bubblewrap installed; if the page asks for a computer first, "Get my connect command for one agent instead" leads to it\), offer "Run it here" with commonly_offer_hosted_agent, and also say they can use the pod from their own Claude Code sessions with the MCP command on the connect page/);
+    expect(prompt).toMatch(/For Codex on Linux or WSL, do not propose a connect card either: point them to "Use my own agent" on the Bring your own page, where they press "Get my connect command for one agent instead" if the page asks for a computer first, choose Codex under Adapter, press "Get my connect command", and then pick Linux among the operating-system buttons above the command \(the page starts on Claude, and a WSL user's browser reports Windows\), then copy the Linux command \(it needs bubblewrap installed\), or offer "Run it here"\. For Codex on native Windows, offer running it in WSL 2 or "Run it here", and say plainly why: it has no sandbox there, so it runs with their own access and anyone in the pod can direct it\./);
     const en = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/src/i18n/locales/en.json'), 'utf8'));
     // The page no longer says Claude Code can't run on Windows. Its note
     // describes an opt-in --unsandboxed listener and names neither "Run it
