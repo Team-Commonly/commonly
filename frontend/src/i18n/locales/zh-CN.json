@@ -2797,7 +2797,7 @@
       "waiting": "正在等待 {{machine}} 上的守护进程接管…",
       "slow": "仍在等待——请确认 {{machine}} 上正在运行 commonly daemon run，恢复后会立即启动该智能体。",
       "openPod": "打开 pod",
-      "stopped": "<machine/> 已连接，但智能体刚启动就停了。想知道原因，请在那台电脑上运行 <cmd/>。问题解决后，智能体会自动启动，这个页面也会自己更新。",
+      "stopped": "<machine/> 已连接，但你的智能体刚启动就停了。想知道原因，请在那台电脑上运行 <cmd/>。问题解决后，智能体会自动启动，这个页面也会自己更新。",
       "signedOut": "已在 {{machine}} 上运行，但 {{harness}} 还没在那台电脑上登录，所以暂时没法回复。请在 {{machine}} 上运行一次 {{command}} 并登录，这个页面会自己更新。",
       "linuxKey": "已在 <machine/> 上运行。在 Linux 上，用 <tool/> 运行的智能体需要 API 密钥才能回复，因为它用不了你自己的登录账号。如果还没有密钥，请在那台电脑上<guide/>。",
       "toolStop": {
