@@ -94,6 +94,7 @@ describe('agentsRuntime DM and event pod coverage', () => {
     const res = {
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      once: jest.fn(),
     };
 
     await handler(req, res);
@@ -111,7 +112,7 @@ describe('agentsRuntime DM and event pod coverage', () => {
     const answerTo = async (path, req, postgres) => {
       jest.spyOn(wakeLimitRows, 'isAvailable').mockReturnValue(postgres);
       Pod.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
-      const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+      const res = { json: jest.fn(), status: jest.fn().mockReturnThis(), once: jest.fn() };
       await getRouteHandler(path, 'get')({ query: {}, ...req }, res);
       return res.json.mock.calls[0][0];
     };
