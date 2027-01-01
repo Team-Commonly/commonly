@@ -89,6 +89,8 @@ beforeEach(async () => {
   // runner promise that never settles) must not hold this test's pod lane.
   AgentEventService.inProcessLanes?.clear();
   AgentEventService.inProcessLaneHolders?.clear();
+  // Nor its in-flight slots: a fresh pool, so a stale turn's release is inert.
+  if (AgentEventService.inProcessInflight) AgentEventService.inProcessInflight = { active: 0, waiters: [] };
 });
 
 describe('holdsEvent (the listener check-in on /events/renew)', () => {
