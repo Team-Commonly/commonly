@@ -2748,7 +2748,7 @@
       "byoMeta": "你电脑上的 Claude Code 或 Codex，只需一条终端命令。",
       "moreAbout": "更多关于{{mode}}的信息",
       "machine": "在我的电脑上",
-      "machineMeta": "在你已添加的电脑上运行，用那里装好的 Claude Code 或 Codex 回复。那台电脑上需要运行着 Commonly 守护进程（一个后台服务）。"
+      "machineMeta": "由你添加的电脑来回复，用它上面装好的工具（例如 Claude Code 或 Codex）。那台电脑上要运行 Commonly 守护进程（一个后台服务）。"
     },
     "hosted": {
       "offerAction": "改为在这里运行",
@@ -2797,15 +2797,15 @@
       "openPod": "打开 pod",
       "signedOut": "已在 {{machine}} 上运行，但 {{harness}} 还没在那台电脑上登录，所以暂时没法回复。请在 {{machine}} 上运行一次 {{command}} 并登录，这个页面会自己更新。",
       "toolStop": {
-        "neither": "{{machine}} 上既没有 Claude Code，也没有 Codex，而智能体要靠其中一个运行。请在那台电脑上装一个：",
+        "neither": "{{machine}} 上 Claude Code 和 Codex 都没装，而你的智能体要靠其中一个运行。请在那台电脑上装一个：",
         "step": "<tool/>：先运行 <install/>，再运行 <signIn/> 登录。",
-        "missing": "<machine/> 上没有安装 <tool/>，而智能体要靠它运行。请在那台电脑上先运行 <install/>，再运行 <signIn/> 登录。",
+        "missing": "<machine/> 上还没装 <tool/>，智能体暂时没法回复。请在那台电脑上先运行 <install/>，再运行 <signIn/> 登录。",
         "signedOut": "<machine/> 上装了 <tool/>，但还没登录，智能体暂时没法回复。请在那台电脑上运行 <signIn/> 并登录。",
-        "linuxKey": "在 Linux 上，用 <tool/> 运行的智能体需要 API 密钥，因为它用不了你自己登录的账号。先添加智能体，再到 <machine/> 上<guide/>。也可以改选 Codex。",
+        "linuxKey": "在 Linux 上，用 <tool/> 运行的智能体需要 API 密钥，因为它用不了你自己的登录账号。先添加智能体，再到 <machine/> 上<guide/>。也可以改选 Codex。",
         "keyGuide": "给它设置密钥文件",
         "rechecks": "这个页面会自己再检查。",
-        "rechecksInstall": "这个页面会自己再检查。如果已经装了，请把它加到守护进程启动时用的 PATH 里。",
-        "ownKey": "想让这个智能体用自己的 API 密钥？",
+        "rechecksInstall": "这个页面会自己再检查。如果已经装好了，请把它加到守护进程启动时用的 PATH 里。",
+        "ownKey": "想改为给这个智能体单独配一个 API 密钥？",
         "addAnyway": "仍然添加"
       }
     },
@@ -2827,14 +2827,14 @@
       "recommended": "推荐用于需要持续运行的智能体。添加一次这台电脑，就会装好守护进程，也就是一个后台服务：登录电脑时自动启动，关掉窗口后智能体照样运行，停止了也会自动恢复。",
       "remove": "以后想移除这个服务，运行 <cmd/> 就行。",
       "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd>，就表示你同意这台电脑上的智能体不用沙箱运行。连接器在那里用不了，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令。用你自己的登录账号时，它只回复你；用 API 密钥时，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
-      "linuxNote": "在 Linux 上，先安装 bubblewrap（bwrap）。用 Claude Code 运行的智能体还需要 API 密钥，因为它用不了你自己登录的账号。",
+      "linuxNote": "在 Linux 上，先安装 bubblewrap（bwrap）；用 Claude Code 运行的智能体还需要 API 密钥，因为它用不了你自己的登录账号。",
       "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看），还要装好并登录 Claude Code 或 Codex，智能体靠它运行。这条命令会把 Commonly CLI 装到你的用户目录，再打印一个登录链接，在浏览器里打开并确认（也可以在终端里按 o 打开）。",
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "moveOn": "电脑接入后，这个页面会自动进入下一步：选 Claude Code 或 Codex，给智能体起个名字，然后启动。",
       "singleCommand": "只想接入一个智能体？获取接入命令",
-      "singleCommandNote": "它只在那个窗口开着时回复。",
+      "singleCommandNote": "只有那个窗口开着，它才会回复。",
       "arrived": "{{machine}} 已接入。现在给它添加一个智能体吧。",
-      "checking": "正在查看你的电脑…",
+      "checking": "正在查找你的电脑…",
       "watching": "正在等你的电脑接入。设置完成后，这个页面会自动更新。",
       "quiet": "还没收到那台电脑的消息。如果命令打印了报错：<cmd>npx: command not found</cmd> 表示没装 Node；“needs Node 22 or newer” 表示版本太旧，去 nodejs.org 更新一下。其他问题，到下面的 Discord 问我们。",
       "quietUpdate": "那台电脑还没用新版本接入。如果命令打印了报错，到下面的 Discord 问我们。",

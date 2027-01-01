@@ -2629,6 +2629,8 @@ const V2AgentBYO: React.FC = () => {
       />
     </p>
   );
+  const addComputerRemoveLine = removeServiceLine('byo-add-computer-remove', 'v2-byo__hint');
+  const keepRunningRemoveLine = removeServiceLine('byo-keep-running-remove', 'v2-byo__needs');
   const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
   const keepRunningWatchLine = setupWatchLine('byo-keep-running-watch', 'v2-byo__listen-note');
   const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
@@ -2637,7 +2639,7 @@ const V2AgentBYO: React.FC = () => {
       <p className="v2-byo__hint" data-testid="byo-add-computer-recommended">
         {t(machinesNeedUpdate ? 'agentByo.addComputer.updateForInstance' : 'agentByo.addComputer.recommended')}
       </p>
-      {!machinesNeedUpdate && removeServiceLine('byo-add-computer-remove', 'v2-byo__hint')}
+      {!machinesNeedUpdate && addComputerRemoveLine}
       {/* The computer being added need not be the one browsing: a Windows box
           set up from a Mac needs the Windows command and its note. The same
           choice as the listen block's, so the two never disagree. */}
@@ -3726,7 +3728,7 @@ const V2AgentBYO: React.FC = () => {
               <p className="v2-byo__needs">
                 {t(setupOs === 'windows' ? 'agentByo.keepRunning.bodyWindows' : 'agentByo.keepRunning.body', { name: issued.agentName })}
               </p>
-              {removeServiceLine('byo-keep-running-remove', 'v2-byo__needs')}
+              {keepRunningRemoveLine}
               {/* The add-a-computer line itself (no computer on file, so nothing
                   revoked): it carries the setup code once one is minted, and a
                   copy, by button or by hand, starts the same watch. */}
