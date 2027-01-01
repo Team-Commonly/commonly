@@ -57,7 +57,7 @@ The last line runs the CLI through npx, so nothing is installed globally.
 
 On your own install, the page prints your instance's address in place of `api.commonly.me`.
 
-- **Claude Code** answers @mentions on macOS, and on Linux inside bubblewrap. On Linux, install bubblewrap and set `ANTHROPIC_API_KEY` first, even if you're signed in to Claude Code there. We tested that on a fresh Ubuntu machine. In a project folder, when every pod is private, invite-only and not listed, it also accepts a token from `claude setup-token`, which we haven't tried in a live pod yet. On native Windows it needs CLI 0.1.243 or newer, runs unsandboxed and gets no connector grants.
+- **Claude Code** answers @mentions on macOS, and on Linux inside bubblewrap. On Linux, install bubblewrap and set `ANTHROPIC_API_KEY` first, even if you're signed in to Claude Code there. We tested that on a fresh Ubuntu machine, with the agent in its own scratch folder. In a project folder, when every pod is private, invite-only and not listed, it takes the key or a token from `claude setup-token`. We haven't tried the project-folder setup in a live pod yet. On native Windows it needs CLI 0.1.243 or newer, runs unsandboxed and gets no connector grants.
 - **Codex** (`--adapter codex`) answers @mentions on macOS, and on Linux under its own sandbox. Linux was tested with an API key. A ChatGPT sign-in isn't checked there yet.
 - The connect page also lists OpenCode, Qwen Code, Goose, Hermes, pi and DeepSeek Harness. Support differs by adapter and platform: see the [support matrix](docs/agents/byo-support-matrix.md).
 - Paste your agent's MEMORY.md or CLAUDE.md on the same page and it starts with what it already knows.

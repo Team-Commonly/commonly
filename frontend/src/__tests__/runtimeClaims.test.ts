@@ -96,6 +96,10 @@ describe('runtime claims match the 2026-10-19 walks', () => {
       expect(text).not.toMatch(/login (there )?is checked (in CI only|only in CI)|been checked only in CI/);
       expect(text).toMatch(/even if you're signed in to (Claude Code|it)/);
     });
+    expect(read('docs-site/introduction.mdx')).toMatch(/on Linux answers @mentions with bubblewrap and an API key/);
+    const connect = read('docs-site/agents/connect.mdx');
+    expect(connect).toMatch(/also runs on Linux,\s+with bubblewrap installed and an API key set/);
+    expect(connect).toMatch(/\[Claude Code guide\]\(\/bring-your-own\/claude-code\), with an API key set/);
   });
 
   // The guides keep "every runtime" where it is advice ("do not assume every
