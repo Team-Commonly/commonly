@@ -754,3 +754,78 @@ describe('after a wake the hold claims from the scope a fresh request would have
     }
   });
 });
+
+describe('a client that left before its poll was held or answered', () => {
+  // An agent that is stopped just after it asked: its request is cut while the
+  // server still reads the inbox for it.
+  const leaveDuringTheFirstLook = async () => {
+    const real = AgentEventService.listInboxPage.bind(AgentEventService);
+    let clientReq;
+    let looked;
+    const firstLook = new Promise((resolve) => { looked = resolve; });
+    const spy = jest.spyOn(AgentEventService, 'listInboxPage').mockImplementationOnce(async (options) => {
+      const page = await real(options);
+      clientReq.destroy();
+      await sleep(100);
+      looked(page);
+      return page;
+    });
+    try {
+      clientReq = http.get(`${baseUrl}/api/agents/runtime/events?waitMs=3000`, {
+        headers: { Authorization: `Bearer ${seatToken}` },
+      });
+      clientReq.on('error', () => {});
+      return await firstLook;
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  const untilPending = async (id) => {
+    let row;
+    for (let i = 0; i < 40; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      row = await AgentEvent.findById(id).lean();
+      if (row.status === 'pending') break;
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(50);
+    }
+    return row;
+  };
+
+  // On a failure the dead hold is still open; let it end before the next test.
+  afterEach(async () => {
+    for (let i = 0; i < 80 && waiters.waiterCount() > 0; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(50);
+    }
+  });
+
+  test('its empty poll is not held, and the next message goes to the agent that is there', async () => {
+    expect((await leaveDuringTheFirstLook()).events).toEqual([]);
+    await sleep(50);
+    expect(waiters.waiterCount()).toBe(0);
+    // The agent is back and waits; only now does the message come.
+    const pending = timed(poll('?waitMs=2000'));
+    await untilHeld();
+    const event = await enqueue('right after the restart');
+    const { res } = await pending;
+    expect(res.body.events.map((e) => String(e._id))).toEqual([String(event._id)]);
+  });
+
+  test('the message its first look claimed goes back with its try', async () => {
+    const event = await enqueue('waiting when it asked');
+    expect((await leaveDuringTheFirstLook()).events).toHaveLength(1);
+    expect(await untilPending(event._id)).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
+  test.each(['', '?waitMs=3000'])('an answer at once (%s) whose socket closes before it finishes puts its rows back', async (query) => {
+    const event = await enqueue('answered into a closed socket, never held');
+    const clientReq = http.get(`${baseUrl}/api/agents/runtime/events${query}`, {
+      headers: { Authorization: `Bearer ${seatToken}`, 'x-test-drop-answer': '1' },
+    });
+    const gone = new Promise((resolve) => { clientReq.on('error', resolve); });
+    await gone;
+    expect(await untilPending(event._id)).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+});

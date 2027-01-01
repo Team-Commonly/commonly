@@ -1270,19 +1270,22 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       ...(onlyIds.length ? { onlyIds } : {}),
     };
     let { events, inboxCount } = await AgentEventService.listInboxPage(inboxOptions);
+    // The client can leave while the login, the pods and the inbox above are
+    // read: an agent stopped just after it asked. `close` fired then and won't
+    // again, so a listener added here would never hear of it. Ask `res` instead.
+    const clientLeft = () => res.closed && !res.writableFinished;
 
     // F597: `?waitMs=` holds an empty answer open (agentEventWaiters.ts). A
     // carry refresh (onlyIds) is never held: it asks about rows it already has.
     const waitMs = onlyIds.length ? 0 : clampWaitMs(req.query.waitMs);
-    if (waitMs > 0 && events.length === 0 && !inboxCount) {
+    if (waitMs > 0 && events.length === 0 && !inboxCount && !clientLeft()) {
       const releaseSlot = acquireWaiterSlot(req.agentTokenHash || `${agentName}\u0000${instanceId}`);
       if (releaseSlot) {
         // In flight until the handler is done with the hold: the answer is
         // out, or a departed client's claim is put back. Not on `close`: a
         // client can leave mid-claim, with the restore still to run, and
         // shutdown (hostedShutdownService) must wait for that restore.
-        const untrack = trackHeldPoll();
-        untrackHeldPoll = untrack;
+        untrackHeldPoll = trackHeldPoll();
         // One listener for the whole hold, so a disconnect during the claim
         // below is seen too. `res` closes on a finished answer as well; only
         // an unfinished one is a client that went away.
@@ -1347,42 +1350,43 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
         }
         if (refused) {
           // Refused before any claim: nothing to restore.
-          untrack();
+          untrackHeldPoll();
           return undefined;
         }
-        if (clientGone) {
-          // Nobody is there to receive what the last claim took: put it back,
-          // so a long-poll never leaves a row delivered that it did not return.
-          try {
-            if (events.length > 0) await AgentEventService.unclaimUnsent(events);
-          } finally {
-            untrack();
-          }
-          return undefined;
-        }
-        // Answered below. Until the answer finishes, a socket that closes
-        // puts back what this hold claimed, then releases; a finished answer
-        // only releases. Delivery stays at-least-once: a client that read the
-        // bytes before the close can see these rows again. `events` is read at the
-        // close: a row the stamp left out below is no longer this answer's.
-        const onAnswerFinish = () => {
-          res.off('close', onAnswerClose);
-          untrack();
-        };
-        const onAnswerClose = () => {
-          res.off('finish', onAnswerFinish);
-          if (res.writableFinished || events.length === 0) {
-            untrack();
-            return;
-          }
-          AgentEventService.unclaimUnsent(events)
-            .catch(() => 0)
-            .finally(untrack);
-        };
-        res.once('finish', onAnswerFinish);
-        res.once('close', onAnswerClose);
       }
     }
+    const untrack = untrackHeldPoll ?? (() => {});
+    if (clientLeft()) {
+      // Nobody is there to receive what the last claim took: put it back, so a
+      // poll never leaves a row delivered that it did not return.
+      try {
+        if (events.length > 0) await AgentEventService.unclaimUnsent(events);
+      } finally {
+        untrack();
+      }
+      return undefined;
+    }
+    // Answered below. Until the answer finishes, a socket that closes puts back
+    // what this poll claimed, then releases; a finished answer only releases.
+    // Delivery stays at-least-once: a client that read the bytes before the
+    // close can see these rows again. `events` is read at the close: a row the
+    // stamp left out below is no longer this answer's.
+    const onAnswerFinish = () => {
+      res.off('close', onAnswerClose);
+      untrack();
+    };
+    const onAnswerClose = () => {
+      res.off('finish', onAnswerFinish);
+      if (res.writableFinished || events.length === 0) {
+        untrack();
+        return;
+      }
+      AgentEventService.unclaimUnsent(events)
+        .catch(() => 0)
+        .finally(untrack);
+    };
+    res.once('finish', onAnswerFinish);
+    res.once('close', onAnswerClose);
 
     // F662: an own-machine seat runs each turn on its owner's login or key,
     // so tell its CLI who asked and whose account answers (payload.accountUse).
