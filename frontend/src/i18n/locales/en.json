@@ -2742,6 +2742,7 @@
       "waiting": "Waiting for the daemon on {{machine}} to pick it up…",
       "slow": "Still waiting — check that commonly daemon run is active on {{machine}}. The agent starts the moment it's back.",
       "openPod": "Open the pod",
+      "stopped": "<machine/> is connected, but your agent stopped right after it started. To see why, run <cmd/> on that computer. Once that’s fixed, it starts by itself and this page updates.",
       "signedOut": "Running on {{machine}}, but {{harness}} isn’t signed in there, so it can’t answer yet. On {{machine}}, run {{command}} once and sign in. This page updates by itself.",
       "linuxKey": "Running on <machine/>. On Linux, an agent on <tool/> needs an API key to answer, because it can’t use your own sign-in. If it doesn’t have one yet, <guide/> on that computer.",
       "toolStop": {

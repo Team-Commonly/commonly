@@ -946,6 +946,60 @@ describe('BYO on-my-computer mode', () => {
   });
 });
 
+// F826: an agent that can't start (no sandbox on that computer, say) had its
+// reason only in a log there, while this page asked whether the daemon ran.
+describe('a placed agent that stops right after it started', () => {
+  const placeOne = async () => {
+    mockGet({ catalog: CATALOG, machines: [machineRow] });
+    axios.post.mockResolvedValue({ data: {} });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByText('Add to this computer'));
+    await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
+    return axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1].agentName;
+  };
+  const reads = () => axios.get.mock.calls.filter(([url]) => url === '/api/machines').length;
+  const report = async (agentName, state, status = 'online', ms = 4_000) => {
+    mockGet({ catalog: CATALOG, machines: [{ ...machineRow, status, agentStates: [{ agentName, instanceId: 'default', state }] }] });
+    await act(async () => { jest.advanceTimersByTime(ms); });
+  };
+  afterEach(() => jest.useRealTimers());
+
+  test('the page names the command that shows why, and keeps reading until the agent holds', async () => {
+    const agentName = await placeOne();
+    await report(agentName, 'crashed');
+    expect(screen.getByTestId('byo-machine-stopped')).toHaveTextContent(
+      'Sam’s MacBook is connected, but your agent stopped right after it started. To see why, run '
+      + `npx -y @commonlyai/cli@latest agent logs ${agentName} on that computer. `
+      + 'Once that’s fixed, it starts by itself and this page updates.',
+    );
+    // Long past the time a quiet placement gets.
+    await report(agentName, 'crashed', 'online', 600_000);
+    expect(screen.getByTestId('byo-machine-stopped')).toBeInTheDocument();
+    // One read can fall between a start and the next stop.
+    await report(agentName, 'running');
+    expect(screen.getByTestId('byo-machine-running')).toBeInTheDocument();
+    await report(agentName, 'crashed');
+    expect(screen.getByTestId('byo-machine-stopped')).toBeInTheDocument();
+    // Running for two minutes is a start that held, so the page stops asking.
+    await report(agentName, 'running', 'online', 120_000);
+    const before = reads();
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    expect(screen.getByTestId('byo-machine-running')).toBeInTheDocument();
+    expect(reads()).toBe(before);
+  });
+
+  test('a stop reported before the computer went offline still asks about the computer', async () => {
+    const agentName = await placeOne();
+    await report(agentName, 'crashed', 'offline', 120_000);
+    expect(screen.queryByTestId('byo-machine-stopped')).toBeNull();
+    expect(screen.getByTestId('byo-machine-slow')).toHaveTextContent('check that commonly daemon run is active on Sam’s MacBook');
+  });
+});
+
 // F458 (F454 walk step 9): a placement whose harness is signed out read
 // "Running … say hi" and looked healthy. It now says what's missing, and
 // keeps reading the computer until a sign-in clears it.
