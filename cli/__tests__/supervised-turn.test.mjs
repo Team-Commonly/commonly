@@ -39,6 +39,7 @@ const {
   createTurnRunner, createMetadataStore, supervisedRunPolicy, metricLine, STALL_DEFAULTS_MS, TURN_OUTCOMES,
 } = await import('../src/lib/supervised-turn.js');
 const { runFailure } = await import('@commonlyai/seats/failures');
+const { publicMcpUnavailableError } = await import('../src/lib/mcp-home.js');
 const { spawnInOwnGroup, wantsOwnProcessGroup } = await import('@commonlyai/seats/process-group');
 
 afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -212,6 +213,13 @@ describe('the turn runner', () => {
     expect(args).not.toHaveProperty('relay');
     expect(typeof args.ctx.onSpawn).toBe('function');
     expect(args.label).toBe('inbox.batch');
+  });
+
+  test('a turn refused because its tools aren\'t ready still says which ones', async () => {
+    const refused = publicMcpUnavailableError(['commonly']);
+    const runner = createTurnRunner({ seat: 'delta', turnTimeoutMs: 60_000, supervise: true, env: {}, log: () => {} });
+    const error = await turnOf(runner, { name: 'codex', spawn: async () => { throw refused; } }).catch((e) => e);
+    expect(error).toMatchObject({ code: refused.code, servers: ['commonly'] });
   });
 
   test('a run given less time than a whole turn gets a backstop to match', async () => {

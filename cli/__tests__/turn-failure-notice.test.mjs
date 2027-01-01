@@ -2,6 +2,7 @@ import { adapterFailure } from '../src/lib/upstream-refusal.js';
 import { classifySpawnFailure, SPAWN_FAILURE_CLASS } from '../src/lib/spawn-retry.js';
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../src/lib/public-tool-error.js';
 import { TOOL_FOLDER_CODE } from '../src/lib/missing-harness.js';
+import { publicMcpUnavailableError } from '../src/lib/mcp-home.js';
 import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } from '../src/lib/adapters/codex-tool-probe.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
@@ -33,6 +34,7 @@ import {
   codexVersionNotice,
   isClaudeSignedOut,
   spawnFailureReason,
+  toolsWaitNoticeDue,
 } from '../src/lib/turn-failure-notice.js';
 
 const causeOf = (error) => cantAnswerNotice(error)?.cause ?? null;
@@ -512,6 +514,7 @@ describe('spawnFailureReason', () => {
     ['a binary that cannot run', adapterFailure('codex', 'permission denied', { exitCode: 126 }), 'wont-start'],
     ['a model the provider will not run', adapterFailure('codex', 'HTTP 404: model is not found'), 'model-unavailable'],
     ['tools that never started', Object.assign(new Error('mcp not ready'), { code: PUBLIC_MCP_NOT_READY_CODE }), 'tools-unavailable'],
+    ['tools that aren\'t ready on its computer', publicMcpUnavailableError(['commonly']), 'tools-unavailable'],
     // F873: Windows refuses the start itself; Linux does past 128 KiB in one argument.
     ['a command longer than Windows allows', Object.assign(new Error('spawn ENAMETOOLONG'), { code: 'ENAMETOOLONG', syscall: 'spawn' }), 'prompt-too-long'],
     ['a command longer than Linux allows', Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG', syscall: 'spawn' }), 'prompt-too-long'],
@@ -784,5 +787,31 @@ describe('a sign-out from a seat that can\'t save a renewed login (F671)', () =>
     expect(claudeSetupFault(terms)).toEqual({ reason: 'claude-terms', fix: CLAUDE_TERMS_FIX });
     const denied = Object.assign(new Error('claude exited with code 1: 401 Unauthorized'), { keychainReadOnly: true });
     expect(cantAnswerNotice(denied)?.text).not.toBe(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE);
+  });
+});
+
+// F877: the line for an agent whose tools aren't ready yet. It says the message
+// will be answered, so repeating it under another message soon after adds nothing.
+describe('toolsWaitNoticeDue', () => {
+  const at = Date.parse('2026-12-31T12:00:00Z');
+  const seenThrough = Date.parse('2026-12-31T11:56:00Z');
+  const asked = (iso) => ({ createdAt: iso });
+  const before = [asked('2026-12-31T11:55:00Z')];
+  const after = [...before, asked('2026-12-31T12:20:00Z')];
+
+  test('a pod never told is due', () => {
+    expect(toolsWaitNoticeDue({ lastNoticeAt: NaN, now: at, waiting: before })).toBe(true);
+  });
+
+  test('a message written after the line waits for the hour to pass', () => {
+    const due = (now) => toolsWaitNoticeDue({ lastNoticeAt: at, seenThrough, now, waiting: after });
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS - 1000)).toBe(false);
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS)).toBe(true);
+  });
+
+  test('the messages the line was about never bring it again', () => {
+    expect(toolsWaitNoticeDue({
+      lastNoticeAt: at, seenThrough, now: at + 10 * CANT_ANSWER_NOTICE_WINDOW_MS, waiting: before,
+    })).toBe(false);
   });
 });

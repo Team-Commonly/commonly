@@ -46,6 +46,13 @@ export async function agentCommentedOnPostSince(
  */
 export const PERSON_WAITING_EVENT_TYPES: readonly string[] = ['chat.mention', 'thread.mention', 'dm.message'];
 
+// The wrapper's line while Commonly's tools aren't ready on the agent's computer
+// (TOOLS_WAIT_NOTICE in cli/src/lib/turn-failure-notice.js, pinned by
+// service/toolsWaitLine.test.js). It says the answer is still to come. An exact
+// match, so an answer that holds these words still counts as one.
+const TOOLS_WAIT_LINE = 'I can’t answer yet: the Commonly tools I need aren’t ready on the computer I run on. '
+  + 'Whoever runs me can see why in my log. I’ll keep trying and answer your message once they’re ready.';
+
 interface RetiredEvent {
   _id?: unknown;
   agentName?: string;
@@ -144,10 +151,11 @@ export async function messagesFromPeople(
  */
 /**
  * Whether the agent has posted in the pod after `since`. A platform line stored
- * under the agent's id (`system`) is not the agent posting. With `excludeKernel`,
- * neither is a kernel notice stored as text under it (`author_kind = 'kernel'`,
- * e.g. a failed-turn notice): it answers nobody, so it must not tell the model
- * an earlier turn may have answered. With `answering` (F237), the ids of the
+ * under the agent's id (`system`) is not the agent posting, and its wrapper's
+ * TOOLS_WAIT_LINE says that the answer is still to come. With `excludeKernel`, a
+ * kernel notice stored as text under it (`author_kind = 'kernel'`, e.g. a
+ * failed-turn notice) doesn't count either: it answers nobody, so it must not tell
+ * the model an earlier turn may have answered. With `answering` (F237), the ids of the
  * messages a row carries, a post in some unrelated thread doesn't count either.
  * An answer sits at top level, replies to one of them, or lands in the thread
  * of one of them: the message's own or the thread it sits in, read from
@@ -184,10 +192,11 @@ export async function agentPostedSince(
   const { rows } = await pool.query(
     `SELECT 1 FROM messages
      WHERE pod_id = $1 AND user_id = $2 AND created_at > $3 AND message_type <> 'system'
+     AND content <> $${ids.length + 4}
      ${excludeKernel ? "AND (author_kind IS NULL OR author_kind <> 'kernel')" : ''}
      ${scoped ? scopeClause : ''}
      LIMIT 1`,
-    [String(podId), String(agentUserId), since, ...ids],
+    [String(podId), String(agentUserId), since, ...ids, TOOLS_WAIT_LINE],
   );
   return rows.length > 0;
 }

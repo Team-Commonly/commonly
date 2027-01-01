@@ -179,11 +179,15 @@ const readNotices = (agentName) => {
   }
 };
 
+/** True when `last` is no time within the last `windowMs`; one ahead of the clock isn't. */
+export const noticeWindowPassed = (last, windowMs, now = Date.now()) => (
+  !Number.isFinite(last) || now - last >= windowMs || last > now
+);
+
 /** True when no notice under `key` was recorded within the last `windowMs`. */
 export const noticeDue = (agentName, key, windowMs, now = Date.now()) => {
   if (!agentName || !key) return false;
-  const last = Date.parse(readNotices(agentName)[key]);
-  return !Number.isFinite(last) || now - last >= windowMs || last > now;
+  return noticeWindowPassed(Date.parse(readNotices(agentName)[key]), windowMs, now);
 };
 
 /** When `key` was last recorded, in ms; NaN when never. */
