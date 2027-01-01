@@ -132,6 +132,9 @@ services:
       # deletes nothing. It moves to an earlier date only after the one-time
       # delete:old-person-records has run, so the two never overlap.
       - PERSON_RECORDS_END_FROM=2026-12-31T00:00:00Z
+      # Events created from this moment lose their text 48 hours after they
+      # expire; older ones are only counted. An earlier time clears those too.
+      - AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM=2027-01-03T00:00:00Z
       # Where the non-Kubernetes provisioner writes commonly-bot's accounts
       # (the image's default path, stated so the mount below can't drift).
       - COMMONLY_BOT_CONFIG_PATH=/app/external/commonly-bot-state/runtime.json
@@ -234,6 +237,9 @@ services:
       # deletes nothing. It moves to an earlier date only after the one-time
       # delete:old-person-records has run, so the two never overlap.
       - PERSON_RECORDS_END_FROM=2026-12-31T00:00:00Z
+      # Events created from this moment lose their text 48 hours after they
+      # expire; older ones are only counted. An earlier time clears those too.
+      - AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM=2027-01-03T00:00:00Z
       # Where the non-Kubernetes provisioner writes commonly-bot's accounts
       # (the image's default path, stated so the mount below can't drift).
       - COMMONLY_BOT_CONFIG_PATH=/app/external/commonly-bot-state/runtime.json

@@ -418,6 +418,30 @@ describe('a chat message and the wake it owes (F856)', () => {
     expect(await woken('rivet')).toEqual([]);
   });
 
+  it('an expired wake keeps its text until its message owes nothing more', async () => {
+    const name = 'AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM';
+    const before = process.env[name];
+    process.env[name] = '2020-01-01T00:00:00Z';
+    try {
+      await afterTheWake('rivet', () => say('@rivet is the parser done?'));
+      await models.AgentEvent.collection.updateMany({ agentName: 'rivet' }, {
+        $set: { status: 'expired', createdAt: later(-10 * 24 * 60), expiredAt: later(-3 * 24 * 60) },
+      });
+      const payloads = async () => (await models.AgentEvent.find({ agentName: 'rivet' }).lean()).map(({ payload }) => payload?.messageId);
+
+      await services.events.garbageCollect();
+      expect(await payloads()).toEqual([await lastId()]);
+
+      await sendDue(later(2));
+      expect(await owed()).toEqual([]);
+      await services.events.garbageCollect();
+      expect(await payloads()).toEqual([undefined]);
+    } finally {
+      if (before === undefined) delete process.env[name];
+      else process.env[name] = before;
+    }
+  });
+
   it('a mention that joined a waiting one isn\'t sent a second time', async () => {
     await say('@rivet is the parser done?');
     const first = await lastId();
