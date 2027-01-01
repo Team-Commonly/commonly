@@ -10,7 +10,8 @@ const [label, raw = '{}'] = process.argv.slice(2);
 const opt = {
   agent: 'codex', where: 'commonly', repo: 'init', oneGit: false, set: false, shell: 'zsh', rc: false, snapshot: true, nested: 'new', link: 'shim', daily: false, appleFirst: false, ...JSON.parse(raw),
 };
-const NEW_GIT = '/opt/homebrew/bin/git';
+const MAC = process.platform === 'darwin';
+const NEW_GIT = MAC ? '/opt/homebrew/bin/git' : '/usr/bin/git';
 const OLD_GIT = '/usr/bin/git';
 const say = (key, value) => console.log(`RESULT-836 ${label} | ${key}: ${String(value).replace(/\s+/g, ' ').trim().slice(0, 420)}`);
 const ID = ['-c', 'user.name=P', '-c', 'user.email=p@example.com'];
@@ -62,6 +63,11 @@ if (opt.daily) {
   must(NEW_GIT, seed, 'add', 'a.txt');
   must(NEW_GIT, seed, ...ID, 'commit', '-q', '-m', 'base');
   must(NEW_GIT, root, 'clone', '-q', '--bare', seed, remote);
+  if (opt.repo !== 'none') {
+    await writeFile(join(workspace, '.git/info/exclude'), 'remote.git\n.venv\n');
+    must(NEW_GIT, workspace, 'remote', 'add', 'origin', remote);
+    must(NEW_GIT, workspace, 'remote', 'add', 'backup', remote);
+  }
 }
 
 // The older git on the same repository, outside every sandbox.
@@ -83,7 +89,7 @@ await mkdir(project, { recursive: true });
 await writeFile(join(project, 'python'), '#!/bin/sh\necho "python of the project"\n', { mode: 0o755 });
 const oneGit = join(root, 'one-git');
 await mkdir(oneGit);
-const developer = run('/usr/bin/xcode-select', root, '-p').text;
+const developer = MAC ? run('/usr/bin/xcode-select', root, '-p').text : '/nowhere';
 await symlink(opt.link === 'direct' ? join(developer, 'usr/bin/git') : OLD_GIT, join(oneGit, 'git'));
 
 const where = 'echo "AT shell=${ZSH_VERSION:+zsh}${BASH_VERSION:+bash} git=$(command -v git) version=$(git --version 2>&1) node=$(command -v node) npm=$(command -v npm) python=$(command -v python)"';
@@ -101,24 +107,21 @@ const checks = [
   `r list_workspaces ls ${home}/.commonly/workspaces`,
   `r read_token cat ${home}/.commonly/tokens/other.json`,
 ].join('\n');
-const daily = (dir, c = 'git -c user.name=P -c user.email=p@example.com') => [
-  `cd ${dir} || exit 9`,
-  'mkdir -p sub; echo x > new.txt; echo y > sub/b.txt',
-  'r status git status --short', 'r diff git diff', 'r add git add new.txt sub/b.txt', `r commit ${c} commit -q -m probe`, 'r log git log -1 --format=%s',
-  'r toplevel git rev-parse --show-toplevel', 'r in_subfolder git -C sub status --short', 'r ls_files git ls-files',
-  'r switch git switch -q -c topic', 'echo z >> new.txt', `r commit_a ${c} commit -q -a -m topic`, 'r switch_back git switch -q -',
-  `r merge ${c} merge -q --no-ff -m merged topic`, 'echo q > stash.txt', `r stash ${c} stash push -q -u`, 'r stash_pop git stash pop -q',
-  'r tag git tag t1', 'r branch git branch --list', 'r show git show --stat --format=%s', 'r grep git grep -c one', 'r restore git restore new.txt', 'r fsck git fsck',
-].join('\n');
 const R = checks.split('\n')[0];
-const dailyHere = [R, daily('.')].join('\n');
-const dailyClone = [R, `r clone git clone -q ${remote} mine`, `r clone_github git clone -q --depth 1 https://github.com/octocat/Hello-World.git hello`, daily('mine'),
-  'r fetch git fetch -q', 'r push git push -q origin HEAD:refs/heads/from-agent', 'r pull git pull -q --ff-only origin main',
-  'r submodule_add git -c protocol.file.allow=always submodule --quiet add ../remote.git lib', 'r status_with_submodule git status --short',
-  'r worktree_add git worktree add -q ../second -b second', 'r status_in_second git -C ../second status --short',
+const GITHUB = 'https://github.com/octocat/Hello-World.git';
+const C = 'git -c user.name=P -c user.email=p@example.com';
+const remoteWork = [R,
+  // The workspace is itself a repository whose remote was set up by its owner.
+  ...(opt.repo === 'none' ? [] : [
+    'r root_fetch git fetch -q origin', 'r root_log_remote git log -1 --format=%s origin/main', 'r root_switch git switch -q -c work origin/main',
+    'echo n > n.txt; git add n.txt', `r root_commit ${C} commit -q -m work`, 'r root_push git push -q backup HEAD:refs/heads/from-agent',
+    'r root_pull git pull -q --ff-only origin main', `r root_rebase ${C} rebase -q origin/main`, 'r root_status git status --short']),
+  `r clone_github git clone -q --depth 1 ${GITHUB} hello`, `r clone_github_full git clone -q ${GITHUB} hello-full`, `r clone_local git clone -q ${remote} mine`,
+  'r init_sub git init -q fresh', 'cd fresh || exit 9', 'echo x > x.txt', 'r sub_add git add x.txt', `r sub_commit ${C} commit -q -m one`, 'r sub_status git status --short',
+  `r sub_remote_add git remote add origin ${GITHUB}`, 'r sub_fetch git fetch -q origin', 'r sub_switch git switch -q -c work origin/master', 'r sub_push git push -q ../../self/remote.git HEAD:refs/heads/from-sub',
+  'r sub_worktree git worktree add -q ../second -b second', 'cd ..', 'r parent_status git status --short',
 ].join('\n');
-const timed = 'echo "AT path=$PATH"; /usr/bin/time -p git --version 2>&1 | tr "\\n" " " | sed "s/^/AT first call /"; echo; /usr/bin/time -p git --version 2>&1 | tr "\\n" " " | sed "s/^/AT second call /"; echo; echo "AT exec-path $(git --exec-path)"; echo "AT system config $(git config --system --list --show-origin 2>&1 | head -3 | tr "\\n" " ")"';
-const commands = opt.daily ? [timed, where, ...(opt.repo === 'none' ? [] : [dailyHere]), dailyClone] : [where, where, checks];
+const commands = opt.daily ? [where, where, remoteWork] : [where, where, checks];
 
 const given = process.env.PATH;
 process.env.PATH = [...(opt.set ? [project] : []), ...(opt.oneGit ? [oneGit] : []), ...(opt.appleFirst ? ['/usr/bin', '/bin'] : []), '/opt/homebrew/bin', ...given.split(delimiter).filter((d) => d !== '/opt/homebrew/bin')].join(delimiter);
