@@ -1206,6 +1206,13 @@ router.get('/installations', phase4RateLimit, agentRuntimeAuth, async (req: any,
  * Original endpoint for agent runtime tokens (cm_agent_*)
  */
 router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const traceId = `${req.socket.remotePort}/${Date.now() % 1000000}`;
+  const trace = (line: string) => console.log(`[poll-trace] ${new Date().toISOString()} ${traceId} ${line}`);
+  trace(`in waitMs=${req.query.waitMs || 0} onlyIds=${req.query.onlyIds ? 1 : 0} agent=${req.headers['user-agent'] || ''}`);
+  req.socket.once('end', () => trace('socket end'));
+  req.socket.once('close', () => trace('socket close'));
+  res.on('finish', () => trace('answer finished'));
+  res.on('close', () => trace(`answer closed finished=${res.writableFinished}`));
   // F597: a held poll's in-flight count (shutdown waits on it). Released once
   // the handler is done with the hold, never on the client's `close` alone.
   let untrackHeldPoll: (() => void) | null = null;
@@ -1270,6 +1277,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       ...(onlyIds.length ? { onlyIds } : {}),
     };
     let { events, inboxCount } = await AgentEventService.listInboxPage(inboxOptions);
+    trace(`first look: ${events.length} events, count ${inboxCount}: ${events.map((e: any) => `${e._id} ${e.type}`).join(', ')}`);
 
     // F597: `?waitMs=` holds an empty answer open (agentEventWaiters.ts). A
     // carry refresh (onlyIds) is never held: it asks about rows it already has.
@@ -1316,6 +1324,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
               hasPending,
               onClose,
             });
+            trace(`hold ended: ${outcome} clientGone=${clientGone}`);
             if (outcome === 'timeout' || outcome === 'closed' || clientGone) break;
             // The credential was checked up to 25 s ago: a token revoked, an
             // agent uninstalled or an entitlement lost since must not claim
@@ -1338,6 +1347,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
             inboxOptions = { ...inboxOptions, podIds: scope.podIds, podId: scope.fallbackPodId };
             // eslint-disable-next-line no-await-in-loop
             ({ events, inboxCount } = await AgentEventService.listInboxPage(inboxOptions));
+            trace(`took ${events.length}, count ${inboxCount}, clientGone=${clientGone} destroyed=${req.socket.destroyed}: ${events.map((e: any) => `${e._id} ${e.type}`).join(', ')}`);
             // A sibling poll can win the row; then this one keeps waiting.
             if (events.length > 0 || inboxCount) break;
           }
@@ -1421,6 +1431,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
 
     // F849: the server does the limiting, and says so when it does. A CLI that
     // reads this runs what it is sent instead of applying a cap of its own.
+    trace(`answers with ${events.length}, destroyed=${req.socket.destroyed}`);
     return res.json({ events, inboxCount, wakeLimits: statedLimits() });
   } catch (error: any) {
     // The release is idempotent; this covers a throw anywhere in the hold.
