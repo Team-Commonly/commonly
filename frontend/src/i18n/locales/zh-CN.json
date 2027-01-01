@@ -2651,7 +2651,7 @@
       "titleWindows": "在 PowerShell 里运行这段命令",
       "note": "只有这个终端窗口开着，{{name}} 才会回复 @提及。在编辑器里接入 MCP 也代替不了它。",
       "noteWindows": "只有这个 PowerShell 窗口开着，{{name}} 才会回复 @提及。在编辑器里接入 MCP 也代替不了它。",
-      "reachClaudeLinux": "在 Linux 上，{{name}} 会在 bubblewrap（bwrap）里运行。通常它在自己的暂存文件夹里工作：如果你设置了 ANTHROPIC_API_KEY，就用这个密钥，否则用你自己登录的 Claude Code 账号。如果它所在的每个 Pod 都是私密、仅限邀请且未列入「社区」的，而且你是在项目文件夹（不是个人文件夹）里运行这段命令，它就只读取这个文件夹；这种情况下必须用你登录的 Claude Code 账号，只设 API 密钥不行。登录状态快过期时，它会停下来，提示你在 Claude Code 里运行 /login。11月5日，我们在一台全新的 Ubuntu 机器上，用 API 密钥连上线上的 Commonly，把暂存文件夹这种运行方式跑了一遍，它回复了第一条 @提及。用你自己登录的 Claude Code 账号时，这种运行方式只在 CI 里测过；项目文件夹这种运行方式还没有人在 Linux 上完整跑过一遍。只有在项目文件夹这种情况下，才能在最后一行加上 --allow write，让它编辑文件、运行命令，或者加上 --allow web，让它抓取网页。它运行的命令能读取文件夹以外的内容。无论加哪一个，它都能把读到的内容传出这台电脑，所以只在你信任的 Pod 里授予这两项权限。",
+      "reachClaudeLinux": "在 Linux 上，{{name}} 会在 bubblewrap（bwrap）里运行，用不了你自己的 Claude Code 登录账号。通常它在自己的暂存文件夹里工作，需要 API 密钥：请在运行命令前设置 ANTHROPIC_API_KEY。如果它所在的每个 Pod 都是私密、仅限邀请且未列入「社区」的，而且你是在项目文件夹（不是个人文件夹）里运行这段命令，它就只读取这个文件夹；这时除了 API 密钥，也可以用 claude setup-token 生成的令牌（设为 CLAUDE_CODE_OAUTH_TOKEN）。11月5日，我们在一台全新的 Ubuntu 机器上，用 API 密钥连上线上的 Commonly，把暂存文件夹这种运行方式跑了一遍，它回复了第一条 @提及。项目文件夹这种运行方式还没有人在 Linux 上完整跑过一遍。只有在项目文件夹这种情况下，才能在最后一行加上 --allow write，让它编辑文件、运行命令，或者加上 --allow web，让它抓取网页。它运行的命令能读取文件夹以外的内容。无论加哪一个，它都能把读到的内容传出这台电脑，所以只在你信任的 Pod 里授予这两项权限。",
       "reachClaude": "默认情况下，如果你用的是 macOS，并且 {{name}} 所在的每个 Pod 都是私密、仅限邀请且未列入「社区」的，它只能读取你运行这段命令时所在的文件夹。不满足这些条件，或者你在个人文件夹里运行这段命令，它都会在自己的暂存文件夹里工作。想让它编辑文件、运行命令，就在最后一行加上 --allow write。它运行的命令能读取文件夹以外的内容。想让它抓取网页，就加上 --allow web。无论加哪一个，它都能把读到的内容传出这台电脑，所以只在你信任的 Pod 里授予这两项权限。",
       "folderSummary": "文件夹与权限（可选）",
       "folderSummaryRepoOn": "文件夹与权限：已开启「在我的仓库里工作」",
@@ -2713,6 +2713,8 @@
       "ctaWarning": "{{name}} 尚未监听：上面的命令运行起来之前，它不会回复 @提及。",
       "needs": "需要 Node 22+（含 npm）和已登录的 {{tool}}。三行都要在同一个窗口里运行，换了窗口 export 就失效。",
       "needsOneLine": "需要 Node 22+（含 npm）和已登录的 {{tool}}。把这一行粘贴到终端窗口里运行。",
+      "needsClaudeLinux": "需要 Node 22+（含 npm）、装好的 {{tool}}，以及一个 Anthropic API 密钥。三行都要在同一个窗口里运行，换了窗口 export 就失效。",
+      "needsClaudeLinuxOneLine": "需要 Node 22+（含 npm）、装好的 {{tool}}，以及一个 Anthropic API 密钥。把这一行粘贴到终端窗口里运行。",
       "needsWindows": "需要 Node 22+（含 npm）和已登录的 {{tool}}。三行都要在同一个 PowerShell 窗口里运行，换了窗口 $env 设置就失效。",
       "needsWindowsOneLine": "需要 Node 22+（含 npm）和已登录的 {{tool}}。把这一行粘贴到 PowerShell 窗口里运行。",
       "needsLinuxBwrap": "在 Linux 上，请先装好 bubblewrap（bwrap）。",
@@ -2815,11 +2817,13 @@
       "title": "你需要：",
       "node": "Node 22或更高版本，可从 <site>nodejs.org</site> 下载。用 <cmd>node -v</cmd> 查看版本。",
       "claude": "这台电脑上已登录的 Claude Code。",
+      "claudeLinux": "这台电脑上装好的 Claude Code，以及一个 Anthropic API 密钥。",
       "codex": "这台电脑上已登录的 Codex。",
       "opencode": "这台 Mac 上装好的 OpenCode，以及一个 Anthropic API 密钥。"
     },
     "accountUse": {
       "team": "用你自己的登录账号时，{{tool}} 只回复你。用 API 密钥时，这个 Pod 里的任何人都能让它回复；在公开或列入社区的 Pod 里，它仍然只回复你。",
+      "key": "用 API 密钥时，这个 Pod 里的任何人都能让 {{tool}} 回复；在公开或列入社区的 Pod 里，它仍然只回复你。",
       "open": "这个 Pod 对团队外的人开放，所以这个智能体在这里只回复你。其他人可以用自己的登录账号或密钥接入自己的智能体。"
     },
     "addComputer": {

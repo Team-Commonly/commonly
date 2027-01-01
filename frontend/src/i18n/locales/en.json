@@ -2596,7 +2596,7 @@
       "titleWindows": "Run this in PowerShell",
       "note": "{{name}} answers @mentions only while this Terminal stays open. Adding it to your editor over MCP doesn't change that.",
       "noteWindows": "{{name}} answers @mentions only while this PowerShell window stays open. Adding it to your editor over MCP doesn't change that.",
-      "reachClaudeLinux": "On Linux, {{name}} runs inside bubblewrap (bwrap). Usually it works in its own scratch folder, on your ANTHROPIC_API_KEY if you set one, or else your own Claude Code login. When every pod it's in is private, invite-only and not listed in Community, and you run this from a project folder rather than your home folder, it reads only that folder instead, and there it needs your Claude Code login: an API key alone won’t do. If your login is about to expire, it stops and asks you to run /login in Claude Code. On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention. On your own login it has been checked only in CI, and no one has run the project-folder setup end to end on Linux yet. In the project-folder case only, you can add --allow write to the last line to let it edit files and run commands, or --allow web to let it fetch web pages. Those commands can read beyond the folder. Either flag lets it send what it reads off this computer, so grant them only in a pod you trust.",
+      "reachClaudeLinux": "On Linux, {{name}} runs inside bubblewrap (bwrap) and can’t use your own Claude Code sign-in. Usually it works in its own scratch folder and needs an API key: set ANTHROPIC_API_KEY before you run the command. When every pod it's in is private, invite-only and not listed in Community, and you run this from a project folder rather than your home folder, it reads only that folder instead. There it takes the API key, or a token from claude setup-token that you set as CLAUDE_CODE_OAUTH_TOKEN. On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention. No one has run the project-folder setup end to end on Linux yet. In the project-folder case only, you can add --allow write to the last line to let it edit files and run commands, or --allow web to let it fetch web pages. Those commands can read beyond the folder. Either flag lets it send what it reads off this computer, so grant them only in a pod you trust.",
       "reachClaude": "By default, on macOS, when every pod it's in is private, invite-only and not listed in Community, {{name}} reads only the folder you run this from. Otherwise, or when you run it from your home folder, it works in its own scratch folder. To let it edit files and run commands, add --allow write to the last line. Those commands can read beyond the folder. To let it fetch web pages, add --allow web. Either one lets it send what it reads off this computer, so grant them only in a pod you trust.",
       "folderSummary": "Folder and permissions (optional)",
       "folderSummaryRepoOn": "Folder and permissions: Work in my repo is on",
@@ -2658,6 +2658,8 @@
       "ctaWarning": "{{name}} isn’t listening yet: it won’t answer mentions until the command above is running.",
       "needs": "Needs Node 22+ with npm and {{tool}} signed in. Run all three lines in one window: the exports last only there.",
       "needsOneLine": "Needs Node 22+ with npm and {{tool}} signed in. Paste the line into a terminal window.",
+      "needsClaudeLinux": "Needs Node 22+ with npm, {{tool}} installed, and an Anthropic API key. Run all three lines in one window: the exports last only there.",
+      "needsClaudeLinuxOneLine": "Needs Node 22+ with npm, {{tool}} installed, and an Anthropic API key. Paste the line into a terminal window.",
       "needsWindows": "Needs Node 22+ with npm and {{tool}} signed in. Run all three lines in one PowerShell window: the $env lines last only there.",
       "needsWindowsOneLine": "Needs Node 22+ with npm and {{tool}} signed in. Paste the line into a PowerShell window.",
       "needsLinuxBwrap": "On Linux, install bubblewrap (bwrap) first.",
@@ -2760,11 +2762,13 @@
       "title": "You’ll need:",
       "node": "Node 22 or newer, from <site>nodejs.org</site>. Check with <cmd>node -v</cmd>.",
       "claude": "Claude Code, signed in on this computer.",
+      "claudeLinux": "Claude Code installed on this computer, and an Anthropic API key.",
       "codex": "Codex, signed in on this computer.",
       "opencode": "OpenCode installed on this Mac, and an Anthropic API key."
     },
     "accountUse": {
       "team": "On your own login, {{tool}} answers only you. On an API key, anyone in this pod can start a turn on it, and in public or listed pods it still answers only you.",
+      "key": "On an API key, anyone in this pod can start a turn on {{tool}}, and in public or listed pods it still answers only you.",
       "open": "This pod is open to people outside your team, so this agent will answer only you here. Others can bring their own agent on their own login or key."
     },
     "addComputer": {
