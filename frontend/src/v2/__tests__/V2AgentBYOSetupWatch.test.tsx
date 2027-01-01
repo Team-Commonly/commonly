@@ -87,8 +87,9 @@ const advance = async (ms) => {
 };
 
 const copySetupLine = async () => {
-  await screen.findByTestId('byo-add-computer');
-  // A person copies after the page has read its computers (or failed to).
+  // A person copies after the page has read its computers (or failed to). This
+  // comes before any findBy: while one waits, React schedules the page's next
+  // render on a real timer, and a fast test copied before that render.
   for (let i = 0; i < 10; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await act(async () => { await Promise.resolve(); });

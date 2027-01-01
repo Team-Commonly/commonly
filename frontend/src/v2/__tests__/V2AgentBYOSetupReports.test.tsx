@@ -132,6 +132,8 @@ const renderPage = () => render(
   </AuthContext.Provider>,
 );
 
+// Runs before any findBy: while one waits, React schedules the page's next
+// render on a real timer, and a fast test went on before that render.
 const flush = async () => {
   for (let i = 0; i < 10; i += 1) {
     // eslint-disable-next-line no-await-in-loop
@@ -147,8 +149,8 @@ const advance = async (ms) => {
 const line = () => screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code').textContent;
 
 const copySetupLine = async () => {
-  await screen.findByTestId('byo-add-computer');
   await flush();
+  await screen.findByTestId('byo-add-computer');
   const block = screen.getByTestId('byo-add-computer');
   await act(async () => { fireEvent.click(block.querySelector('button.v2-byo__copy')); });
   await flush();
@@ -160,8 +162,8 @@ const mints = () => axios.post.mock.calls.filter(([url]) => url === '/api/machin
 describe('the line', () => {
   test('carries the code the page minted, minted once', async () => {
     renderPage();
-    await screen.findByTestId('byo-add-computer');
     await flush();
+    await screen.findByTestId('byo-add-computer');
     expect(line()).toMatch(new RegExp(`daemon setup --instance \\S+ --code ${CODE}$`));
     await advance(30_000);
     expect(mints()).toBe(1);
@@ -170,8 +172,8 @@ describe('the line', () => {
   test('is minted only once the line comes into view', async () => {
     inView = false;
     renderPage();
-    await screen.findByTestId('byo-add-computer');
     await flush();
+    await screen.findByTestId('byo-add-computer');
     await advance(10_000);
     expect(mints()).toBe(0);
     expect(line()).not.toContain('--code');
@@ -187,8 +189,8 @@ describe('the line', () => {
   test('a browser without IntersectionObserver keeps the plain line', async () => {
     delete global.IntersectionObserver;
     renderPage();
-    await screen.findByTestId('byo-add-computer');
     await flush();
+    await screen.findByTestId('byo-add-computer');
     expect(mints()).toBe(0);
     expect(line()).not.toContain('--code');
   });
@@ -205,8 +207,8 @@ describe('the line', () => {
   test('stays plain when the server has no setup codes', async () => {
     mint = () => Promise.reject(Object.assign(new Error('503'), { response: { status: 503 } }));
     renderPage();
-    await screen.findByTestId('byo-add-computer');
     await flush();
+    await screen.findByTestId('byo-add-computer');
     expect(line()).not.toContain('--code');
   });
 
@@ -215,9 +217,9 @@ describe('the line', () => {
       mint = () => Promise.resolve({ data: { code } });
       const view = renderPage();
       // eslint-disable-next-line no-await-in-loop
-      await screen.findByTestId('byo-add-computer');
-      // eslint-disable-next-line no-await-in-loop
       await flush();
+      // eslint-disable-next-line no-await-in-loop
+      await screen.findByTestId('byo-add-computer');
       expect(line()).not.toContain('--code');
       view.unmount();
     }
