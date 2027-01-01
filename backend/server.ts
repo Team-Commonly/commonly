@@ -44,6 +44,7 @@ const activityRoutes = require('./routes/activity');
 const marketplaceRoutes = require('./routes/marketplace');
 const marketplaceApiRoutes = require('./routes/marketplace-api');
 const { refuseDollarKeys } = require('./middleware/refuseDollarKeys');
+const { commonlyCallRecord } = require('./middleware/commonlyCallRecord');
 const { accessLog } = require('./middleware/accessLog');
 const { serverErrorReport } = require('./services/serverErrorReport');
 const skillsRoutes = require('./routes/skills');
@@ -231,6 +232,11 @@ app.use(express.json());
 // Refuse `$`-prefixed keys in every query string and body, after every
 // parser above and before any route (middleware/refuseDollarKeys.ts).
 app.use(refuseDollarKeys);
+
+// TASK-513 slice 3: a `commonly_*` tool call the MCP server names in its
+// X-Commonly-Tool header goes on the pod's record, after the response
+// (middleware/commonlyCallRecord.ts). Before any route, so it sees each one.
+app.use(commonlyCallRecord);
 
 // Routes
 app.use('/api/auth', authRoutes);

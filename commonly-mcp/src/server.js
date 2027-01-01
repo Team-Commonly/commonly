@@ -18,6 +18,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { buildTools } from './tools.js';
+import { withToolName } from './client.js';
 import { createPublicSeatGate } from './public-seat-gate.js';
 import { PACKAGE_VERSION } from './version.js';
 import {
@@ -179,7 +180,7 @@ export const createServer = (config, {
     }
     const refused = gate.refusal(tool.name);
     if (refused) return refused;
-    return tool.call(req.params.arguments || {});
+    return withToolName(tool.name, () => tool.call(req.params.arguments || {}));
   });
 
   const handle = {
