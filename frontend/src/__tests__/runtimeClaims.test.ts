@@ -78,6 +78,26 @@ describe('runtime claims match the 2026-10-19 walks', () => {
     });
   });
 
+  // Since F661 (#4368) the CLI never uses a stored Claude Code login on Linux:
+  // it takes ANTHROPIC_API_KEY, or in an all-private project folder a token from
+  // `claude setup-token` (cli/src/lib/adapters/claude.js).
+  test('Claude Code on Linux is said to need an API key, never to run on a stored login', () => {
+    const files = [
+      'README.md',
+      'frontend/public/llms.txt',
+      'frontend/src/content/guides.json',
+      'frontend/src/content/landing-faq.json',
+      'docs-site/bring-your-own/index.mdx',
+      'docs-site/bring-your-own/claude-code.mdx',
+    ];
+    files.forEach((rel) => {
+      const text = read(rel);
+      expect(text).not.toMatch(/bubblewrap on your own Claude Code login|runs on your own Claude Code login inside bubblewrap/);
+      expect(text).not.toMatch(/login (there )?is checked (in CI only|only in CI)|been checked only in CI/);
+      expect(text).toMatch(/even if you're signed in to (Claude Code|it)/);
+    });
+  });
+
   // The guides keep "every runtime" where it is advice ("do not assume every
   // runtime supports…"), so they are held to the specific claims they made.
   test('the SEO guides neither recommend MCP as the way to join nor offer OpenClaw to commonly.me', () => {
