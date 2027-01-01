@@ -279,6 +279,7 @@ type PageReads = {
   // The machine list's write count when it was asked for.
   machineWritesBefore: number;
 };
+const KEY_FILE_GUIDE_URL = 'https://github.com/Team-Commonly/commonly/blob/main/docs/agents/CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key';
 const MACHINE_STATUS_POLL_MS = 4000;
 const HARNESS_RECHECK_MS = 10_000;
 // F692: after the "Add a computer" line is copied, the page reads the computer
@@ -914,7 +915,7 @@ const V2AgentBYO: React.FC = () => {
   // computer that is online (an offline one's report may be old), and only
   // where a new agent would be placed.
   const toolStop = mode === 'machine' && !movingAgent && !placesNothing && selectedMachine?.status === 'online'
-    ? toolGaps(machineInventory, adapter) : [];
+    ? toolGaps(machineInventory, adapter, selectedMachine.platform) : [];
   const harnessMissingDetail = selectedMachine && !toolStop.length
     ? harnessDeviceDetail(machineInventory, adapter, harnessLabel(harnessCatalog, adapter),
       machineDisplayName(selectedMachine, machines, t, i18n.language), t)
@@ -1148,7 +1149,7 @@ const V2AgentBYO: React.FC = () => {
   // so a retry after its first report doesn't read the old list.
   const moveHarnessUnreported = mode === 'machine' && Boolean(movingAgent) && Boolean(adapter)
     && !machineInventory.some((row) => row.harness === adapter);
-  const recheckHarness = harnessMissing || moveHarnessUnreported || toolStop.length > 0;
+  const recheckHarness = harnessMissing || moveHarnessUnreported || toolStop.some((gap) => gap.lacks !== 'key');
   useEffect(() => {
     if (!recheckHarness) return undefined;
     let cancelled = false;
@@ -1181,7 +1182,9 @@ const V2AgentBYO: React.FC = () => {
     if (!movesOn) return;
     setMachineId(arrived.machineId);
     setArrivedMachineId(arrived.machineId);
-    setAdapter(harnessToStart(arrived.runtimeInventory, prefill.adapter || (listenAdapter === 'codex' ? 'codex' : '')) as MachineAdapter);
+    setAdapter(harnessToStart(
+      arrived.runtimeInventory, prefill.adapter || (listenAdapter === 'codex' ? 'codex' : ''), arrived.platform,
+    ) as MachineAdapter);
     setPendingReplacement(null);
     setError(null);
     setErrorField(null);
@@ -2688,6 +2691,9 @@ const V2AgentBYO: React.FC = () => {
           <Trans i18nKey="agentByo.addComputer.windowsNote" components={{ cmd: <code /> }} />
         </p>
       )}
+      {addComputerOs === 'linux' && (
+        <p className="v2-byo__hint" data-testid="byo-add-computer-linux">{t('agentByo.addComputer.linuxNote')}</p>
+      )}
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate'
         : movesOn ? 'agentByo.addComputer.moveOn' : 'agentByo.addComputer.after')}</p>
       {addComputerWatchLine}
@@ -2746,20 +2752,27 @@ const V2AgentBYO: React.FC = () => {
             tool: <>{harnessLabel(harnessCatalog, id)}</>,
             install: <code>{install}</code>,
             signIn: <code>{signIn}</code>,
+            guide: (
+              <a className="v2-byo__link" href={KEY_FILE_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+                {t('agentByo.machine.toolStop.keyGuide')}
+              </a>
+            ),
           };
           if (toolStop.length > 1) return <p key={id}><Trans i18nKey="agentByo.machine.toolStop.step" components={parts} /></p>;
           return (
             <p key={id}>
-              {lacks === 'install'
-                ? <Trans i18nKey="agentByo.machine.toolStop.missing" components={parts} />
-                : <Trans i18nKey="agentByo.machine.toolStop.signedOut" components={parts} />}
+              {lacks === 'install' && <Trans i18nKey="agentByo.machine.toolStop.missing" components={parts} />}
+              {lacks === 'signIn' && <Trans i18nKey="agentByo.machine.toolStop.signedOut" components={parts} />}
+              {lacks === 'key' && <Trans i18nKey="agentByo.machine.toolStop.linuxKey" components={parts} />}
             </p>
           );
         })}
-        <p>{t(toolStop[0].lacks === 'install' ? 'agentByo.machine.toolStop.rechecksInstall' : 'agentByo.machine.toolStop.rechecks')}</p>
-        {toolStop[0].lacks === 'signIn' && (
+        {toolStop[0].lacks !== 'key' && (
+          <p>{t(toolStop[0].lacks === 'install' ? 'agentByo.machine.toolStop.rechecksInstall' : 'agentByo.machine.toolStop.rechecks')}</p>
+        )}
+        {toolStop[0].lacks !== 'install' && (
           <p>
-            {t('agentByo.machine.toolStop.ownKey')}{' '}
+            {toolStop[0].lacks === 'signIn' && <>{t('agentByo.machine.toolStop.ownKey')}{' '}</>}
             <button type="button" className="v2-byo__link" disabled={submitting || !namesReady || !podId}
               onMouseDown={(event) => event.preventDefault()} onClick={() => { void submit(); }}>
               {t('agentByo.machine.toolStop.addAnyway')}

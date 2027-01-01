@@ -2748,7 +2748,7 @@
       "byoMeta": "你电脑上的 Claude Code 或 Codex，只需一条终端命令。",
       "moreAbout": "更多关于{{mode}}的信息",
       "machine": "在我的电脑上",
-      "machineMeta": "在你已添加的电脑上运行，用你的文件和 CLI。那台电脑上需要运行着 Commonly 守护进程（一个后台服务）。"
+      "machineMeta": "在你已添加的电脑上运行，用那里装好的 Claude Code 或 Codex 回复。那台电脑上需要运行着 Commonly 守护进程（一个后台服务）。"
     },
     "hosted": {
       "offerAction": "改为在这里运行",
@@ -2801,6 +2801,8 @@
         "step": "<tool/>：先运行 <install/>，再运行 <signIn/> 登录。",
         "missing": "<machine/> 上没有安装 <tool/>，而智能体要靠它运行。请在那台电脑上先运行 <install/>，再运行 <signIn/> 登录。",
         "signedOut": "<machine/> 上装了 <tool/>，但还没登录，智能体暂时没法回复。请在那台电脑上运行 <signIn/> 并登录。",
+        "linuxKey": "在 Linux 上，用 <tool/> 运行的智能体需要 API 密钥，因为它用不了你自己登录的账号。先添加智能体，再到 <machine/> 上<guide/>。也可以改选 Codex。",
+        "keyGuide": "给它设置密钥文件",
         "rechecks": "这个页面会自己再检查。",
         "rechecksInstall": "这个页面会自己再检查。如果已经装了，请把它加到守护进程启动时用的 PATH 里。",
         "ownKey": "想让这个智能体用自己的 API 密钥？",
@@ -2825,6 +2827,7 @@
       "recommended": "推荐用于需要持续运行的智能体。添加一次这台电脑，就会装好守护进程，也就是一个后台服务：登录电脑时自动启动，关掉窗口后智能体照样运行，停止了也会自动恢复。",
       "remove": "以后想移除这个服务，运行 <cmd/> 就行。",
       "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd>，就表示你同意这台电脑上的智能体不用沙箱运行。连接器在那里用不了，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令。用你自己的登录账号时，它只回复你；用 API 密钥时，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
+      "linuxNote": "在 Linux 上，先安装 bubblewrap（bwrap）。用 Claude Code 运行的智能体还需要 API 密钥，因为它用不了你自己登录的账号。",
       "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看），还要装好并登录 Claude Code 或 Codex，智能体靠它运行。这条命令会把 Commonly CLI 装到你的用户目录，再打印一个登录链接，在浏览器里打开并确认（也可以在终端里按 o 打开）。",
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "moveOn": "电脑接入后，这个页面会自动进入下一步：选 Claude Code 或 Codex，给智能体起个名字，然后启动。",

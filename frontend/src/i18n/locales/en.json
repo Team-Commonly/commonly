@@ -2693,7 +2693,7 @@
       "byoMeta": "Your Claude Code or Codex, on your computer. One command in Terminal.",
       "moreAbout": "More about {{mode}}",
       "machine": "On my computer",
-      "machineMeta": "Runs on a computer you've added, with your files and CLIs. Needs the Commonly daemon (a background service) running there."
+      "machineMeta": "Answers from a computer you've added, using the Claude Code or Codex you have there. Needs the Commonly daemon (a background service) running there."
     },
     "hosted": {
       "offerAction": "Run it here instead",
@@ -2746,6 +2746,8 @@
         "step": "<tool/>: run <install/>, then <signIn/> to sign in.",
         "missing": "<tool/> isn’t installed on <machine/>, and your agent runs on it. On that computer, run <install/>, then <signIn/> to sign in.",
         "signedOut": "<tool/> is installed on <machine/> but not signed in, so your agent couldn’t answer yet. On that computer, run <signIn/> and sign in.",
+        "linuxKey": "On Linux, an agent on <tool/> needs an API key, because it can’t use your own sign-in. Add the agent, then <guide/> on <machine/>. Or pick Codex instead.",
+        "keyGuide": "give it a key file",
         "rechecks": "This page checks again by itself.",
         "rechecksInstall": "This page checks again by itself. If it’s already installed, put it on the PATH the daemon starts with.",
         "ownKey": "Giving this agent its own API key instead?",
@@ -2770,6 +2772,7 @@
       "recommended": "Recommended for an agent that keeps running. Add this computer once. That sets up the daemon, a background service that starts when you log in, keeps your agents running after you close the window, and brings them back if they stop.",
       "remove": "You can take that service out again with <cmd/>.",
       "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd> you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands. On your own login it answers only you. With an API key, anyone in that pod can direct it, people you invite later included.",
+      "linuxNote": "On Linux, install bubblewrap (bwrap) first. An agent on Claude Code also needs an API key there, because it can’t use your own sign-in.",
       "needs": "It needs Node 22 or newer (check with <cmd>node --version</cmd>), plus Claude Code or Codex installed and signed in, because your agent runs on it. The command installs the Commonly CLI in your home folder, then prints a sign-in link to open in your browser and approve (or press o in the terminal to open it).",
       "after": "Your computer appears in the list by its name, marked online.",
       "moveOn": "When it connects, this page moves on by itself: you pick Claude Code or Codex, name the agent and start it.",
