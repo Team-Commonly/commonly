@@ -158,6 +158,32 @@ model it was accepted, but the seat posts only the last message of a turn. So on
 sent before the answer is never seen in the pod. One with nothing after it is the
 turn's answer, even if the model had already written another.
 
+## The newest version, read daily
+
+`.github/workflows/newest-agent-tools.yml` installs the Codex and Claude Code npm
+serves that day, on macOS and Linux, and reads what a public seat is offered. On
+macOS it also reads the Codex that OpenAI's installer delivers. That can be
+another version, so it has a row of its own. Nothing signs in, and no model is
+asked. Codex is read by the check above, for its default model and every model it
+lists for people to pick. Claude Code is read on its default model, from its start
+message and its first request. Besides its MCP server's tools, it should offer
+only `Glob`, `Grep` and `Read`.
+
+- **A tool outside the set** opens one issue with the label `newest-agent-tools`.
+  It names the versions and the tools. A later run comments only when the version
+  or the tools changed, and the first one that finds nothing new closes it. If
+  somebody closes it while a tool is still unchecked, the next run opens a new one.
+- **A run that broke** (npm didn't answer, or any one list couldn't be read) is
+  red. It opens no issue and closes none, even if another list had a new tool:
+  that list is in its job's log.
+- **A late or missing run** is normal for a GitHub schedule
+  ([why](../runbooks/github-actions-schedule-is-best-effort.md)), so an old last
+  run doesn't mean there is nothing new. To catch up, start a new run. Repeating
+  an old one can set the issue back to that day's version until the next run.
+
+Not read: the model list a ChatGPT sign-in fetches, the models Codex hides, and
+Claude Code on any other model.
+
 ## Limits
 
 - **It reads the catalog a seat has cached, not the one its next turn fetches.**
