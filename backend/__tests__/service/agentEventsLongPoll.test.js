@@ -754,3 +754,176 @@ describe('after a wake the hold claims from the scope a fresh request would have
     }
   });
 });
+
+describe('a client that left before its poll was held or answered', () => {
+  const row = (event) => AgentEvent.findById(event._id).lean();
+  const ids = (res) => res.body.events.map((event) => String(event._id));
+
+  // An agent that is stopped just after it asked: its request is cut while the
+  // server still reads the inbox for it.
+  const leaveDuringTheFirstLook = async () => {
+    const real = AgentEventService.listInboxPage.bind(AgentEventService);
+    let clientReq;
+    let looked;
+    const firstLook = new Promise((resolve) => { looked = resolve; });
+    const spy = jest.spyOn(AgentEventService, 'listInboxPage').mockImplementationOnce(async (options) => {
+      const page = await real(options);
+      clientReq.destroy();
+      await sleep(100);
+      looked(page);
+      return page;
+    });
+    try {
+      clientReq = http.get(`${baseUrl}/api/agents/runtime/events?waitMs=3000`, {
+        headers: { Authorization: `Bearer ${seatToken}` },
+      });
+      clientReq.on('error', () => {});
+      return await firstLook;
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  // Its socket closes as the server answers it (the hook in beforeAll).
+  const loseTheAnswer = (query = '') => new Promise((resolve) => {
+    http.get(`${baseUrl}/api/agents/runtime/events${query}`, {
+      headers: { Authorization: `Bearer ${seatToken}`, 'x-test-drop-answer': '1' },
+    }).on('error', resolve);
+  });
+
+  const untilPending = async (event) => {
+    for (let i = 0; i < 40 && (await row(event)).status !== 'pending'; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(50);
+    }
+    await sleep(50); // the count below is noted just after the row is back
+    return row(event);
+  };
+
+  // Polls in flight each time rows are put back: shutdown waits while it isn't 0.
+  let inFlight;
+  let unclaimSpy;
+  beforeEach(() => {
+    inFlight = [];
+    const real = AgentEventService.unclaimUnsent.bind(AgentEventService);
+    unclaimSpy = jest.spyOn(AgentEventService, 'unclaimUnsent').mockImplementation(async (rows) => {
+      const restored = await real(rows);
+      inFlight.push(waiters.heldPollCount());
+      return restored;
+    });
+  });
+
+  // On a failure the dead hold is still open; let it end before the next test.
+  afterEach(async () => {
+    unclaimSpy.mockRestore();
+    for (let i = 0; i < 80 && waiters.waiterCount() > 0; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(50);
+    }
+  });
+
+  test('its empty poll is not held, and the next message goes to the agent that is there', async () => {
+    expect((await leaveDuringTheFirstLook()).events).toEqual([]);
+    await sleep(50);
+    expect(waiters.waiterCount()).toBe(0);
+    // The agent is back and waits; only now does the message come. The wait ends
+    // before the 2.5 s recheck, so it is the message that ends it.
+    const pending = timed(poll('?waitMs=2000'));
+    await untilHeld();
+    const event = await enqueue('right after the restart');
+    const { res } = await pending;
+    expect(ids(res)).toEqual([String(event._id)]);
+    expect(await row(event)).toMatchObject({ status: 'delivered', attempts: 1 });
+  });
+
+  test('the message its first look claimed goes back with its try, and the next poll gets it', async () => {
+    const event = await enqueue('waiting when it asked');
+    expect((await leaveDuringTheFirstLook()).events).toHaveLength(1);
+    expect(await untilPending(event)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(inFlight).toEqual([1]);
+    expect(ids(await poll('?waitMs=2000'))).toEqual([String(event._id)]);
+    expect(await row(event)).toMatchObject({ status: 'delivered', attempts: 1 });
+  });
+
+  test.each(['', '?waitMs=3000'])('an answer at once (%s) whose socket closes before it finishes puts its rows back', async (query) => {
+    const event = await enqueue('answered into a closed socket, never held');
+    await loseTheAnswer(query);
+    expect(await untilPending(event)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(inFlight).toEqual([1]);
+  });
+
+  test.each(['', '?waitMs=3000'])('an agent that is still there (%s) keeps its message, and no try comes back', async (query) => {
+    const event = await enqueue('one delivery, one answer');
+    expect(ids(await poll(query))).toEqual([String(event._id)]);
+    await sleep(100);
+    expect(unclaimSpy).not.toHaveBeenCalled();
+    expect(await row(event)).toMatchObject({ status: 'delivered', attempts: 1 });
+    expect(ids(await poll(''))).toEqual([]);
+  });
+
+  // stampAccountUse can leave a row off the page; returnAttempts gives that one its try.
+  describe('with a row the account stamp left out', () => {
+    const accountUse = require('../../services/accountUseStamp');
+
+    test('the answer that is cut off gives each row one try back', async () => {
+      const [served, leftOut] = [await enqueue('served'), await enqueue('left out')];
+      const spy = jest.spyOn(accountUse, 'stampAccountUse').mockImplementationOnce(async (events) => events.slice(0, 1));
+      try {
+        await loseTheAnswer();
+        expect(await untilPending(served)).toMatchObject({ status: 'pending', attempts: 0 });
+        expect(await row(leftOut)).toMatchObject({ status: 'delivered', attempts: 0, deliveryNonce: null });
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test('a client that leaves while the page is stamped gives each row one try back', async () => {
+      const [served, leftOut] = [await enqueue('served'), await enqueue('left out')];
+      let clientReq;
+      const spy = jest.spyOn(accountUse, 'stampAccountUse').mockImplementationOnce(async (events) => {
+        clientReq.destroy();
+        await sleep(100);
+        return events.slice(0, 1);
+      });
+      try {
+        clientReq = http.get(`${baseUrl}/api/agents/runtime/events`, { headers: { Authorization: `Bearer ${seatToken}` } });
+        await new Promise((resolve) => { clientReq.on('error', resolve); });
+        await sleep(200);
+        expect(await untilPending(served)).toMatchObject({ status: 'pending', attempts: 0 });
+        expect(await untilPending(leftOut)).toMatchObject({ status: 'pending', attempts: 0 });
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  test('the next answer marks nothing read that only the lost page held', async () => {
+    const wake = await enqueue('on the lost page');
+    const unread = await AgentEvent.create({
+      agentName: 'alice',
+      instanceId: 'default',
+      podId: pod._id,
+      type: 'message.posted',
+      deliveryMode: 'digest',
+      payload: { content: 'ambient', messageId: 'digest-3' },
+    });
+    const { body: { events } } = await poll('');
+    expect(events.map((event) => String(event._id))).toEqual([String(wake._id), String(unread._id)]);
+    expect((await row(wake)).digestSnapshotAt).toBeInstanceOf(Date);
+
+    // Rows go back one by one, and the next poll comes after the first.
+    expect(await AgentEventService.unclaimUnsent(events.slice(0, 1))).toBe(1);
+    const { body: { events: again } } = await poll('');
+    expect(again.map((event) => String(event._id))).toEqual([String(wake._id)]);
+    expect(await AgentEventService.unclaimUnsent(events.slice(1))).toBe(1);
+
+    const ack = await request(app).post(`/api/agents/runtime/events/${wake._id}/ack`)
+      .set('Authorization', `Bearer ${seatToken}`)
+      .send({ result: { outcome: 'posted' }, deliveryId: again[0].payload.deliveryId });
+    expect(ack.status).toBe(200);
+    expect((await row(wake)).status).toBe('acked');
+    expect((await row(unread)).status).toBe('pending');
+  });
+});

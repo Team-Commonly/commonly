@@ -121,7 +121,8 @@ export function endAllWaits(): void {
 }
 
 // Held polls from hold start until their response finishes (or the client
-// leaves), claims after a wake included. Shutdown waits for these, briefly.
+// leaves), claims after a wake included; also a poll answered at once, while it
+// carries rows. Shutdown waits for these, briefly.
 let heldPollsInFlight = 0;
 const heldPollsDrained: Array<() => void> = [];
 
