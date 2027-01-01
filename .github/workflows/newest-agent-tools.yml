@@ -1,0 +1,111 @@
+name: Newest agent tools
+
+# F882: a public agent's built-in tools are checked one Codex version at a time,
+# and a new version can bring a tool nobody here has looked at. This reads what
+# the version npm serves today offers, for Codex and for Claude Code.
+#
+# A new tool opens one issue (label: newest-agent-tools), and the run stays
+# green. A run that couldn't read a list is red and says nothing about tools.
+# Nothing here signs in anywhere or asks a model.
+
+on:
+  pull_request:
+    paths:
+      - 'cli/scripts/newest-agent-tools*.mjs'
+      - 'cli/src/lib/adapters/codex-tool-probe.js'
+      - '.github/workflows/newest-agent-tools.yml'
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a PR replaces its run. The others wait for each other, so two
+# of them never write to the issue at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'daily' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      codex: ${{ steps.npm.outputs.codex }}
+      claude: ${{ steps.npm.outputs.claude }}
+    steps:
+      - id: npm
+        run: |
+          codex=$(npm view @openai/codex version)
+          claude=$(npm view @anthropic-ai/claude-code version)
+          echo "Codex $codex, Claude Code $claude"
+          [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$claude" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          { echo "codex=$codex"; echo "claude=$claude"; } >> "$GITHUB_OUTPUT"
+
+  read:
+    name: ${{ matrix.product }} on ${{ matrix.os }}
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+        product: [codex, claude]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: cd cli && npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the newest version
+        env:
+          PACKAGE: ${{ matrix.product == 'codex' && '@openai/codex' || '@anthropic-ai/claude-code' }}
+          VERSION: ${{ needs.versions.outputs[matrix.product] }}
+        run: npm install -g "$PACKAGE@$VERSION"
+      - name: The sandbox a public Codex agent runs in on Linux
+        if: matrix.product == 'codex' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Read the tools it offers a public agent
+        env:
+          PRODUCT: ${{ matrix.product }}
+          VERSION: ${{ needs.versions.outputs[matrix.product] }}
+        run: node cli/scripts/newest-agent-tools.mjs "$PRODUCT" "$VERSION" "$RUNNER_TEMP/$PRODUCT-$RUNNER_OS.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: read-${{ matrix.product }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/${{ matrix.product }}-${{ runner.os }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  issue:
+    needs: [versions, read]
+    # After a broken read too: the script leaves that product's part as it was.
+    if: ${{ !cancelled() && needs.versions.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: mkdir -p "$RUNNER_TEMP/reads"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: read-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reads
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: node cli/scripts/newest-agent-tools-report.mjs "$RUNNER_TEMP/reads"
