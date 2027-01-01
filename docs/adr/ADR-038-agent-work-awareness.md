@@ -76,7 +76,8 @@ through `runReadonlyGit`. The origin read can't, because `readonlyGitArgv` refus
 (`git-readonly.js:296-297`). It's a separate fixed argv that reuses the same `TOP_LEVEL` flags and
 `readonlyGitEnv`, which `git-readonly.js` exposes through a new export. `config` is never added to
 `READONLY_GIT_SUBCOMMANDS`, because the seat's own `workspace_git` tool shares that list and `config`
-has write forms. All three reads therefore get:
+has write forms. The ancestry check (item 4 below, added 2026-12-08) is a fixed argv on the same
+terms. Every read therefore gets:
 - system and global config are off, and `core.fsmonitor` is forced off;
 - git contacts no remote, and `GIT_CEILING_DIRECTORIES` sits at the workspace;
 - pathspecs exclude `.env*`, `.npmrc`, `.yarnrc*`, `.commonly` and `.codex`.
@@ -108,13 +109,50 @@ contain it. So:
 **The reads themselves:**
 1. `status -z --porcelain=v2 --branch --ignore-submodules=all`. This returns branch, head SHA and
    uncommitted paths. `-z` keeps odd file names intact.
-2. `config --local --no-includes --get remote.origin.url`. This is the one argv outside the
-   five-subcommand allowlist, and it's new.
-3. `diff --name-only -z <base>...HEAD`. This returns the paths committed on the branch but not yet
-   merged, using local refs only. `<base>` is `refs/remotes/origin/HEAD`, else `origin/main`, else
-   `origin/master`. A base whose ref is missing (`ok: false`) means "try the next base", never
-   "no repo", because "no repo" clears the record. With none of them, only uncommitted paths are
-   sent.
+2. `config --local --no-includes --get remote.origin.url`. This was the first argv outside the
+   five-subcommand allowlist. Item 4 and item 3's base lookup are others.
+3. `diff --name-only --no-renames --ignore-submodules=none -z <base>...HEAD`. This returns the paths
+   committed on the branch but not yet merged, using local refs only. `--no-renames` (added
+   2026-12-08) lists both sides of a committed rename, as the status read lists both sides of an
+   uncommitted one. `--ignore-submodules=none` (added 2026-12-28) lists a submodule moved to another
+   commit, whatever the repository's own `diff.ignoreSubmodules` says. `<base>` is
+   `refs/remotes/origin/HEAD`, else `origin/main`, else `origin/master`. A base whose ref is missing
+   (`ok: true` with a null `sha`) means "try the next base", never "no repo", because "no repo"
+   clears the record. A base git can't answer for also falls through to the next, but then the
+   paths are never marked complete, because the next base may already hold a commit that one
+   doesn't. With no base at all, only uncommitted paths are sent.
+
+   The base is first resolved to one commit, with `rev-parse --verify --quiet <base>^{commit}`
+   (`readRefCommit`, a fixed argv that takes only a plain ref name), and the diff, the log below
+   and item 4 all use that commit. So a ref that moves during the read can't give them different
+   bases (added 2026-12-08). A missing ref is git's silent exit 1, and means "try the next base".
+   So does an `origin/HEAD` left pointing at a deleted branch, where git also prints one fixed warning.
+   After the diff, `log --full-history --cc --name-only --no-renames --ignore-submodules=none -z
+   --format= <base>..HEAD`, through the same runner, adds the paths each unmerged commit changed.
+   The net diff leaves out a path one unmerged commit changed and a later one changed back, though
+   a claim may name the first commit (added 2026-12-08). `--full-history` keeps a merged side branch
+   that undid its own change, and `--cc` lists what a merge itself changed without listing
+   everything a merge from the base brought in (both added 2026-12-28).
+4. `merge-base --is-ancestor <head> <base>`, against the base the diff ran against (added
+   2026-12-08). It asks whether the head is already merged into that base, which the diff can't
+   say: a merged head's diff is empty whatever the branch committed. It reads nothing the diff
+   didn't, since the diff computes the same merge base. It's a fixed argv (`readIsAncestor`) that
+   takes only a full commit id and a plain ref name, and it isn't a seat tool. git answers "not
+   merged" with a silent exit 1, so an exit 1 that printed anything counts as no answer.
+
+   Only a head that isn't merged, with the log answered and no earlier base unreadable, sends
+   `committedRead: true`. Unless `pathsTruncated` is set, the
+   paths then hold every path the branch's unmerged commits changed, both sides of a rename
+   included, apart from the names §3 never sends, which a reader of the list must not expect to
+   find. With no base, a merged head, an unborn branch, or a base, log or check git can't answer, the
+   report sends `false` and goes as before. The log and this check each get at most half the time
+   the read has left, so a slow one counts as no answer instead of losing the report, and neither
+   runs when the list was already cut short or an earlier base went unanswered. A `branch` read runs neither the diff nor this check, and
+   sends no `committedRead`. Two limits remain, where `committedRead` is
+   true though a path is missing. A commit that already reached the base while the branch carries
+   newer unmerged commits is no longer in the diff. And when a merge from the base drops the base's
+   change to a file, and a later merge from the base takes it after all, neither merge lists that
+   file.
 
 The parser stops at `runReadonlyGit`'s `[output truncated …]` trailer and never reads it as a path.
 
@@ -124,6 +162,14 @@ The parser stops at `runReadonlyGit`'s `[output truncated …]` trailer and neve
 the daemon's machine credential through `createMachineReportClient` (`cli/src/lib/own-key-launch.js`).
 It gains one event value, `work` (new), sent as its own request. An older backend answers 400, which
 the reporter already swallows, so it never costs the `settled` outcome.
+
+**`committedRead` against an older backend.** A backend from before the field refuses a report
+with a key it doesn't know, with the same 400 `invalid_work_report` it gives any bad report, and
+clears the stored record as it does. So the reporter sends that report again at once without the
+field. If that one lands, the field was the problem: the reporter leaves it out for an hour, then
+tries it again, so a long-running seat picks it up after a backend upgrade. If the report is
+refused without the field too, the report itself was bad, and nothing changes. Any other failure
+isn't retried.
 
 The route has so far carried only runner metadata. From now on it also carries consented workspace
 metadata, and the header comment on `AgentRuntimeObservation.ts` changes to say so.
@@ -638,7 +684,9 @@ unclaimed path is often another pod's work.
 The server accepts `committedRead` from this change on and keeps it only on a snapshot; the live
 record never carries it. A server from before this change refuses a report with a field it doesn't
 know, and clears the stored record as it does, so a wrapper that sends the field has to handle that
-refusal. Until a wrapper sends it, the card shows the list without marks.
+refusal. The wrapper sends it from F771 on and handles that refusal (§2, "`committedRead` against an
+older backend"). A snapshot from a wrapper before that, or one whose report went without the field,
+shows the list without marks.
 
 **History.** One snapshot per hand-back, taken once. "Nothing keeps history" (§3) still holds
 everywhere else.
@@ -647,7 +695,7 @@ everywhere else.
 - A turn that keeps working after it hands back gets a snapshot with that later work in it.
 - A turn that runs on for more than 20 minutes after the hand-back stores nothing.
 - A listed path shows the file changed, not that the change is the one claimed.
-- No mark shows until the wrapper sends `committedRead`.
+- No mark shows for a seat on a wrapper older than F771, which never sends `committedRead`.
 
 ## 9. Telling each agent what its peers in the pod are changing
 
