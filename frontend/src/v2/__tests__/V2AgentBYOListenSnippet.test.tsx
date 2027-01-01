@@ -293,8 +293,8 @@ describe('BYO listener snippet', () => {
   });
 
   // Where the listener runs: Mac and Linux with either CLI, in any pod (F96,
-  // #3395: a public Claude Code seat runs in the bubblewrap jail on the
-  // person's own login; Codex on Linux walked on prod 11-05, run 41994906534,
+  // #3395: a public Claude Code seat runs in the bubblewrap jail, on an API key
+  // since F661; Codex on Linux walked on prod 11-05, run 41994906534,
   // with an API key through a model gateway). Native Windows has no sandbox, so the
   // listener runs unconfined there and the page says so beside the PowerShell
   // lines. The Windows MCP command goes through cmd /c (windows-latest).
@@ -411,7 +411,7 @@ describe('BYO listener snippet', () => {
       expect(screen.getByTestId('byo-setup-os-linux')).toHaveAttribute('aria-pressed', 'true');
       expect((listener()?.textContent || '').split('\n')[2]).toMatch(/ --adapter claude$/);
       expect(screen.queryByTestId('byo-listen-unavailable')).toBeNull();
-      expect(screen.getByTestId('byo-listen-reach')).toHaveTextContent(/^On Linux, .* runs inside bubblewrap \(bwrap\)\. Usually it works in its own scratch folder/);
+      expect(screen.getByTestId('byo-listen-reach')).toHaveTextContent(/^On Linux, .* runs inside bubblewrap \(bwrap\) and can’t use your own Claude Code sign-in\. Usually it works in its own scratch folder/);
       expect(mcpBox()).toMatch(/-- npx -y @commonlyai\/mcp$/);
     });
 
@@ -423,11 +423,15 @@ describe('BYO listener snippet', () => {
       // The CLI offers the profile on 24.04 alone (bwrapRefusedMessage).
       expect(screen.getByTestId('byo-listen-linux-ubuntu')).toHaveTextContent(/or, on Ubuntu 24\.04, an optional AppArmor profile/);
       const reach = screen.getByTestId('byo-listen-reach');
-      expect(reach).toHaveTextContent(/On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention\. On your own login it has been checked only in CI, and no one has run the project-folder setup end to end on Linux yet/);
-      expect(reach).toHaveTextContent(/run \/login in Claude Code/);
-      // The CLI's workspace seat copies a login and drops ANTHROPIC_API_KEY (claude.js),
-      // and refuses --allow anywhere else (agent.js, firstRunWorkspace).
-      expect(reach).toHaveTextContent(/there it needs your Claude Code login: an API key alone won’t do/);
+      expect(reach).toHaveTextContent(/On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention\. No one has run the project-folder setup end to end on Linux yet/);
+      // Since F661 no seat there signs in with the person's own login (claude.js):
+      // a public one needs the key, a project-folder one takes a setup token too.
+      expect(reach).toHaveTextContent(/can’t use your own Claude Code sign-in\. Usually it works in its own scratch folder and needs an API key: set ANTHROPIC_API_KEY before you run the command/);
+      expect(reach).toHaveTextContent(/There it takes the API key, or a token from claude setup-token that you set as CLAUDE_CODE_OAUTH_TOKEN/);
+      const note = screen.getByTestId('byo-listen-plan-note');
+      expect(note).toHaveTextContent(/^To let your team @mention it, set ANTHROPIC_API_KEY before you run the command/);
+      expect(note).not.toHaveTextContent(/Claude plan/);
+      // --allow is refused anywhere else (agent.js, firstRunWorkspace).
       expect(reach).toHaveTextContent(/In the project-folder case only, you can add --allow write to the last line to let it edit files and run commands, or --allow web/);
     });
 
@@ -471,7 +475,8 @@ describe('BYO listener snippet', () => {
     test('Linux with Claude Code: the bubblewrap requirement sits beside the command, with no home-folder refusal', async () => {
       setUserAgent(LINUX);
       await issueToken();
-      expect(screen.getByTestId('byo-listen-needs')).toHaveTextContent(/On Linux, install bubblewrap \(bwrap\) first\./);
+      expect(screen.getByTestId('byo-listen-needs')).toHaveTextContent(/Needs Node 22\+ with npm, .*Claude Code.* installed, and an Anthropic API key\. .*On Linux, install bubblewrap \(bwrap\) first\./);
+      expect(screen.getByTestId('byo-listen-needs')).not.toHaveTextContent(/signed in/);
       expect(screen.getByTestId('byo-listen-needs')).not.toHaveTextContent(/won’t start/);
     });
 

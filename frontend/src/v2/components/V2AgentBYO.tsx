@@ -374,10 +374,10 @@ const SETUP_OS_OPTIONS: Array<{ os: SetupOs; labelKey: string }> = [
 // 0.164.0, a fresh Ubuntu runner, an API key through a model gateway). A
 // person's own ChatGPT sign-in or OpenAI key is not walked there; the Linux
 // Codex note says so beside the command.
-// Claude Code on Linux runs in any pod since F96 (#3395): a public seat runs in
-// the bubblewrap jail on the person's own login. That login is tested in CI
-// with a stand-in model, an API key answered on prod on 11-05, and the reach
-// note says both.
+// Claude Code on Linux runs in any pod since F96 (#3395), in the bubblewrap
+// jail. Since F661 it never runs on the person's own sign-in there: a public
+// seat needs an API key, which answered on prod on 11-05, and a project-folder
+// seat also takes a `claude setup-token` token. The reach note says both.
 // A pod confirmed private (workspace-trust.js podIsConfirmedPrivate): both
 // flags reported and false, and invite-only. A pod that omits a flag is not.
 const podIsConfirmedPrivate = (pod?: V2Pod): boolean => (
@@ -2819,14 +2819,16 @@ const V2AgentBYO: React.FC = () => {
   // F662: a wrapped Claude Code or Codex agent runs every turn on its owner's
   // own login or key. Said before connecting, by the pod picked: in a public or
   // listed pod it answers only its owner, anywhere else anyone can start a turn.
-  const accountUseLine = (harness: string) => {
+  // Claude Code on Linux can't use the login, so there it names only the key.
+  const accountUseLine = (harness: string, onLinux: boolean) => {
     if (harness !== 'claude' && harness !== 'codex') return null;
     const pod = pods.find((p) => p._id === podId);
     const openPod = Boolean(pod?.communityListed || pod?.publicRead);
     const tool = harness === 'codex' ? 'Codex' : 'Claude Code';
     return (
       <p className="v2-byo__hint" data-testid="byo-account-use">
-        {t(openPod ? 'agentByo.accountUse.open' : 'agentByo.accountUse.team', { tool })}
+        {t(openPod ? 'agentByo.accountUse.open'
+          : harness === 'claude' && onLinux ? 'agentByo.accountUse.key' : 'agentByo.accountUse.team', { tool })}
       </p>
     );
   };
@@ -2850,7 +2852,7 @@ const V2AgentBYO: React.FC = () => {
             }}
           />
         </li>
-        <li data-testid="byo-prereq-tool">{t(`agentByo.prereqs.${prereqTool}`)}</li>
+        <li data-testid="byo-prereq-tool">{t(`agentByo.prereqs.${prereqTool === 'claude' && setupOs === 'linux' ? 'claudeLinux' : prereqTool}`)}</li>
         {setupOs === 'linux' && <li data-testid="byo-prereq-bwrap">{t('agentByo.listen.needsLinuxBwrap')}</li>}
       </ul>
     </div>
@@ -3170,7 +3172,7 @@ const V2AgentBYO: React.FC = () => {
               cannot install into is replaced by their own, and that is the line
               above the button, so the click never lands somewhere unshown. */}
           {runnerPicker}
-          {accountUseLine(listenAdapter)}
+          {accountUseLine(listenAdapter, setupOs === 'linux')}
           {!isOtherOwner && prereqsBlock}
           {!isOtherOwner && <button
             type="button"
@@ -3398,7 +3400,7 @@ const V2AgentBYO: React.FC = () => {
               Windows only, so it stands for 'windows'; anything else is unknown. */}
           {mode === 'machine' && connectorLine(adapter, selectedMachine?.hostUnconfined === true ? 'windows' : null)}
           {/* Auto-detect names no harness: the daemon picks claude, then codex. */}
-          {mode === 'machine' && accountUseLine(adapter || autoDetectedHarness(machineInventory))}
+          {mode === 'machine' && accountUseLine(adapter || autoDetectedHarness(machineInventory), selectedMachine?.platform === 'linux')}
           {mode === 'machine' && !movingAgent && (
             <V2HarnessChoice
               key={`machine:${adapter}`}
@@ -3560,7 +3562,7 @@ const V2AgentBYO: React.FC = () => {
               Under the button, it was the first and only Windows line a visitor read. */}
           {mode === 'byo' && (listenAdapter === 'claude' || listenAdapter === 'codex')
             && connectorLine(listenAdapter, setupOs)}
-          {mode === 'byo' && accountUseLine(listenAdapter)}
+          {mode === 'byo' && accountUseLine(listenAdapter, setupOs === 'linux')}
           {/* F448: the form and its button lead, and the daemon line follows as
               the next step. When it led the page (F370), no outside opener copied
               it in 14 days, and 4 of 9 left before copying anything. It stays
@@ -3806,7 +3808,9 @@ const V2AgentBYO: React.FC = () => {
             )}
             <p className="v2-byo__needs" data-testid={listenerAvailable ? 'byo-listen-needs' : 'byo-listen-unavailable'}>
               {listenerAvailable
-                ? `${t(lineCopy(setupOs === 'windows' ? 'agentByo.listen.needsWindows' : 'agentByo.listen.needs'), {
+                ? `${t(lineCopy(setupOs === 'windows' ? 'agentByo.listen.needsWindows'
+                  : setupOs === 'linux' && listenAdapter === 'claude' ? 'agentByo.listen.needsClaudeLinux'
+                    : 'agentByo.listen.needs'), {
                   tool: listenToolLabel,
                 })}${setupOs === 'linux' ? ` ${t('agentByo.listen.needsLinuxBwrap')}` : ''}`
                 : t(listenAdapter === 'codex' && setupOs === 'windows' ? 'agentByo.listen.unavailableCodexWindows'
@@ -3962,8 +3966,9 @@ const V2AgentBYO: React.FC = () => {
             {/* Who it answers, and whose plan pays. On the owner's own Claude
                 Code sign-in the seat takes requests only from its owner, and a
                 teammate's @mention gets a one-line notice (the owner-only rule,
-                cli/src/lib/account-use-guard.js). The API-key sentence shows on
-                a Mac only: there a set ANTHROPIC_API_KEY makes the seat a key
+                cli/src/lib/account-use-guard.js). On Linux it can't use that
+                sign-in, so only the API-key sentence shows. It shows on a Mac
+                too: on both a set ANTHROPIC_API_KEY makes the seat a key
                 seat (claudeTurnCredential), so it answers the team except in
                 public or listed pods. A CLAUDE_CODE_OAUTH_TOKEN in the same
                 shell wins over the key, so the sentence says to unset it. An
@@ -3971,8 +3976,9 @@ const V2AgentBYO: React.FC = () => {
                 so it stays on the sign-in. */}
             {listenerAvailable && listenAdapter === 'claude' && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-plan-note">
-                {t('agentByo.listen.planNote', { name: issued.agentName })}
-                {setupOs === 'mac' && <>{' '}{t('agentByo.listen.planNoteKey')}</>}
+                {setupOs !== 'linux' && t('agentByo.listen.planNote', { name: issued.agentName })}
+                {setupOs === 'mac' && ' '}
+                {setupOs !== 'windows' && t('agentByo.listen.planNoteKey')}
               </p>
             )}
             {/* A stopped line isn't being waited on: its note above has the next step. */}

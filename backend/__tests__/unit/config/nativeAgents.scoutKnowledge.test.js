@@ -143,7 +143,7 @@ describe('Scout onboarding knowledge', () => {
     expect(prompt).toMatch(/On native Windows that line alone installs a daemon whose agents are then refused\./);
     expect(prompt).toMatch(/run with no sandbox, so nothing at the OS level confines them, and that they answer only in an invite-only pod that is neither public nor listed\. Only if they accept that, send them to the Bring your own page/);
     expect(prompt).toMatch(/Claude Code on native Windows too, with CLI 0\.1\.243 or newer: the connect page gives PowerShell lines that run it with no sandbox, and it gets no connector grants\./);
-    expect(prompt).toMatch(/Claude Code on Linux \(WSL included\) runs in a bubblewrap sandbox\. With an API key \(ANTHROPIC_API_KEY\), in a pod that is not fully private, the page's Linux lines answered an @mention on Commonly from a fresh Ubuntu machine on Nov 5; on their own Claude Code login it is checked only in CI with a stand-in model, so say which\./);
+    expect(prompt).toMatch(/Claude Code on Linux \(WSL included\) runs in a bubblewrap sandbox and can't use their own Claude Code sign-in: it needs an API key \(ANTHROPIC_API_KEY\)\. With one, in a pod that is not fully private, the page's Linux lines answered an @mention on Commonly from a fresh Ubuntu machine on Nov 5\. Run from a project folder with every pod private, it also takes a token from `claude setup-token` \(CLAUDE_CODE_OAUTH_TOKEN\); nobody has run that end to end on Linux yet, so say so\./);
     expect(prompt).not.toMatch(/native Windows is not verified to answer/);
     expect(prompt).toMatch(/with the MCP command on the connect page \(not yet walked on Linux\)/);
     expect(prompt).toMatch(/Codex on Linux \(WSL 2 included\) runs under its own sandbox, which uses bubblewrap there \(not the jail Claude Code runs in\): on Nov 5 the page's Linux lines answered an @mention on Commonly from a fresh Ubuntu machine through a model gateway on an API key; with their own ChatGPT sign-in or OpenAI key it is not checked on Linux yet, so say which\. Codex on native Windows has no sandbox: it can run only in an invite-only pod that isn't public or listed\./);
@@ -282,7 +282,7 @@ describe('Scout onboarding knowledge', () => {
     const zh = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/src/i18n/locales/zh-CN.json'), 'utf8'));
     expect(en.agentByo.listen.unavailableClaudeLinux).toBeUndefined();
     expect(zh.agentByo.listen.unavailableClaudeLinux).toBeUndefined();
-    expect(en.agentByo.listen.reachClaudeLinux).toMatch(/On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention\. On your own login it has been checked only in CI, and no one has run the project-folder setup end to end on Linux yet/);
+    expect(en.agentByo.listen.reachClaudeLinux).toMatch(/On Nov 5 we ran the scratch-folder setup on a fresh Ubuntu machine against Commonly, with an API key, and it answered its first @mention\. No one has run the project-folder setup end to end on Linux yet/);
     // Codex on Linux has its command now (run 41994906534), so the page's
     // Mac-only line is gone and the Linux note says how far it is walked.
     expect(en.agentByo.listen.unavailableCodex).toBeUndefined();

@@ -171,6 +171,8 @@ describe('F773 point 2: the needs show before "Get my connect command"', () => {
     renderPage();
     await installButton();
     expect(screen.getByTestId('byo-prereq-bwrap')).toHaveTextContent('On Linux, install bubblewrap (bwrap) first.');
+    // Claude Code can't use the person's own sign-in there.
+    expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('Claude Code installed on this computer, and an Anthropic API key.');
   });
 
   test('More tools: OpenCode on a Mac lists Node, OpenCode and an Anthropic key; a runner refused here lists nothing', async () => {

@@ -158,6 +158,16 @@ describe('the account line', () => {
     expect(await screen.findByTestId('byo-account-use')).toHaveTextContent(TEAM_LINE('Claude Code'));
   });
 
+  // Claude Code can't use the person's own login on Linux, so the line names only the key.
+  test('on Linux, Claude Code gets the key line and Codex keeps the team line', async () => {
+    machines = [{ id: 'm1', machineId: 'mach-a', name: 'dev-box', status: 'online', platform: 'linux', agentStates: [] }];
+    await open('machine');
+    fireEvent.change(await screen.findByTestId('byo-adapter-select'), { target: { value: 'claude' } });
+    expect(await screen.findByTestId('byo-account-use')).toHaveTextContent(/^On an API key, anyone in this pod can start a turn on Claude Code, and in public or listed pods it still answers only you\.$/);
+    fireEvent.change(screen.getByTestId('byo-adapter-select'), { target: { value: 'codex' } });
+    expect(await screen.findByTestId('byo-account-use')).toHaveTextContent(TEAM_LINE('Codex'));
+  });
+
   test('is hidden on the hosted path', async () => {
     await open('hosted');
     expect(screen.queryByTestId('byo-account-use')).toBeNull();
