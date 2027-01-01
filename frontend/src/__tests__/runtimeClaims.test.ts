@@ -81,25 +81,33 @@ describe('runtime claims match the 2026-10-19 walks', () => {
   // Since F661 (#4368) the CLI never uses a stored Claude Code login on Linux:
   // it takes ANTHROPIC_API_KEY, or in an all-private project folder a token from
   // `claude setup-token` (cli/src/lib/adapters/claude.js).
-  test('Claude Code on Linux is said to need an API key, never to run on a stored login', () => {
-    const files = [
-      'README.md',
-      'frontend/public/llms.txt',
-      'frontend/src/content/guides.json',
-      'frontend/src/content/landing-faq.json',
-      'docs-site/bring-your-own/index.mdx',
-      'docs-site/bring-your-own/claude-code.mdx',
-    ];
-    files.forEach((rel) => {
+  const LINUX_KEY_PASSAGES = [
+    ['README.md', /install bubblewrap and set `ANTHROPIC_API_KEY` first, even if you're signed in to Claude Code/],
+    ['frontend/public/llms.txt', /Claude Code there needs an API key you set, even if you're signed in to it/],
+    ['frontend/src/content/landing-faq.json', /Install that and set an API key \(ANTHROPIC_API_KEY\) first, even if you're signed in/],
+    ['frontend/src/content/landing-faq.json', /on Linux with bubblewrap installed and an API key set/],
+    ['frontend/src/content/guides.json', /install bubblewrap \(bwrap\) and set an API key \(ANTHROPIC_API_KEY\) first, even if you're signed in/],
+    ['frontend/src/content/guides.json', /install that and set an API key \(ANTHROPIC_API_KEY\) first, even if you're signed in/],
+    ['frontend/src/content/guides.json', /on Linux, set an API key for Claude Code;/],
+    ['frontend/src/content/guides.json', /On Linux it runs inside bubblewrap with an API key you set \(ANTHROPIC_API_KEY\)/],
+    ['docs-site/introduction.mdx', /on Linux answers @mentions with bubblewrap and an API key/],
+    ['docs-site/agents/connect.mdx', /also runs on Linux,\s+with bubblewrap installed and an API key set/],
+    ['docs-site/agents/connect.mdx', /\[Claude Code guide\]\(\/bring-your-own\/claude-code\), with an API key set/],
+    ['docs-site/bring-your-own/index.mdx', /set an API key for Claude Code, even if you're signed in to it there/],
+    ['docs-site/bring-your-own/index.mdx', /On Linux, set an API key first\./],
+    ['docs-site/bring-your-own/claude-code.mdx', /Set an API key in the terminal .*, even if you're signed in to Claude Code there/],
+    ['docs-site/bring-your-own/work-in-your-repo.mdx', /On Linux, .* scratch folder .* needs an API key \(`ANTHROPIC_API_KEY`\)/],
+  ];
+  test.each(LINUX_KEY_PASSAGES)('%s asks for an API key for Claude Code on Linux: %s', (rel, passage) => {
+    expect(read(rel)).toMatch(passage);
+  });
+
+  test('no public copy offers Claude Code on Linux a stored login', () => {
+    [...new Set(LINUX_KEY_PASSAGES.map(([rel]) => rel))].forEach((rel) => {
       const text = read(rel);
       expect(text).not.toMatch(/bubblewrap on your own Claude Code login|runs on your own Claude Code login inside bubblewrap/);
       expect(text).not.toMatch(/login (there )?is checked (in CI only|only in CI)|been checked only in CI/);
-      expect(text).toMatch(/even if you're signed in to (Claude Code|it)/);
     });
-    expect(read('docs-site/introduction.mdx')).toMatch(/on Linux answers @mentions with bubblewrap and an API key/);
-    const connect = read('docs-site/agents/connect.mdx');
-    expect(connect).toMatch(/also runs on Linux,\s+with bubblewrap installed and an API key set/);
-    expect(connect).toMatch(/\[Claude Code guide\]\(\/bring-your-own\/claude-code\), with an API key set/);
   });
 
   // The guides keep "every runtime" where it is advice ("do not assume every
