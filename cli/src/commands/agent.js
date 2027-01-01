@@ -3288,6 +3288,20 @@ export const performRun = ({
     }
   };
 
+  // When this run posted a line that has an hourly limit, and what it was about.
+  // The disk keeps it for the next run, and may refuse to: a line that reached a
+  // pod is never posted again because of that.
+  const postedNotices = new Map();
+  const noticeTime = (key) => postedNotices.get(key) ?? noticeRecordedAt(stateKey, key);
+  const rememberNotice = (key, at = Date.now()) => {
+    postedNotices.set(key, at);
+    try {
+      recordNotice(stateKey, key, at);
+    } catch (err) {
+      log(`[notices] a line was posted, but when could not be saved: ${err.message}`);
+    }
+  };
+
   // F178: a provider that will not run this seat's model fails every turn the
   // same way, and until now only the seat log said so. Post one plain line in
   // the pod naming the model and where to change it, at most once per model
@@ -3305,6 +3319,7 @@ export const performRun = ({
     const cliAgentName = (readSavedControls && !environment) || standaloneMachineRun ? agentName : null;
     const key = `model-unavailable:${failure.model || 'unknown'}${cliAgentName ? ':agent-config' : ''}`;
     try {
+      if (Date.now() - postedNotices.get(key) < MODEL_UNAVAILABLE_HINT_WINDOW_MS) return;
       if (!noticeDue(stateKey, key, MODEL_UNAVAILABLE_HINT_WINDOW_MS)) return;
       const delivery = await deliverTurnNotice({
         client,
@@ -3315,7 +3330,7 @@ export const performRun = ({
         log,
       });
       if (!delivery.skipped && !delivery.refused) {
-        recordNotice(stateKey, key);
+        rememberNotice(key);
         log(`model unavailable hint posted (${failure.model || 'model not named'})`);
       }
     } catch (noticeError) {
@@ -3360,8 +3375,8 @@ export const performRun = ({
       try {
         // Only an agent's or the kernel's own event is left out of the repeat.
         const due = cantAnswerNoticeDue({
-          lastNoticeAt: noticeRecordedAt(stateKey, key),
-          seenThrough: noticeRecordedAt(stateKey, seenKey),
+          lastNoticeAt: noticeTime(key),
+          seenThrough: noticeTime(seenKey),
           waiting: inPod.filter((event) => !fromAgentOrKernel(event)),
           repeat: notice.cause !== 'unrecognised',
         });
@@ -3381,11 +3396,11 @@ export const performRun = ({
           log(`[inbox.batch] pod ${waitingPod} was not told why this agent can't answer: `
             + `${delivery.reason || 'the notice was not posted'}`);
         } else {
-          recordNotice(stateKey, key);
+          rememberNotice(key);
           // The newest message this line was posted over, on the server's
           // clock, so the next "is anything new" never mixes the two clocks.
           // Always written: 0 when no time reads, which counts all as new.
-          recordNotice(stateKey, seenKey, seenBoundaryOf(inPod));
+          rememberNotice(seenKey, seenBoundaryOf(inPod));
           log(`[inbox.batch] told pod ${waitingPod} why this agent can't answer (${notice.cause})`);
         }
       } catch (noticeError) {
@@ -5944,8 +5959,8 @@ export const performRun = ({
       const inPod = waiting.filter((event) => (event.podId || podId) === waitingPod);
       try {
         const due = toolsWaitNoticeDue({
-          lastNoticeAt: noticeRecordedAt(stateKey, key),
-          seenThrough: noticeRecordedAt(stateKey, `${key}:seen`),
+          lastNoticeAt: noticeTime(key),
+          seenThrough: noticeTime(`${key}:seen`),
           waiting: inPod,
         });
         // eslint-disable-next-line no-continue
@@ -5964,8 +5979,8 @@ export const performRun = ({
           log(`[inbox.batch] pod ${waitingPod} was not told that this agent waits for its tools: `
             + `${delivery.reason || 'the notice was not posted'}`);
         } else {
-          recordNotice(stateKey, key);
-          recordNotice(stateKey, `${key}:seen`, seenBoundaryOf(inPod));
+          rememberNotice(key);
+          rememberNotice(`${key}:seen`, seenBoundaryOf(inPod));
           log(`[inbox.batch] told pod ${waitingPod} that this agent waits for its tools`);
         }
       } catch (noticeError) {

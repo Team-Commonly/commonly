@@ -384,6 +384,28 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
+  // A line that reached the pod isn't posted again because the disk refused its time.
+  test.each([
+    ['why it can\'t answer', expired, /I can’t answer right now/],
+    ['that its model isn\'t available', () => adapterFailure('claude', 'API Error: 403 {"type":"error","error":{"type":"permission_error",'
+      + '"message":"The requested model claude-opus-5-5 is not available for this API key"}}', { exitCode: 1 }), /The model provider says/],
+  ])('the time of the line can\'t be saved: %s is posted once, however many retries fail', async (_label, failure, line) => {
+    fs.mkdirSync(path.join(sessionsTmpDir, '.commonly', 'sessions', 'my-stub.notices.json'), { recursive: true });
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockImplementation(async () => { throw failure(); });
+    const run = startRun({ spawn });
+    const lines = () => turnPostsIn(server.post).filter(([, body]) => line.test(body.content));
+    try {
+      await drainMicrotasks();
+      expect(lines()).toHaveLength(1);
+      await fireUntilTurn(run, spawn);
+      expect(spawn.mock.calls.length).toBeGreaterThan(1);
+      expect(lines()).toHaveLength(1);
+      expect(run.logs.some((entry) => /a line was posted, but when could not be saved/.test(entry))).toBe(true);
+      expect(run.logs.some((entry) => /was not told|could not be posted/.test(entry))).toBe(false);
+    } finally { run.handle.stop(); }
+  });
+
   test('a public seat on a Codex below the floor names the version it needs, and waits', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));

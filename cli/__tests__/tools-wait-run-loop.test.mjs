@@ -398,6 +398,36 @@ describe('Commonly\'s tools aren\'t ready on the agent\'s computer', () => {
     expect(server.lines()).toHaveLength(2);
   });
 
+  // The server here drops no repeat, as in a 1:1 pod. What keeps the time from
+  // being saved can also keep the tools from being installed: a full disk, or a
+  // folder that belongs to another user.
+  const SESSIONS = path.join(homeDir, '.commonly', 'sessions');
+  test.each([
+    ['the file with the times can\'t be written', () => fs.mkdirSync(path.join(SESSIONS, 'my-stub.notices.json'), { recursive: true })],
+    ['nothing in its folder can be written', () => {
+      fs.mkdirSync(path.dirname(SESSIONS), { recursive: true });
+      fs.writeFileSync(SESSIONS, '');
+    }],
+  ])('%s: the pod still gets one line an hour, and only for a newer message', async (_label, block) => {
+    block();
+    const server = inbox();
+    server.add(FIRST, 'first ask');
+    const run = await startRun(missing());
+    await run.pass(30 * MINUTE);
+    expect(server.lines()).toHaveLength(1);
+    expect(run.logged(/told pod pod-abc that this agent waits/)).toHaveLength(1);
+    expect(run.logged(/a line was posted, but when could not be saved/).length).toBeGreaterThan(0);
+    expect(run.logged(/was not told/)).toEqual([]);
+
+    server.add(SECOND, 'second ask');
+    await run.pass(30 * MINUTE);
+    expect(server.lines()).toHaveLength(1);
+    await run.pass(10 * MINUTE);
+    expect(server.lines()).toHaveLength(2);
+    await run.pass(3 * HOUR);
+    expect(server.lines()).toHaveLength(2);
+  });
+
   test('each pod where a person waits hears it, and one where only an agent asked doesn\'t', async () => {
     const server = inbox();
     server.add(FIRST, 'first ask');
