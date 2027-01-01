@@ -2540,6 +2540,8 @@ describe('codex adapter — a public seat runs with Commonly\'s tools only', () 
     'features.plugins=false',
     'features.apps=false',
     'analytics.enabled=false',
+    'features.model_catalog_lookup=false',
+    'tools.experimental_request_user_input.enabled=false',
   ];
   const configFlags = (args) => args.map((a, i) => (a === '-c' ? args[i + 1] : null)).filter(Boolean);
 

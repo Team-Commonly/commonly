@@ -4,7 +4,9 @@ import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../src/lib/p
 import { TOOL_FOLDER_CODE } from '../src/lib/missing-harness.js';
 import { publicMcpUnavailableError } from '../src/lib/mcp-home.js';
 import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
-import { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } from '../src/lib/adapters/codex-tool-probe.js';
+import {
+  MEASURED_CODEX_VERSIONS, PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError,
+} from '../src/lib/adapters/codex-tool-probe.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
 import { claimReleaseFor } from '../src/lib/claim-outcome.js';
 import {
@@ -15,6 +17,7 @@ import {
   CLAUDE_TERMS_FIX,
   CLAUDE_TERMS_NOTICE,
   CODEX_TOOLS_NOTICE,
+  codexUntestedNotice,
   HOME_FOLDER_NOTICE,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
@@ -458,10 +461,22 @@ describe('cantAnswerNotice', () => {
   // F769: a Codex that offers a public seat a tool nobody measured.
   describe('a public seat refused for a tool its Codex offers', () => {
     test('the pod hears what whoever runs it should do, and not which tool or version', () => {
-      const notice = cantAnswerNotice(publicCodexToolsError({ version: '0.170.0', model: 'gpt-5.5', tools: ['web_fetch'] }));
+      const notice = cantAnswerNotice(publicCodexToolsError({ version: '0.190.0', model: 'gpt-5.5', tools: ['web_fetch'] }));
+      const works = MEASURED_CODEX_VERSIONS.at(-1);
+      expect(notice).toEqual({ cause: 'codex-tools', text: codexUntestedNotice(works) });
+      expect(notice.text).toContain(`install Codex ${works}`);
+      expect(notice.text).toContain('Updating the Commonly CLI helps only if');
+      ['web_fetch', '0.190.0', 'gpt-5.5'].forEach((detail) => expect(notice.text).not.toContain(detail));
+    });
+
+    test.each([
+      ['a Codex that was tested', { version: MEASURED_CODEX_VERSIONS.at(-1) }],
+      ['a microVM, whose Codex comes with the CLI', { version: '0.172.0 (microVM guest)', guest: true }],
+    ])('on %s, the pod hears about the model, not another Codex', (_label, fields) => {
+      const notice = cantAnswerNotice(publicCodexToolsError({ model: 'gpt-9', tools: ['web_fetch'], ...fields }));
       expect(notice).toEqual({ cause: 'codex-tools', text: CODEX_TOOLS_NOTICE });
-      expect(notice.text).toContain('update the Commonly CLI');
-      ['web_fetch', '0.170.0', 'gpt-5.5'].forEach((detail) => expect(notice.text).not.toContain(detail));
+      expect(notice.text).toContain('give me another model');
+      expect(notice.text).not.toContain('install Codex');
     });
 
     test('a check that could not read the tools gets no line of its own: it runs again', () => {
@@ -495,7 +510,7 @@ describe('cantAnswerNotice', () => {
   });
 
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE, TOOL_FOLDER_NOTICE, HOME_FOLDER_NOTICE].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE, codexUntestedNotice('0.180.0'), TOOL_FOLDER_NOTICE, HOME_FOLDER_NOTICE].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');

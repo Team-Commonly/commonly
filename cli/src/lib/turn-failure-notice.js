@@ -260,10 +260,14 @@ export const codexVersionNotice = (required) => 'I can’t answer right now: the
   + `Codex ${required} or newer. Whoever runs me needs to upgrade it and start me again. ${AGAIN}`;
 
 // F769: the Codex installed offers a public seat a tool that was never
-// measured. The pod hears no tool name or version; the seat's log has both.
-export const CODEX_TOOLS_NOTICE = 'I can’t answer right now: the Codex on the computer I run on offers me a tool '
-  + 'I haven’t been tested with. Whoever runs me needs to update the Commonly CLI or install a Codex version I’ve '
-  + `been tested with, then start me again. ${AGAIN}`;
+// measured. The pod hears neither the tool nor the version installed; the
+// seat's log has both. On a Codex version that wasn't measured, it hears one
+// that was, since the newest CLI may not have been tested with the other yet.
+export const codexUntestedNotice = (works) => 'I can’t answer right now: I haven’t been tested with the Codex version on '
+  + `the computer I run on. Whoever runs me can install Codex ${works}, which I have been tested with, and start me `
+  + `again. Updating the Commonly CLI helps only if the new one has been tested with that Codex. ${AGAIN}`;
+export const CODEX_TOOLS_NOTICE = 'I can’t answer right now: the model I run on comes with a tool I haven’t been '
+  + `tested with. Whoever runs me needs to give me another model or update the Commonly CLI, then start me again. ${AGAIN}`;
 
 // F876: the tool is in a folder an agent can change (lib/tool-path.js). Others
 // may read the pod, so it hears no path; the seat's log has the path and the fix.
@@ -294,7 +298,11 @@ export const cantAnswerNotice = (error) => {
   // A check that couldn't read the tools runs again on the next turn; it gets
   // the line that names no cause if it keeps failing.
   if (error?.code === PUBLIC_CODEX_TOOLS_CODE) {
-    return error.unmeasuredTools?.length ? { cause: 'codex-tools', text: CODEX_TOOLS_NOTICE } : null;
+    if (!error.unmeasuredTools?.length) return null;
+    return {
+      cause: 'codex-tools',
+      text: error.workingVersion ? codexUntestedNotice(error.workingVersion) : CODEX_TOOLS_NOTICE,
+    };
   }
   // claudeFailureTail drops tool and assistant JSON. This cut is for what can
   // still arrive: a torn stream line, or an error event after stderr.

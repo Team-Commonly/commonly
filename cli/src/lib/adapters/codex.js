@@ -877,10 +877,14 @@ const writePublicCodexInstructions = async (publicHome, ctx, ops = hostHomeFileO
 //   comes back in the next turn's context.
 // - `features.plugins`, `features.apps` and `analytics.enabled` turn off plugins,
 //   account apps and usage analytics, which a public seat has no use for.
+// - `features.model_catalog_lookup` removes `list_agent_models` (0.176.0 and
+//   later), which lists models for the agents a public seat can't start. An
+//   older Codex ignores the key.
+// - `tools.experimental_request_user_input` removes the tools that put a
+//   question to the person at the computer: nobody is there to answer one.
 //
-// Measured against the tool list sent to the model, on codex-cli 0.162.1 with
-// gpt-5.5, gpt-5.6 and gpt-6 models and on 0.159.3 with gpt-5.5 and gpt-6 models
-// (adapters.codex.public-tools.test.mjs). A tool not named here is not turned
+// Measured against the tool list sent to the model, on codex-cli 0.159.3,
+// 0.162.1 and 0.180.0, on macOS and Linux (adapters.codex.public-tools.test.mjs). A tool not named here is not turned
 // off, so the tools each Codex version offers are read before a public seat's
 // first turn on it, and one outside the measured set refuses the turn
 // (codex-tool-probe.js).
@@ -892,6 +896,8 @@ const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
   '-c', 'features.plugins=false',
   '-c', 'features.apps=false',
   '-c', 'analytics.enabled=false',
+  '-c', 'features.model_catalog_lookup=false',
+  '-c', 'tools.experimental_request_user_input.enabled=false',
   '-c', 'agents.max_depth=0',
 ]);
 
