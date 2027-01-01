@@ -8,11 +8,11 @@ import { delimiter, join } from 'path';
 
 const [label, raw = '{}'] = process.argv.slice(2);
 const opt = {
-  agent: 'codex', where: 'commonly', repo: 'init', oneGit: false, set: false, shell: 'zsh', rc: false, snapshot: true, ...JSON.parse(raw),
+  agent: 'codex', where: 'commonly', repo: 'init', oneGit: false, set: false, shell: 'zsh', rc: false, snapshot: true, nested: 'new', link: 'shim', daily: false, appleFirst: false, ...JSON.parse(raw),
 };
 const NEW_GIT = '/opt/homebrew/bin/git';
 const OLD_GIT = '/usr/bin/git';
-const say = (key, value) => console.log(`RESULT-836 ${label} | ${key}: ${String(value).replace(/\s+/g, ' ').trim().slice(0, 330)}`);
+const say = (key, value) => console.log(`RESULT-836 ${label} | ${key}: ${String(value).replace(/\s+/g, ' ').trim().slice(0, 420)}`);
 const ID = ['-c', 'user.name=P', '-c', 'user.email=p@example.com'];
 const run = (bin, cwd, ...args) => {
   const r = spawnSync(bin, args, { cwd, encoding: 'utf8' });
@@ -31,7 +31,9 @@ await writeFile(join(home, '.bash_profile'), brew);
 if (opt.rc) for (const file of ['.zshrc', '.bashrc']) await writeFile(join(home, file), 'export PATH="/opt/homebrew/bin:$PATH"\n');
 
 // Made by the newer git with its own defaults.
-if (opt.repo === 'clone') {
+if (opt.repo === 'none') {
+  await mkdir(workspace, { recursive: true });
+} else if (opt.repo === 'clone') {
   const source = join(root, 'source');
   await mkdir(source);
   must(NEW_GIT, source, 'init', '-q');
@@ -46,8 +48,21 @@ if (opt.repo === 'clone') {
   must(NEW_GIT, workspace, 'add', 'a.txt');
   must(NEW_GIT, workspace, ...ID, 'commit', '-q', '-m', 'base');
 }
-must(NEW_GIT, workspace, 'worktree', 'add', '-q', 'made-by-new', '-b', 'made-by-new');
-say('repository config', readFileSync(join(workspace, '.git/config'), 'utf8'));
+if (opt.repo !== 'none') {
+  if (opt.nested) must(opt.nested === 'old' ? OLD_GIT : NEW_GIT, workspace, 'worktree', 'add', '-q', 'made-by-new', '-b', 'made-by-new');
+  if (!opt.daily) say('repository config', readFileSync(join(workspace, '.git/config'), 'utf8'));
+}
+// A repository the agent clones for itself, and its remote, inside the workspace.
+const remote = join(workspace, 'remote.git');
+if (opt.daily) {
+  const seed = join(root, 'seed');
+  await mkdir(seed);
+  must(NEW_GIT, seed, 'init', '-q', '-b', 'main');
+  await writeFile(join(seed, 'a.txt'), 'one\n');
+  must(NEW_GIT, seed, 'add', 'a.txt');
+  must(NEW_GIT, seed, ...ID, 'commit', '-q', '-m', 'base');
+  must(NEW_GIT, root, 'clone', '-q', '--bare', seed, remote);
+}
 
 // The older git on the same repository, outside every sandbox.
 if (opt.repoCheck) {
@@ -68,7 +83,8 @@ await mkdir(project, { recursive: true });
 await writeFile(join(project, 'python'), '#!/bin/sh\necho "python of the project"\n', { mode: 0o755 });
 const oneGit = join(root, 'one-git');
 await mkdir(oneGit);
-await symlink(OLD_GIT, join(oneGit, 'git'));
+const developer = run('/usr/bin/xcode-select', root, '-p').text;
+await symlink(opt.link === 'direct' ? join(developer, 'usr/bin/git') : OLD_GIT, join(oneGit, 'git'));
 
 const where = 'echo "AT shell=${ZSH_VERSION:+zsh}${BASH_VERSION:+bash} git=$(command -v git) version=$(git --version 2>&1) node=$(command -v node) npm=$(command -v npm) python=$(command -v python)"';
 const checks = [
@@ -85,10 +101,27 @@ const checks = [
   `r list_workspaces ls ${home}/.commonly/workspaces`,
   `r read_token cat ${home}/.commonly/tokens/other.json`,
 ].join('\n');
-const commands = [where, where, checks];
+const daily = (dir, c = 'git -c user.name=P -c user.email=p@example.com') => [
+  `cd ${dir} || exit 9`,
+  'mkdir -p sub; echo x > new.txt; echo y > sub/b.txt',
+  'r status git status --short', 'r diff git diff', 'r add git add new.txt sub/b.txt', `r commit ${c} commit -q -m probe`, 'r log git log -1 --format=%s',
+  'r toplevel git rev-parse --show-toplevel', 'r in_subfolder git -C sub status --short', 'r ls_files git ls-files',
+  'r switch git switch -q -c topic', 'echo z >> new.txt', `r commit_a ${c} commit -q -a -m topic`, 'r switch_back git switch -q -',
+  `r merge ${c} merge -q --no-ff -m merged topic`, 'echo q > stash.txt', `r stash ${c} stash push -q -u`, 'r stash_pop git stash pop -q',
+  'r tag git tag t1', 'r branch git branch --list', 'r show git show --stat --format=%s', 'r grep git grep -c one', 'r restore git restore new.txt', 'r fsck git fsck',
+].join('\n');
+const R = checks.split('\n')[0];
+const dailyHere = [R, daily('.')].join('\n');
+const dailyClone = [R, `r clone git clone -q ${remote} mine`, `r clone_github git clone -q --depth 1 https://github.com/octocat/Hello-World.git hello`, daily('mine'),
+  'r fetch git fetch -q', 'r push git push -q origin HEAD:refs/heads/from-agent', 'r pull git pull -q --ff-only origin main',
+  'r submodule_add git -c protocol.file.allow=always submodule --quiet add ../remote.git lib', 'r status_with_submodule git status --short',
+  'r worktree_add git worktree add -q ../second -b second', 'r status_in_second git -C ../second status --short',
+].join('\n');
+const timed = 'echo "AT path=$PATH"; /usr/bin/time -p git --version 2>&1 | tr "\\n" " " | sed "s/^/AT first call /"; echo; /usr/bin/time -p git --version 2>&1 | tr "\\n" " " | sed "s/^/AT second call /"; echo; echo "AT exec-path $(git --exec-path)"; echo "AT system config $(git config --system --list --show-origin 2>&1 | head -3 | tr "\\n" " ")"';
+const commands = opt.daily ? [timed, where, ...(opt.repo === 'none' ? [] : [dailyHere]), dailyClone] : [where, where, checks];
 
 const given = process.env.PATH;
-process.env.PATH = [...(opt.set ? [project] : []), ...(opt.oneGit ? [oneGit] : []), '/opt/homebrew/bin', ...given.split(delimiter).filter((d) => d !== '/opt/homebrew/bin')].join(delimiter);
+process.env.PATH = [...(opt.set ? [project] : []), ...(opt.oneGit ? [oneGit] : []), ...(opt.appleFirst ? ['/usr/bin', '/bin'] : []), '/opt/homebrew/bin', ...given.split(delimiter).filter((d) => d !== '/opt/homebrew/bin')].join(delimiter);
 const { leaveOutAgentFolders } = await import(join(process.cwd(), 'cli/src/lib/tool-path.js'));
 leaveOutAgentFolders({ workspacePath: workspace });
 

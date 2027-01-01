@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        codex: ['0.162.0', '0.180.0']
+        codex: ['0.180.0']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,14 +29,24 @@ jobs:
         run: |
           one() { node cli/scripts/git-measure.mjs "$1" "$2" > "$RUNNER_TEMP/one.log" 2>&1 || { echo "RESULT-836 $1 | script failed"; tail -15 "$RUNNER_TEMP/one.log"; }; grep '^RESULT-836' "$RUNNER_TEMP/one.log" || tail -15 "$RUNNER_TEMP/one.log"; }
           sudo chsh -s /bin/zsh "$USER"; dscl . -read "/Users/$USER" UserShell
-          one 'zsh today, under .commonly' '{"set":true}'
-          one 'zsh, our git first' '{"set":true,"oneGit":true,"repoCheck":true}'
-          one 'zsh, our git first, a clone, .zshrc too' '{"set":true,"oneGit":true,"repo":"clone","rc":true,"repoCheck":true}'
-          one 'zsh, our git first, no snapshot' '{"set":true,"oneGit":true,"snapshot":false}'
-          one 'zsh control, our git only in the environment' '{"oneGit":true}'
-          one 'zsh, workspace elsewhere, newer git' '{"set":true,"where":"elsewhere"}'
-          one 'private Claude Code, under .commonly, newer git' '{"agent":"claude"}'
-          sudo chsh -s /bin/bash "$USER"; dscl . -read "/Users/$USER" UserShell
-          one 'bash, our git first' '{"set":true,"oneGit":true,"shell":"bash"}'
-          one 'bash, our git first, no snapshot' '{"set":true,"oneGit":true,"shell":"bash","snapshot":false}'
-          one 'bash control, our git only in the environment' '{"oneGit":true,"shell":"bash"}'
+          one 'daily, Apple git by the launcher' '{"set":true,"oneGit":true,"daily":true,"nested":null}'
+          one 'daily, Apple git directly' '{"set":true,"oneGit":true,"daily":true,"nested":null,"link":"direct"}'
+          one 'daily, Apple git directly, empty workspace' '{"set":true,"oneGit":true,"daily":true,"repo":"none","link":"direct"}'
+          one 'daily, newer git, empty workspace' '{"daily":true,"repo":"none"}'
+          one 'daily, newer git, workspace elsewhere' '{"daily":true,"where":"elsewhere","nested":null}'
+          one 'a worktree made by Apple git' '{"set":true,"oneGit":true,"nested":"old"}'
+          one 'no worktree at the start' '{"set":true,"oneGit":true,"nested":null}'
+          one 'Apple first in the environment, Homebrew line in .zprofile' '{"daily":true,"repo":"none","appleFirst":true}'
+      - name: A Mac without Apple's tools
+        run: |
+          say() { echo "RESULT-836 no tools | $*"; }
+          say "before: $(xcode-select -p) exit=$?"
+          sudo mv /Library/Developer/CommandLineTools /Library/Developer/CLT-aside 2>/dev/null || say "had no CommandLineTools"
+          sudo rm -f /var/db/xcode_select_link
+          ls -d /Applications/Xcode*.app | head -40 | tr '\n' ' '; echo
+          sudo mkdir -p /Applications/aside; for a in /Applications/Xcode*.app; do sudo mv "$a" /Applications/aside/; done
+          out=$(xcode-select -p 2>&1); say "xcode-select -p: exit=$? $out"
+          say "installer running before git: $(pgrep -f 'Install Command Line Developer Tools' | wc -l)"
+          out=$(/usr/bin/git --version 2>&1); say "/usr/bin/git --version: exit=$? $(echo "$out" | tr '\n' ' ')"
+          sleep 3
+          say "installer running after git: $(pgrep -f 'Install Command Line Developer Tools' | wc -l)"
