@@ -41,6 +41,15 @@ your own step, so its only record is `users.onboarding.welcomeShownAt`. A count 
 it in `byo_telemetry` is always zero; read the User row
 ([`new-signup-stall.md`](../runbooks/new-signup-stall.md)).
 
+**Rows end after 90 days**, counted from `at`, in the daily pass over records about a
+person (`setupSteps` in `services/personRecordRetention.ts`), and with the
+person's account. So a count over a longer window is too low. For "did they ever", read the
+write-once mark on `users.onboarding` where the step has one, and
+`lastListenedAt` on the token for a first listen. Rows from before
+`PERSON_RECORDS_END_FROM` are counted, not deleted, until the one-time step runs. A second computer
+added after the first `daemon-registered` row has ended writes no new row: the
+route reads `byoDaemonRegisteredAt` first.
+
 Setup OS and listener eligibility (TASK-714) are not stored in `byo_telemetry`.
 `seat-created` and every step also send `setupOs` and `listenerAvailable`, the
 copy steps add a `copyType`, and the server writes those to the person's User
