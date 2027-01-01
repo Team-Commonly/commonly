@@ -60,6 +60,8 @@ const open = async (mode = 'byo') => {
     </AuthContext.Provider>,
   );
   fireEvent.click(await screen.findByTestId(`byo-mode-${mode}`));
+  // With no computer on file, the form waits behind this link (F826).
+  if (mode === 'byo' && machines.length === 0) fireEvent.click(await screen.findByTestId('byo-single-command'));
 };
 
 beforeAll(async () => { await i18nReady; });

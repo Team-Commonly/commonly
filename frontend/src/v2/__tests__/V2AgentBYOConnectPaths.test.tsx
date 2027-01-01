@@ -80,6 +80,11 @@ const renderPage = () => render(
   </AuthContext.Provider>,
 );
 
+// With no computer on file, the form waits behind this link (F826).
+const openForm = async () => {
+  fireEvent.click(await screen.findByTestId('byo-single-command'));
+};
+
 const issueRun = async () => {
   await waitFor(() => expect(screen.getByText('Workspace (chat)')).toBeInTheDocument());
   await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
@@ -98,6 +103,7 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     setUserAgent(MAC);
     mockPage({ machines: [] });
     renderPage();
+    await openForm();
     expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/stops when that window closes/);
     expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/add this computer once with the command below/);
     // F507 said what the command needs before the agent exists; F773 moved
@@ -206,23 +212,24 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     setUserAgent(WINDOWS);
     mockPage({ machines: [] });
     renderPage();
+    await openForm();
     await issueRun();
     expect(screen.getByTestId('byo-listen-stops-on-close')).toHaveTextContent(/Other ways to connect/);
     expect(screen.getByTestId('byo-result-more-ways')).toContainElement(screen.getByTestId('byo-add-computer'));
   });
 
-  test('daemon path with no computer: marked recommended, and Reload says the computer appears by name, online', async () => {
+  test('daemon path with no computer: marked recommended, and it says the page moves on by itself', async () => {
     setUserAgent(MAC);
     process.env.REACT_APP_API_URL = 'https://api-dev.example.test/';
     mockPage({ machines: [] });
     renderPage();
     const add = await screen.findByTestId('byo-add-computer');
     expect(screen.getByTestId('byo-add-computer-recommended')).toHaveTextContent(/Recommended for an agent that keeps running/);
-    expect(add).toHaveTextContent(/appears in the list by its name, marked online/);
+    expect(add).toHaveTextContent(/When it connects, this page moves on by itself/);
     // F370: one npx line, no global install — `daemon setup` logs in, registers
     // and installs the daemon under $HOME.
     // The page's own instance, never the CLI default (production).
-    expect(add.querySelector('code').textContent).toBe(
+    expect(add.querySelector('.v2-byo__add-computer-row code').textContent).toBe(
       'npx -y @commonlyai/cli@latest daemon setup --instance https://api-dev.example.test',
     );
     expect(add).not.toHaveTextContent('npm i -g');
@@ -237,9 +244,10 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     renderPage();
     await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/machines', expect.anything()));
     // No hosting here, so the page is already on Bring your own.
+    await openForm();
     expect(await screen.findByTestId('byo-quick-try')).toBeInTheDocument();
     expect(screen.getByTestId('byo-add-computer-recommended')).toHaveTextContent(/Recommended for an agent that keeps running/);
-    const command = screen.getByTestId('byo-add-computer').querySelector('code');
+    const command = screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code');
     // One line now: npx runs it, so there's no global install and no `&&` chain.
     expect(command.textContent).not.toContain('&&');
     expect(command.textContent).not.toContain('\n');
@@ -291,7 +299,7 @@ describe('BYO setup help', () => {
     mockPage({ machines: [] });
     renderPage();
     // The block remounts as the page's reads land: wait for them, then query fresh nodes.
-    await screen.findByText('Workspace (chat)');
+    await screen.findByTestId('byo-single-command');
     await waitFor(() => expect(screen.getByTestId('byo-add-computer')).toContainElement(screen.getByTestId('byo-discord-help')));
     expect(screen.getByTestId('byo-discord-help')).toHaveTextContent('Stuck? Ask in Discord, we answer there.');
     const linkNow = () => within(screen.getByTestId('byo-discord-help')).getByRole('link', { name: 'Discord' });

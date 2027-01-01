@@ -51,7 +51,9 @@ const API = getApiBaseUrl().replace(/\/+$/, '');
 let machines = [];
 let connected = false;
 
-const issue = async (buttonName = /^Get my connect command/, { queue = true } = {}) => {
+// With no computer on file, the form waits behind a link (F826). A list that
+// couldn't be read shows the form at once: `listRead: false`.
+const issue = async (buttonName = /^Get my connect command/, { queue = true, listRead = true } = {}) => {
   if (queue) {
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } })
@@ -63,6 +65,7 @@ const issue = async (buttonName = /^Get my connect command/, { queue = true } = 
     </AuthContext.Provider>,
   );
   fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+  if (listRead && machines.length === 0) fireEvent.click(await screen.findByTestId('byo-single-command'));
   const install = await screen.findByRole('button', { name: buttonName });
   await waitFor(() => expect(install).toBeEnabled());
   fireEvent.click(install);
@@ -156,7 +159,7 @@ describe('Keep an agent running on this computer', () => {
     setUserAgent(MAC);
     const listOk = axios.get.getMockImplementation();
     axios.get.mockImplementation((url) => (url === '/api/machines' ? Promise.reject(new Error('offline')) : listOk(url)));
-    await issue();
+    await issue(undefined, { listRead: false });
     await goGreen();
     expect(screen.queryByTestId('byo-keep-running')).toBeNull();
   });
@@ -285,6 +288,7 @@ describe('Keep an agent running on this computer', () => {
       </AuthContext.Provider>,
     );
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(machineReads).toBe(1));
     fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
     await waitFor(() => expect(machineReads).toBe(2));
@@ -368,6 +372,7 @@ describe('Keep an agent running on this computer', () => {
       </AuthContext.Provider>,
     );
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     await waitFor(() => expect(machineReads).toBe(1));
     await act(async () => {
       fireEvent.click(within(screen.getByTestId('byo-add-computer')).getByRole('button', { name: 'Copy' }));

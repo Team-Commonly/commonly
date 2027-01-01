@@ -34,7 +34,7 @@ import { keepsInstanceKeys } from '../utils/machineInstanceKeys';
 import V2FeaturePage from './V2FeaturePage';
 import V2Avatar from './V2Avatar';
 import V2Hint from './V2Hint';
-import { useV2Api } from '../hooks/useV2Api';
+import { useV2Api, type V2ApiClient } from '../hooks/useV2Api';
 import { useAuth } from '../../context/AuthContext';
 import { isDefaultWorkspaceName } from '../utils/defaultWorkspacePod';
 import { buildAgentUsername } from '../utils/threadAgentIdentity';
@@ -263,6 +263,21 @@ type MachineRow = {
   unsandboxedOptIn?: boolean | null;
   // F641: why an operator revoked its key, as a stable code, while no live key replaced it.
   revokedReason?: string;
+};
+// What the page asks for when it opens (F826). Each answer is read later: calling
+// it gives the value or throws the request's error, so a failure that hasn't
+// been read yet isn't an unhandled one.
+type Answer<T> = Promise<() => T>;
+const answerOf = <T,>(request: Promise<T>): Answer<T> => request.then(
+  (value) => () => value,
+  (error) => () => { throw error; },
+);
+type PageReads = {
+  pods: Answer<V2Pod[]>;
+  hosting: Answer<HostedAvailability>;
+  machines: Answer<{ machines?: MachineRow[] }>;
+  // The machine list's write count when it was asked for.
+  machineWritesBefore: number;
 };
 const MACHINE_STATUS_POLL_MS = 4000;
 const HARNESS_RECHECK_MS = 10_000;
@@ -735,7 +750,10 @@ const V2AgentBYO: React.FC = () => {
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
-  // F826: the person asked for the one-agent command instead of adding a computer.
+  // True once the computers request has answered, successfully or not.
+  const [machinesAnswered, setMachinesAnswered] = useState(false);
+  // F826: the person asked for the one-agent command instead of adding a
+  // computer, or has its form on screen already.
   const [singleAgentOpen, setSingleAgentOpen] = useState(false);
   // The computer that connected while this page was open and moved it on.
   const [arrivedMachineId, setArrivedMachineId] = useState<string | null>(null);
@@ -858,7 +876,11 @@ const V2AgentBYO: React.FC = () => {
   // list counts only once it was read: a failed read keeps the form.
   const computerFirst = mode === 'byo' && plainArrival && machinesRead && machines.length === 0 && !singleAgentOpen;
   // A ?mode=own link opens on Bring your own before the computers are read.
-  const checkingComputers = mode === 'byo' && plainArrival && !machinesRead && !choicesKnown;
+  const checkingComputers = mode === 'byo' && plainArrival && !machinesRead && !machinesAnswered;
+  // A form someone is filling in stays: a later read that finds no computer
+  // (theirs was removed, or the first read failed) doesn't take it away.
+  const formShown = mode === 'byo' && !checkingComputers && !computerFirst;
+  useEffect(() => { if (formShown) setSingleAgentOpen(true); }, [formShown]);
   // Shown from first paint for a hosted link (no flash of the full page while
   // availability loads); the act stays disabled until the instance says it can
   // host, and an instance that cannot falls back to the full page.
@@ -1389,18 +1411,33 @@ const V2AgentBYO: React.FC = () => {
     return () => { cancelled = true; clearInterval(timer); };
   }, [api, hosted]);
 
+  // The pod the effect below picked itself, with the answers it was reading.
+  const ownPickRef = useRef<{ podId: string; uid?: string; api: V2ApiClient; reads: PageReads } | null>(null);
+
   // Load the user's pods so they can pick which one to install into.
   // We only show pods they're a member of — install requires membership
-  // per the backend's `userHasPodAccess` check. Hosting availability is
-  // fetched AFTER pods in the same effect, deliberately: the request order
-  // at mount is part of this page's test contract (order-based mocks), and
-  // the picker matters more than the mode cards if only one can load.
+  // per the backend's `userHasPodAccess` check. Pods, hosting and computers are
+  // asked for together, since none needs another's answer, and read in that
+  // order: the pods go out first, which order-based mocks in this page's tests
+  // rely on.
   useEffect(() => {
     let cancelled = false;
     setMachinesCurrent(false);
+    const uid = currentUser?._id;
+    const picked = ownPickRef.current;
+    ownPickRef.current = null;
+    const reads = picked && picked.podId === podId && picked.uid === uid && picked.api === api ? picked.reads : {
+      pods: answerOf(api.get<V2Pod[]>('/api/pods')),
+      // This request also records the person's first visit to this page on
+      // the server (User.onboarding.byoOpenedAt, and byoOpenedOs from ?os).
+      // Keep it on page load.
+      hosting: answerOf(api.get<HostedAvailability>(`/api/hosted/availability?os=${openedOs()}`)),
+      machines: answerOf(api.get<{ machines?: MachineRow[] }>('/api/machines')),
+      machineWritesBefore: machinesWriteSeqRef.current,
+    };
     (async () => {
       try {
-        const data = await api.get<V2Pod[]>('/api/pods');
+        const data = (await reads.pods)();
         if (cancelled) return;
         const list = Array.isArray(data) ? data : [];
         const installablePods = list.filter((p) => (
@@ -1429,7 +1466,6 @@ const V2AgentBYO: React.FC = () => {
           // (it can be renamed). V2Layout records visits when a pod opens; a
           // stale visit to a public pod cannot select it because the list
           // above already excludes publicRead pods.
-          const uid = currentUser?._id;
           const owned = uid
             ? installablePods.filter((p) => p.createdBy?._id && String(p.createdBy._id) === String(uid))
             : [];
@@ -1439,16 +1475,18 @@ const V2AgentBYO: React.FC = () => {
           const recent = installablePods
             .filter((p) => visits[p._id] > 0)
             .sort((a, b) => visits[b._id] - visits[a._id])[0];
-          setPodId((own || recent || installablePods[0])._id);
+          const pick = (own || recent || installablePods[0])._id;
+          // The pick runs this effect again; that run goes on from here, with
+          // these answers (F826).
+          ownPickRef.current = { podId: pick, uid, api, reads };
+          setPodId(pick);
+          return;
         }
       } catch {
         // Defensive: keep the form usable; user will see the error on submit.
       }
       try {
-        // This request also records the person's first visit to this page on
-        // the server (User.onboarding.byoOpenedAt, and byoOpenedOs from ?os).
-        // Keep it on page load.
-        const availability = await api.get<HostedAvailability>(`/api/hosted/availability?os=${openedOs()}`);
+        const availability = (await reads.hosting)();
         if (cancelled) return;
         if (availability && typeof availability.configured === 'boolean') {
           // Sets no mode. This effect re-runs on every pod change (podId is a
@@ -1463,18 +1501,22 @@ const V2AgentBYO: React.FC = () => {
       }
       // Third by design — the mode cards degrade gracefully without it.
       try {
-        const writesBefore = machinesWriteSeqRef.current;
-        const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
+        const machineList = (await reads.machines)();
         if (cancelled) return;
+        // Only a list says which computers there are. An answer without one is
+        // a failed read, never "no computer", which would change what the page
+        // leads with (F826).
+        if (!Array.isArray(machineList?.machines)) throw new Error('no list of computers');
         machinesReadRef.current = true;
         setMachinesRead(true);
         setMachinesCurrent(true);
-        if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
+        setMachinesAnswered(true);
+        if (machineList.machines.length > 0) {
           machinesWriteSeqRef.current += 1;
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
-        } else if (Array.isArray(machineList?.machines) && machinesRef.current.length > 0
-          && machinesWriteSeqRef.current === writesBefore) {
+        } else if (machinesRef.current.length > 0
+          && machinesWriteSeqRef.current === reads.machineWritesBefore) {
           // F642: a computer removed while the page was open goes from the
           // list. An empty answer is the list now, unless the setup watch
           // wrote a newer one while this read was out.
@@ -1484,6 +1526,7 @@ const V2AgentBYO: React.FC = () => {
         }
       } catch {
         // No daemon machines — the "on my computer" card simply doesn't show.
+        if (!cancelled) setMachinesAnswered(true);
       }
       // Fourth, and once: the page works on the two-harness fallback until
       // the full list arrives.
@@ -2579,8 +2622,7 @@ const V2AgentBYO: React.FC = () => {
     <p className={className} data-testid={testId}>
       <Trans
         i18nKey="agentByo.addComputer.remove"
-        values={{ command: daemonUninstallCommandFor(addComputerOs === 'windows' ? 'windows' : 'unix') }}
-        components={{ cmd: <code /> }}
+        components={{ cmd: <code>{daemonUninstallCommandFor(addComputerOs === 'windows' ? 'windows' : 'unix')}</code> }}
       />
     </p>
   );
@@ -2697,17 +2739,23 @@ const V2AgentBYO: React.FC = () => {
     <div className="v2-byo__stopped v2-byo__tool-stop" data-testid="byo-tool-stop" role="status">
       <div>
         {toolStop.length > 1 && <p>{t('agentByo.machine.toolStop.neither', { machine: selectedMachineName })}</p>}
-        {toolStop.map(({ id, lacks }) => (
-          <p key={id}>
-            <Trans
-              i18nKey={`agentByo.machine.toolStop.${toolStop.length > 1 ? 'step' : lacks === 'install' ? 'missing' : 'signedOut'}`}
-              values={{
-                machine: selectedMachineName, tool: harnessLabel(harnessCatalog, id), ...toolSetupCommands(id, selectedMachine?.platform),
-              }}
-              components={{ cmd: <code /> }}
-            />
-          </p>
-        ))}
+        {toolStop.map(({ id, lacks }) => {
+          const { install, signIn } = toolSetupCommands(id, selectedMachine?.platform);
+          const parts = {
+            machine: <>{selectedMachineName}</>,
+            tool: <>{harnessLabel(harnessCatalog, id)}</>,
+            install: <code>{install}</code>,
+            signIn: <code>{signIn}</code>,
+          };
+          if (toolStop.length > 1) return <p key={id}><Trans i18nKey="agentByo.machine.toolStop.step" components={parts} /></p>;
+          return (
+            <p key={id}>
+              {lacks === 'install'
+                ? <Trans i18nKey="agentByo.machine.toolStop.missing" components={parts} />
+                : <Trans i18nKey="agentByo.machine.toolStop.signedOut" components={parts} />}
+            </p>
+          );
+        })}
         <p>{t(toolStop[0].lacks === 'install' ? 'agentByo.machine.toolStop.rechecksInstall' : 'agentByo.machine.toolStop.rechecks')}</p>
         {toolStop[0].lacks === 'signIn' && (
           <p>

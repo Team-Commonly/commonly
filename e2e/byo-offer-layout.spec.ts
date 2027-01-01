@@ -26,6 +26,8 @@ for (const width of [1440, 390]) {
     // The form reserves nothing: only a result can show the bar.
     expect(await page.locator('.v2-byo__layout').evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(40);
     await page.getByTestId('byo-mode-byo').click();
+    // No computer yet, so the page asks for one first (F826); this is the way past it.
+    await page.getByTestId('byo-single-command').click();
     await page.getByRole('button', { name: 'Get my connect command', exact: true }).click();
     const result = page.locator('.v2-byo__result');
     await expect(result).toBeVisible();

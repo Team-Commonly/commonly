@@ -57,6 +57,8 @@ const issue = async () => {
     </AuthContext.Provider>,
   );
   fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+  // With no computer on file, the form waits behind this link (F826).
+  fireEvent.click(await screen.findByTestId('byo-single-command'));
   const install = await screen.findByRole('button', { name: /^Get my connect command/ });
   await waitFor(() => expect(install).toBeEnabled());
   fireEvent.click(install);
@@ -128,6 +130,7 @@ describe('Windows check line before the paste', () => {
       </AuthContext.Provider>,
     );
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    fireEvent.click(await screen.findByTestId('byo-single-command'));
     const install = await screen.findByRole('button', { name: /^获取/ });
     await waitFor(() => expect(install).toBeEnabled());
     fireEvent.click(install);

@@ -182,8 +182,8 @@ describe('BYO on-my-computer mode', () => {
     await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/machines', expect.anything()));
     await waitFor(() => expect(screen.getByTestId('byo-more-ways')).toHaveAttribute('open'));
     const block = screen.getByTestId('byo-add-computer');
-    expect(block.querySelector('code')).toHaveTextContent(/daemon setup/);
-    expect(block.querySelector('code')).toBeVisible();
+    expect(block.querySelector('.v2-byo__add-computer-row code')).toHaveTextContent(/daemon setup/);
+    expect(block.querySelector('.v2-byo__add-computer-row code')).toBeVisible();
   });
 
   // F667: the fold opens BECAUSE of the revoked computer, so its line is that
@@ -201,7 +201,7 @@ describe('BYO on-my-computer mode', () => {
       mockGet({ machines });
       renderPage();
       await waitFor(() => expect(screen.getByTestId('byo-more-ways')).toHaveAttribute('open'));
-      return screen.getByTestId('byo-add-computer').querySelector('code').textContent;
+      return screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code').textContent;
     };
 
     test('a revoked Windows computer that opted out, on a Windows browser: no --unsandboxed', async () => {
@@ -253,10 +253,10 @@ describe('BYO on-my-computer mode', () => {
       const line = await shownLine([machineRow, revokedRow({ platform: 'win32', unsandboxedOptIn: true })]);
       expect(line).toMatch(/--unsandboxed$/);
       fireEvent.click(screen.getByTestId('byo-add-computer-os-mac'));
-      expect(screen.getByTestId('byo-add-computer').querySelector('code').textContent)
+      expect(screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code').textContent)
         .toMatch(/^npx -y @commonlyai\/cli@latest daemon setup --instance \S+$/);
       fireEvent.click(screen.getByTestId('byo-add-computer-os-windows'));
-      expect(screen.getByTestId('byo-add-computer').querySelector('code').textContent)
+      expect(screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code').textContent)
         .toMatch(/^npx\.cmd -y @commonlyai\/cli@latest daemon setup --instance \S+$/);
     });
 
@@ -264,8 +264,8 @@ describe('BYO on-my-computer mode', () => {
       asWindowsBrowser();
       mockGet({ machines: [] });
       renderPage();
-      await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/machines', expect.anything()));
-      const line = screen.getByTestId('byo-add-computer').querySelector('code').textContent;
+      await screen.findByTestId('byo-single-command');
+      const line = screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code').textContent;
       expect(line).toMatch(/^npx\.cmd -y @commonlyai\/cli@latest daemon setup --instance \S+ --unsandboxed$/);
     });
   });
@@ -485,8 +485,10 @@ describe('BYO on-my-computer mode', () => {
     await waitFor(() => expect(machineReads).toBe(before + 1));
 
     await waitFor(() => expect(screen.queryByTestId('byo-machine-select')).not.toBeInTheDocument());
-    expect(screen.getByRole('button', { name: /^Get my connect command/ })).toBeInTheDocument();
+    // No computer left: adding one leads, and the form is behind the link (F826).
     expect(screen.getByTestId('byo-add-computer')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('byo-single-command'));
+    expect(screen.getByRole('button', { name: 'Get my connect command' })).toBeInTheDocument();
   });
 
   // "Install anyway" while a name lookup is out: the click is refused before
@@ -650,9 +652,13 @@ describe('BYO on-my-computer mode', () => {
     jest.useFakeTimers();
     try {
       fireEvent.change(screen.getByTestId('byo-adapter-select'), { target: { value: 'codex' } });
-      expect(screen.getByTestId('byo-harness-detail')).toHaveTextContent(
-        'The daemon on Sam’s MacBook couldn’t run “codex --version” with the PATH it starts with. Install Codex there, or put it on that PATH.',
-      );
+      // F826: an online computer without the tool gets the commands that install
+      // it there, and the agent isn't added before it's found.
+      const stop = screen.getByTestId('byo-tool-stop');
+      expect(stop).toHaveTextContent('Codex isn’t installed on Sam’s MacBook');
+      expect(stop).toHaveTextContent('If it’s already installed, put it on the PATH the daemon starts with.');
+      expect(screen.queryByTestId('byo-harness-detail')).toBeNull();
+      expect(screen.getByText('Add to this computer')).toBeDisabled();
       const reads = () => axios.get.mock.calls.filter(([url]) => url === '/api/machines').length;
       const before = reads();
       mockGet({ catalog: CATALOG, machines: [{ ...missing, runtimeInventory: [missing.runtimeInventory[0],
@@ -660,6 +666,8 @@ describe('BYO on-my-computer mode', () => {
       await act(async () => { jest.advanceTimersByTime(10_000); });
       expect(reads()).toBe(before + 1);
       expect(screen.queryByTestId('byo-harness-detail')).toBeNull();
+      expect(screen.queryByTestId('byo-tool-stop')).toBeNull();
+      expect(screen.getByText('Add to this computer')).toBeEnabled();
       expect(screen.getByTestId('byo-adapter-select')).toHaveTextContent('Codex · Installed · 0.162.1');
       // Found: no more rechecks.
       await act(async () => { jest.advanceTimersByTime(30_000); });
@@ -941,6 +949,8 @@ describe('BYO on-my-computer mode', () => {
 // F458 (F454 walk step 9): a placement whose harness is signed out read
 // "Running … say hi" and looked healthy. It now says what's missing, and
 // keeps reading the computer until a sign-in clears it.
+// F826: a signed-out tool is named before the agent is added, and the agent can
+// still be added, since it may get its own API key.
 describe('a signed-out harness on the placed computer', () => {
   // CodeRabbit on #3992: auto-detect names no harness, so the check has to use
   // the one the daemon picks (Claude Code when installed, else Codex).
@@ -952,10 +962,11 @@ describe('a signed-out harness on the placed computer', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-machine'));
-    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    await waitFor(() => expect(screen.getByText('Add it anyway')).toBeEnabled());
+    expect(screen.getByText('Add to this computer')).toBeDisabled();
     jest.useFakeTimers();
     try {
-      fireEvent.click(screen.getByText('Add to this computer'));
+      fireEvent.click(screen.getByText('Add it anyway'));
       await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
       const { agentName } = axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1];
       const seat = { agentName, instanceId: 'default', state: 'running' };
@@ -981,10 +992,11 @@ describe('a signed-out harness on the placed computer', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-machine'));
-    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    await waitFor(() => expect(screen.getByText('Add it anyway')).toBeEnabled());
+    expect(screen.getByText('Add to this computer')).toBeDisabled();
     jest.useFakeTimers();
     try {
-      fireEvent.click(screen.getByText('Add to this computer'));
+      fireEvent.click(screen.getByText('Add it anyway'));
       await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
       const { agentName } = axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1];
       const seat = { agentName, instanceId: 'default', state: 'running', adapter: 'codex' };
@@ -1003,10 +1015,11 @@ describe('a signed-out harness on the placed computer', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-machine'));
-    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    await waitFor(() => expect(screen.getByText('Add it anyway')).toBeEnabled());
+    expect(screen.getByText('Add to this computer')).toBeDisabled();
     jest.useFakeTimers();
     try {
-      fireEvent.click(screen.getByText('Add to this computer'));
+      fireEvent.click(screen.getByText('Add it anyway'));
       await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
       const { agentName } = axios.post.mock.calls.filter(([u]) => u === '/api/agent-binding/request').at(-1)[1];
       const seat = { agentName, instanceId: 'default', state: 'running', adapter: 'codex' };
@@ -1028,11 +1041,12 @@ describe('a signed-out harness on the placed computer', () => {
     await waitFor(() => expect(screen.getByTestId('byo-adapter-select').querySelectorAll('option').length).toBeGreaterThan(2));
     fireEvent.change(screen.getByTestId('byo-adapter-select'), { target: { value: 'claude' } });
     expect(screen.getByTestId('byo-adapter-select')).toHaveTextContent('Claude Code · Installed · not signed in');
-    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    await waitFor(() => expect(screen.getByText('Add it anyway')).toBeEnabled());
+    expect(screen.getByText('Add to this computer')).toBeDisabled();
     // Fake before the click, so the placement watch runs on these timers.
     jest.useFakeTimers();
     try {
-      fireEvent.click(screen.getByText('Add to this computer'));
+      fireEvent.click(screen.getByText('Add it anyway'));
       await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
       const { agentName } = axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1];
       const seat = { agentName, instanceId: 'default', state: 'running' };

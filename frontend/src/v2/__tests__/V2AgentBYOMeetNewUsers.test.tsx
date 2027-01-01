@@ -86,7 +86,11 @@ const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
 const LINUX = 'Mozilla/5.0 (X11; Linux x86_64)';
 const CONNECT_CODE = `cmc_${'A'.repeat(22)}`;
 
-const installButton = () => screen.findByRole('button', { name: /^(Get my connect command|获取)/ });
+// No computer on file here, so the form waits behind a link until it's opened (F826).
+const installButton = async () => {
+  if (!screen.queryByTestId('byo-runner')) fireEvent.click(await screen.findByTestId('byo-single-command'));
+  return screen.findByRole('button', { name: /^(Get my connect command|获取)/ });
+};
 const issue = async () => {
   axios.post
     .mockResolvedValueOnce({ data: { ok: true } })
