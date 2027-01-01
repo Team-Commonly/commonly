@@ -14,8 +14,9 @@
  *   3. The pinned Codex on the agents volume.
  *   3b. The start check reads the tools the guest's Codex offers each of a few
  *      models, by a dry turn of its own through msb, before the seat's VM or
- *      HOME: each read must succeed (a seat whose read fails is refused every
- *      turn), and the smoke's own model must pass. The tools are logged.
+ *      HOME: each read must succeed and every model must pass (a seat whose
+ *      read fails or whose model doesn't pass is refused every turn). The
+ *      tools are logged.
  *   4a. A junction planted in a seat HOME is refused before anything runs, and
  *      the folder it points to is untouched.
  *   4. A Codex turn: its start check runs one dry turn and passes, then the
@@ -52,8 +53,8 @@ const {
 } = await import('../src/lib/adapters/codex-tool-probe.js');
 
 // Step 3b's models: this smoke's own, one with tools Codex offers at the top
-// level, and one with tools nested under exec.
-const TOOL_CHECK_MODELS = ['spike-model', 'gpt-5.5', 'gpt-6.1-sol'];
+// level, one with tools nested under exec, and the one this Codex starts on.
+const TOOL_CHECK_MODELS = ['spike-model', 'gpt-5.5', 'gpt-6.1-sol', 'gpt-6.2-sol'];
 
 const FAKE_UPSTREAM_KEY = 'sk-test-fake-ci-upstream-key-0001';
 const FAKE_SEAT_TOKEN = 'cm_agent_test_fake_ci_seat_token';
@@ -327,7 +328,7 @@ const runSmoke = async (root) => {
       }
       if (seen.msb.length !== 1 || seen.msb[0] !== msb) fail(`${model}: the dry turn was not one msb run: ${JSON.stringify(seen.msb)}`);
       if (existsSync(seatHome)) fail(`${model}: the seat's HOME was made before its check finished`);
-      if (model === 'spike-model' && seen.refused) fail('the model every later step runs on was refused');
+      if (seen.refused) fail(`${model}: refused for ${JSON.stringify(seen.refused)} (a seat on this model would be refused on every turn)`);
     }
     // Step 4 reads again, so its check runs a dry turn of its own.
     forgetOfferedTools();

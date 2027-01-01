@@ -7,15 +7,16 @@
 import {
   afterEach, beforeEach, describe, expect, jest, test,
 } from '@jest/globals';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import {
-  mkdtemp, readFile, readdir, rm, stat, writeFile,
+  mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile,
 } from 'fs/promises';
 import http from 'http';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { Readable } from 'stream';
 import {
+  MEASURED_CODEX_VERSIONS,
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
   TOOL_CHECK_KEY,
@@ -33,13 +34,14 @@ import {
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
 import { redactProviderMaterial } from '../src/lib/provider-proxy.js';
+import { NPM } from '../src/lib/cli-hint.js';
 
 // The stub's own MCP tool, as Codex names it on each model.
 const STUB_TOOL_FLAT = 'mcp__commonly__commonly_tool_probe';
 const fn = (name) => ({ type: 'function', name });
 
 const GPT55 = [
-  ...['apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin', 'tool_search',
+  ...['apply_patch', 'exec_command', 'view_image', 'write_stdin', 'tool_search',
     'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(fn),
 ];
 
@@ -753,7 +755,88 @@ describe('publicCodexToolsError', () => {
   test('names several tools', () => {
     const error = publicCodexToolsError({ version: '0.170.0', model: null, tools: ['a', 'b'] });
     expect(error.message).toContain('Codex 0.170.0 offers tools this seat has not been checked with: a, b.');
-    expect(error.message).toContain('update the Commonly CLI');
+    expect(error.message).toContain('Updating the Commonly CLI helps only if');
+  });
+
+  const works = MEASURED_CODEX_VERSIONS.at(-1);
+
+  test.each([['older', '0.170.0'], ['newer', '0.190.0'], ['newer alpha', '0.190.0-alpha.2']])(
+    'on an %s version that was not measured, it names the newest one that was', (_label, version) => {
+      const error = publicCodexToolsError({ version, model: null, tools: ['a'] });
+      expect(error.workingVersion).toBe(works);
+      expect(error.message).toContain(`Install Codex ${works}`);
+      expect(error.message).toContain(`${NPM} install -g @openai/codex@${works}`);
+      expect(error.message).toContain(`checked with Codex ${version}.`);
+    },
+  );
+
+  test.each(MEASURED_CODEX_VERSIONS)('on %s, which was measured, it names the model instead', (version) => {
+    const error = publicCodexToolsError({ version, model: 'gpt-9', tools: ['a'] });
+    expect(error.workingVersion).toBeUndefined();
+    expect(error.message).toContain('Give the agent a model whose tools were measured');
+    expect(error.message).not.toContain('@openai/codex');
+  });
+
+  // Public seats on native Windows run the microVM's Codex.
+  (process.platform === 'win32' ? describe.skip : describe)('names the codex the seat starts, and what replaces that one', () => {
+    let root;
+    beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), 'commonly-codex-hint-'))); });
+    afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+    // `codex` in `<root>/<dir>`, a link to `target` when one is given.
+    const put = async (dir, target) => {
+      const link = join(root, dir, 'codex');
+      const file = target ? join(root, target) : link;
+      await Promise.all([dirname(link), dirname(file)].map((folder) => mkdir(folder, { recursive: true })));
+      await writeFile(file, '#!/bin/sh\n', { mode: 0o755 });
+      if (target) await symlink(file, link);
+      return link;
+    };
+    const refusal = (dirs, platform = 'darwin') => publicCodexToolsError({
+      version: '0.190.0', model: null, tools: ['a'], path: dirs.map((dir) => join(root, dir)).join(':'), platform,
+    }).message;
+    const npm = `${NPM} install -g @openai/codex@${works}`;
+    const installers = '.codex/packages/standalone/releases/0.190.0-aarch64-apple-darwin/bin/codex';
+
+    test('an npm copy is replaced under its own prefix', async () => {
+      const codex = await put('node/bin', 'node/lib/node_modules/@openai/codex/bin/codex.js');
+      expect(refusal(['node/bin'])).toContain(`This agent starts ${codex}. Replace it with Codex ${works}, `
+        + `the newest version this Commonly CLI was checked with (${npm} --prefix '${join(root, 'node')}'), then start the agent again.`);
+    });
+
+    test('that prefix reaches npm whole, with a space and a quote in it', async () => {
+      await put("it's node/bin", "it's node/lib/node_modules/@openai/codex/bin/codex.js");
+      const command = /\((npm install .*)\), then start/.exec(refusal(["it's node/bin"]).replaceAll(NPM, 'npm'))[1];
+      const { stdout } = spawnSync('/bin/sh', ['-c', `npm() { for a; do echo "$a"; done; }; ${command}`], { encoding: 'utf8' });
+      expect(stdout.split('\n').slice(-3)).toEqual(['--prefix', join(root, "it's node"), '']);
+    });
+
+    test('a copy from OpenAI\'s installer is replaced by that installer, with an npm copy behind it', async () => {
+      const codex = await put('.local/bin', installers);
+      await put('node/bin', 'node/lib/node_modules/@openai/codex/bin/codex.js');
+      const message = refusal(['.local/bin', 'node/bin']);
+      expect(message).toContain(`This agent starts ${codex}. Replace it with Codex ${works}, `);
+      expect(message).toContain(`(curl -fsSL https://chatgpt.com/codex/install.sh | sh -s -- --release ${works})`);
+      expect(message).not.toContain(NPM);
+    });
+
+    test.each([
+      ['from OpenAI\'s installer on Linux, whose sandbox can\'t run it', installers, 'linux'],
+      ['from Homebrew', 'homebrew/Caskroom/codex/0.190.0/codex-aarch64-apple-darwin', 'darwin'],
+      ['of its own', null, 'darwin'],
+    ])('a copy %s makes way for npm\'s', async (_label, target, platform) => {
+      const codex = await put('bin', target);
+      expect(refusal(['bin'], platform)).toContain(`This agent starts ${codex}. Remove that copy `
+        + `(from Homebrew: brew uninstall --cask codex) and install Codex ${works}, `
+        + `the newest version this Commonly CLI was checked with (${npm}), then start the agent again.`);
+    });
+
+    test('the start check passes on the PATH the seat\'s turn runs with', async () => {
+      const codex = await put('bin');
+      await expect(checkOfferedTools({
+        version: '0.190.0', model: null, runTurn: async () => {}, read: async () => ['web_fetch'], path: join(root, 'bin'),
+      })).rejects.toThrow(`This agent starts ${codex}.`);
+    });
   });
 });
 

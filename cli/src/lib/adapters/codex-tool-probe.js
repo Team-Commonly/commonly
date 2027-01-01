@@ -28,14 +28,21 @@
 // A changed catalog changes the cache key, so it is read again (F791).
 
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import http from 'node:http';
 import {
   mkdtemp, mkdir, readFile, rm, writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NPM } from '../cli-hint.js';
+import { resolveOnPath } from '../resolve-on-path.js';
 
-// Every built-in tool a public seat was offered, measured on codex-cli 0.162.1
+// The Codex versions the set below was measured on, oldest first. A refusal on
+// any other version names the newest of these, since it is known to work.
+export const MEASURED_CODEX_VERSIONS = Object.freeze(['0.159.3', '0.162.1', '0.180.0']);
+
+// Every built-in tool a public seat was offered, measured on those versions
 // through this adapter's public flags, with an MCP server, for gpt-5.5, gpt-5.6
 // and gpt-6 models (adapters.codex.public-tools.test.mjs). gpt-6 models nest
 // some tools under `exec`; those are read by running `exec` once in the dry
@@ -44,7 +51,7 @@ import { join } from 'node:path';
 // seat's MCP tools; the MCP resource tools read what its MCP servers publish.
 export const MEASURED_PUBLIC_CODEX_TOOLS = Object.freeze([
   // gpt-5.5 and gpt-5.6
-  'apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin',
+  'apply_patch', 'exec_command', 'view_image', 'write_stdin',
   // with an MCP server: every model, nested under exec on gpt-6; tool_search on gpt-5.5
   'list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource', 'tool_search',
   // gpt-6, top level
@@ -53,6 +60,12 @@ export const MEASURED_PUBLIC_CODEX_TOOLS = Object.freeze([
   'collaboration.wait_agent', 'exec', 'request_user_input_async', 'wait',
   // gpt-6, nested under exec
   'clock__curr_time',
+  // gpt-6.2 and later. The model's own catalog entry brings it, so no setting
+  // turns it off. It writes the message to Codex's own output and returns at
+  // once: no file but Codex's record of the turn, no connection, no other
+  // session. A seat posts a turn's last message, so a message sent this way is
+  // the answer if nothing follows it, and otherwise nobody sees it.
+  'send_message_to_user_async',
 ]);
 
 export const PUBLIC_CODEX_TOOLS_CODE = 'public_codex_tools';
@@ -417,9 +430,38 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
   return [...new Set(names)].filter((name) => !known.has(name));
 };
 
+// Where npm and OpenAI's own installer keep the Codex their `codex` links to.
+const FROM_NPM = /^(.+)\/lib\/node_modules\/@openai\/codex\//;
+const FROM_INSTALLER = /\/packages\/standalone\/releases\//;
+
+// How to get `version` where a seat with this PATH starts Codex from. It starts
+// the first `codex` there, so a copy installed another way can land behind that
+// one and change nothing: the file is named, with the command that replaces it.
+const installCodexHint = (version, path, platform) => {
+  const which = `Codex ${version}, the newest version this Commonly CLI was checked with`;
+  const npm = `${NPM} install -g @openai/codex@${version}`;
+  const file = resolveOnPath('codex', path);
+  if (!file) return `Install ${which} (${npm})`;
+  let real = file;
+  try { real = realpathSync(file); } catch { /* gone since: named as found */ }
+  const starts = `This agent starts ${file}.`;
+  const prefix = FROM_NPM.exec(real)?.[1];
+  // That copy's own prefix, whichever npm runs the command.
+  if (prefix) return `${starts} Replace it with ${which} (${npm} --prefix '${prefix.replaceAll("'", "'\\''")}')`;
+  // On a Mac only: a Linux sandbox can't run that installer's copy (F832).
+  if (platform === 'darwin' && FROM_INSTALLER.test(real)) {
+    return `${starts} Replace it with ${which} (curl -fsSL https://chatgpt.com/codex/install.sh | sh -s -- --release ${version})`;
+  }
+  return `${starts} Remove that copy (from Homebrew: brew uninstall --cask codex) and install ${which} (${npm})`;
+};
+
+/** `path` is the PATH the seat's turn finds `codex` on. */
 export const publicCodexToolsError = ({
-  version, model, tools, catalog = false, guest = false,
+  version, model, tools, catalog = false, guest = false, path, platform = process.platform,
 }) => {
+  // On a version that was measured the tool comes with the model, so another
+  // Codex wouldn't help. On any other, the newest measured one is named.
+  const works = guest || MEASURED_CODEX_VERSIONS.includes(version) ? null : MEASURED_CODEX_VERSIONS.at(-1);
   const error = new Error('public seat refused this turn: '
     + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
     + `Codex ${version} offers ${model ? `${model} ` : ''}`
@@ -429,14 +471,17 @@ export const publicCodexToolsError = ({
       // The microVM runs the Codex this CLI pins, so only a CLI update changes it.
       ? 'The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI, or give the agent '
         + 'a model whose tools were measured, then start it again.'
-      : catalog
-        // The tool may come from the catalog or from Codex itself.
-        ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
-          + 'then start it again.'
-        : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
-          + 'then start the agent again.'));
+      : works
+        ? `${installCodexHint(works, path, platform)}, then start the agent again. `
+          + `Updating the Commonly CLI helps only if the new one was checked with Codex ${version}.`
+        : catalog
+          // The tool may come from the catalog or from Codex itself.
+          ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+            + 'then start it again.'
+          : 'Give the agent a model whose tools were measured, or update the Commonly CLI, then start it again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
   error.unmeasuredTools = tools;
+  if (works) error.workingVersion = works;
   return error;
 };
 
@@ -485,7 +530,7 @@ export const checkOfferedTools = async ({
   const tools = unmeasuredTools(await untilAborted(names, signal), measured);
   if (tools.length > 0) {
     throw publicCodexToolsError({
-      version, model, tools, catalog: Boolean(catalog), guest,
+      version, model, tools, catalog: Boolean(catalog), guest, path,
     });
   }
 };

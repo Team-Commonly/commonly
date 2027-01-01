@@ -331,9 +331,9 @@ instead of failing to resume it on every turn.
   refuse writes. A second smoke, `cli/scripts/windows-microvm-codex-smoke.mjs`,
   runs one public Codex turn through the codex adapter's own spawn. The model
   is a stub on the runner, behind the CLI's real provider proxy, holding a fake
-  key. It first runs the start check of offered tools for three models, each
+  key. It first runs the start check of offered tools for four models, each
   stopped once its check is done. Each read must succeed as one msb run before
-  the seat's HOME exists, and the smoke's own model must pass; the tools each
+  the seat's HOME exists, and every model must pass; the tools each
   model is offered are logged. It then plants a junction at a seat HOME's
   `codex-home` and expects a refusal with the target untouched. Then it checks
   that the turn's own check ran one dry turn, that Codex answers, that the
