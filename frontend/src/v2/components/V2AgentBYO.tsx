@@ -1081,7 +1081,7 @@ const V2AgentBYO: React.FC = () => {
     // F706: the agent moved here from the window it listened in.
     moved?: boolean;
   } | null>(null);
-  const [placedState, setPlacedState] = useState<'waiting' | 'running' | 'slow'>('waiting');
+  const [placedState, setPlacedState] = useState<'waiting' | 'running' | 'stopped' | 'slow'>('waiting');
   // F458: running, but its harness reported signed out, so it can't answer yet:
   // that harness's id, or '' while it can.
   const [placedSignedOut, setPlacedSignedOut] = useState('');
@@ -1331,6 +1331,9 @@ const V2AgentBYO: React.FC = () => {
     if (!placed) return undefined;
     let cancelled = false;
     let ticks = 0;
+    // Once it has stopped, the daemon keeps starting it, at most a minute apart.
+    let hasStopped = false;
+    let runningReads = 0;
     setPlacedState('waiting');
     setPlacedSignedOut('');
     setPlacedNeedsKey(false);
@@ -1351,8 +1354,17 @@ const V2AgentBYO: React.FC = () => {
         // So a move never says to close the window it listened in. That
         // window stops itself once the seat serves, and says when to close it
         // (CodeRabbit on #4472).
+        if (seat?.state === 'crashed' && machine?.status === 'online') {
+          // Only the log on that computer says why. Keep reading: once that's
+          // fixed, the next start holds.
+          hasStopped = true;
+          runningReads = 0;
+          setPlacedState('stopped');
+          return;
+        }
         if (seat?.state === 'running' && machine?.status === 'online') {
           setPlacedState('running');
+          runningReads += 1;
           // The daemon rechecks a signed-out harness within a heartbeat or
           // two, so keep reading until it says signed in.
           // F706: the seat names the harness it runs. A moved agent keeps the
@@ -1368,7 +1380,8 @@ const V2AgentBYO: React.FC = () => {
           }
           const signedOut = Boolean(harness) && harnessSignedOut(machine?.runtimeInventory, harness);
           setPlacedSignedOut(signedOut ? harness : '');
-          if (!signedOut) clearInterval(timer);
+          // After a stop, one read can fall between a start and the next stop.
+          if (!signedOut && (!hasStopped || runningReads >= MACHINE_STATUS_MAX_TICKS)) clearInterval(timer);
           return;
         }
       } catch {
@@ -2639,6 +2652,9 @@ const V2AgentBYO: React.FC = () => {
       />
     </p>
   );
+  // What the daemon on that computer names the agent's log by (cli recordKeyFor).
+  const placedRecord = placed && placed.instanceId.toLowerCase() !== 'default'
+    ? `${placed.agentName}@${placed.instanceId}` : placed?.agentName;
   const addComputerRemoveLine = removeServiceLine('byo-add-computer-remove', 'v2-byo__hint');
   const keepRunningRemoveLine = removeServiceLine('byo-keep-running-remove', 'v2-byo__needs');
   const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
@@ -3662,6 +3678,16 @@ const V2AgentBYO: React.FC = () => {
           ) : placedState === 'running' ? (
             <p data-testid="byo-machine-running">
               {t(placed.moved ? 'agentByo.machine.runningMoved' : 'agentByo.machine.running', { machine: placed.machineName })}
+            </p>
+          ) : placedState === 'stopped' ? (
+            <p className="v2-byo__stopped" data-testid="byo-machine-stopped">
+              <Trans
+                i18nKey="agentByo.machine.stopped"
+                components={{
+                  machine: <>{placed.machineName}</>,
+                  cmd: <code>{`${CLI_NPX_COMMAND} agent logs ${placedRecord}`}</code>,
+                }}
+              />
             </p>
           ) : (
             <p data-testid={`byo-machine-${placedState}`}>

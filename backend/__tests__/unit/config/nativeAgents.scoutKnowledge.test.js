@@ -133,10 +133,12 @@ describe('Scout onboarding knowledge', () => {
   // 0.1.243 or newer; on Linux or WSL it runs in the bubblewrap jail (F96),
   // walked on prod on an API key (run 41945040493) and CI-only on a login;
   // Codex on Linux runs under its own sandbox, walked on prod on an API key (run
-  // 41994906534); Codex on native Windows has no sandbox; the daemon is unverified.
+  // 41994906534); Codex on native Windows has no sandbox; the daemon was walked
+  // with a stand-in for the model: Codex on a Mac and Linux, Claude Code on Linux
+  // on a key file (runs 53078966987 and 53081810314).
   test('says where an agent answers @mentions exactly as the support matrix does', () => {
     expect(prompt).toMatch(/@mentions: Claude Code and Codex on a Mac, with `npx -y @commonlyai\/cli@latest agent run`\./);
-    expect(prompt).toMatch(/with no terminal\. This daemon path is not verified yet\./);
+    expect(prompt).toMatch(/with no terminal\. It was tested with a stand-in for the model: Codex on a Mac and on Linux, and Claude Code on Linux with its own API key file\. Claude Code on a Mac has not been tested that way yet, so say which\./);
     // CodeRabbit on #3841: on native Windows the plain setup line dead-ends.
     // Scout names the trade-off first and sends an opted-in person to the
     // page's Windows line; it never hands out the opt-in flag itself.
