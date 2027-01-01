@@ -77,10 +77,17 @@ afterEach(() => {
 
 const stepsPosted = () => recordByoStep.mock.calls.map(([, step]) => step);
 
+// Until the page's reads settle, the block sits in the closed "Other ways to
+// connect", and a click on that one is lost when it moves to the top. The link
+// for one agent shows only once it leads (F826).
+const leadingBlock = async () => {
+  await screen.findByTestId('byo-single-command');
+  return screen.getByTestId('byo-add-computer');
+};
+
 test('copying the add-a-computer daemon command posts daemon-command-copied', async () => {
   renderPage();
-  await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/machines', expect.anything()));
-  const block = await screen.findByTestId('byo-add-computer');
+  const block = await leadingBlock();
   await act(async () => {
     fireEvent.click(block.querySelector('button.v2-byo__copy'));
   });
@@ -92,7 +99,7 @@ test('copying the add-a-computer daemon command posts daemon-command-copied', as
 test('a failed daemon copy posts no copy step', async () => {
   navigator.clipboard.writeText.mockRejectedValueOnce(new Error('Denied'));
   renderPage();
-  const block = await screen.findByTestId('byo-add-computer');
+  const block = await leadingBlock();
   await act(async () => {
     fireEvent.click(block.querySelector('button.v2-byo__copy'));
   });
@@ -143,10 +150,7 @@ test('a Mac daemon copy posts its command type with the setup the page showed', 
   withUserAgent(MAC_UA);
   try {
     renderPage();
-    // The block's place follows the mode picker (F370), so it remounts once
-    // the page's reads settle; a click before that lands on a detached button.
-    await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/machines', expect.anything()));
-    const block = await screen.findByTestId('byo-add-computer');
+    const block = await leadingBlock();
     await act(async () => {
       fireEvent.click(block.querySelector('button.v2-byo__copy'));
     });

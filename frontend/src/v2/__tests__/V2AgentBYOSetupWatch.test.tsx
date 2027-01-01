@@ -86,14 +86,18 @@ const advance = async (ms) => {
   await act(async () => { await Promise.resolve(); });
 };
 
-const copySetupLine = async () => {
-  // A person copies after the page has read its computers (or failed to). This
-  // comes before any findBy: while one waits, React schedules the page's next
-  // render on a real timer, and a fast test copied before that render.
+// A person copies after the page has read its computers (or failed to). This
+// comes before any findBy: while one waits, React schedules the page's next
+// render on a real timer, and a fast test copied before that render.
+const readsSettle = async () => {
   for (let i = 0; i < 10; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await act(async () => { await Promise.resolve(); });
   }
+};
+
+const copySetupLine = async () => {
+  await readsSettle();
   const block = screen.getByTestId('byo-add-computer');
   await act(async () => { fireEvent.click(block.querySelector('button.v2-byo__copy')); });
   return block;
@@ -128,6 +132,7 @@ test('after the copy, the page watches and shows the computer when it arrives, w
 
 test('a hand copy of the line starts the watch too', async () => {
   renderPage();
+  await readsSettle();
   const block = await screen.findByTestId('byo-add-computer');
   await act(async () => { fireEvent.copy(block.querySelector('.v2-byo__add-computer-row code')); });
   expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
