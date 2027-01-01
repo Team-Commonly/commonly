@@ -877,13 +877,15 @@ const writePublicCodexInstructions = async (publicHome, ctx, ops = hostHomeFileO
 //   comes back in the next turn's context.
 // - `features.plugins`, `features.apps` and `analytics.enabled` turn off plugins,
 //   account apps and usage analytics, which a public seat has no use for.
+// - `tools.experimental_request_user_input` removes `request_user_input`, which
+//   waits for the person at the computer: nobody is there to answer. On 0.159.3
+//   and 0.162.1 a gpt-6 model keeps `request_user_input_async`, which doesn't wait.
 //
-// Measured against the tool list sent to the model, on codex-cli 0.162.1 with
-// gpt-5.5, gpt-5.6 and gpt-6 models and on 0.159.3 with gpt-5.5 and gpt-6 models
-// (adapters.codex.public-tools.test.mjs). A tool not named here is not turned
-// off, so the tools each Codex version offers are read before a public seat's
-// first turn on it, and one outside the measured set refuses the turn
-// (codex-tool-probe.js).
+// Measured against the tool list sent to the model, on codex-cli 0.159.3,
+// 0.162.1 and 0.180.0, on macOS and Linux (adapters.codex.public-tools.test.mjs).
+// A tool not named here is not turned off, so the tools each Codex version
+// offers are read before a public seat's first turn on it, and one outside the
+// measured set refuses the turn (codex-tool-probe.js).
 const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
   '-c', 'web_search="disabled"',
   '-c', 'features.multi_agent=false',
@@ -892,17 +894,37 @@ const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
   '-c', 'features.plugins=false',
   '-c', 'features.apps=false',
   '-c', 'analytics.enabled=false',
+  '-c', 'tools.experimental_request_user_input.enabled=false',
   '-c', 'agents.max_depth=0',
 ]);
+// Features a later Codex added, each with the version it came in. From 0.175.0
+// on, `-c` takes only the keys it knew by then, so these need `--disable`, and an
+// older Codex refuses to start on a name it doesn't know.
+// - `model_catalog_lookup` removes `list_agent_models`, which lists models for
+//   the agents a public seat can't start.
+// - `statsig_gates` fetches feature decisions from OpenAI at start, whatever
+//   `analytics.enabled` says. It came in 0.175.0 and is on by default in 0.180.0.
+//   Off, a public seat runs as the Codex that was measured, and an API-key turn
+//   talks only to its model route.
+const PUBLIC_BUILTIN_TOOL_FEATURES = Object.freeze([
+  ['statsig_gates', '0.175.0'],
+  ['model_catalog_lookup', '0.176.0'],
+]);
+const publicBuiltinToolFlags = (codexVersion) => [
+  ...PUBLIC_BUILTIN_TOOL_FLAGS,
+  ...PUBLIC_BUILTIN_TOOL_FEATURES
+    .filter(([, since]) => meetsMinimumVersion(codexVersion, since))
+    .flatMap(([name]) => ['--disable', name]),
+];
 
 // A public seat needs a tested Codex version: below this one it runs no turn.
-// Tested on macOS with the real binary, through this adapter's public flags: the
-// permission profile (shell and view_image, read and write, network off) and the
-// tool list, on new and resumed threads, on 0.159.3 and 0.162.1. An older version
-// isn't tested to this bar. A later one runs as it is, so the BYO workflows'
-// 0.164.0 is allowed, though these checks have not been run on it, nor on Linux
-// on any version. What a later version offers a public seat is checked before
-// its first turn instead (F769, docs/cli/codex-public-tool-check.md).
+// Tested with the real binary, through this adapter's public flags: the
+// permission profile (shell and view_image, read and write, network off) on macOS
+// on 0.159.3 and 0.162.1, and the tool list, on new and resumed threads, on macOS
+// and Linux on those and 0.180.0. An older version isn't tested to this bar. A
+// later one runs as it is, so the BYO workflows' 0.164.0 is allowed, though these
+// checks have not been run on it. What a later version offers a public seat is
+// checked before its first turn instead (F769, docs/cli/codex-public-tool-check.md).
 export const PUBLIC_CODEX_MIN_VERSION = '0.159.3';
 
 // The exact line `codex --version` printed on every version tested. Anything else
@@ -1687,6 +1709,8 @@ const buildArgs = ({
   // Only the start check's dry turn passes one: the seat's own model catalog
   // (F791, codex-tool-probe.js). A real turn keeps the catalog its Codex fetches.
   modelCatalogJson = null,
+  // The version of the Codex these arguments are for, null when it wasn't read.
+  codexVersion = null,
 }) => {
   const publicSandbox = publicSandboxMode !== null;
   // F387: a private seat keeps the flag below only in a cloud-codex pod, or
@@ -1731,7 +1755,7 @@ const buildArgs = ({
         shellPath,
       ),
       ...providerRouteFlags(providerProxy),
-      ...PUBLIC_BUILTIN_TOOL_FLAGS,
+      ...publicBuiltinToolFlags(codexVersion),
     ]
     : keepsOwnPolicy
       ? ['--dangerously-bypass-approvals-and-sandbox']
@@ -2408,6 +2432,7 @@ const runMicrovmTurn = async ({
         providerProxy: { baseURL: guestProxyBaseUrl(providerProxy.baseURL) },
         platform: 'linux',
         workspacePath: GUEST_WORKSPACE,
+        codexVersion: GUEST_CODEX_VERSION,
       });
       // The turn folder's mcp.json is Claude's shape and unused here, so it
       // carries no server and no secret; the shim is still written beside it.
@@ -3030,6 +3055,7 @@ const codexAdapter = {
         // modes; this keeps it on the file store.
         loginFileStore: Boolean(privateCodexHome),
         modelCatalogJson: ctx._toolProbe ? ctx._modelCatalogJson || null : null,
+        codexVersion,
       });
       // childEnv is derived from the process environment, so the bootstrap export has to be
       // taken back out: the declaration above moved our server onto the file,

@@ -35,7 +35,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Every built-in tool a public seat was offered, measured on codex-cli 0.162.1
+// The Codex versions the set below was measured on, oldest first. A refusal on
+// any other version names the newest of these, since it is known to work.
+export const MEASURED_CODEX_VERSIONS = Object.freeze(['0.159.3', '0.162.1', '0.180.0']);
+
+// Every built-in tool a public seat was offered, measured on those versions
 // through this adapter's public flags, with an MCP server, for gpt-5.5, gpt-5.6
 // and gpt-6 models (adapters.codex.public-tools.test.mjs). gpt-6 models nest
 // some tools under `exec`; those are read by running `exec` once in the dry
@@ -44,7 +48,7 @@ import { join } from 'node:path';
 // seat's MCP tools; the MCP resource tools read what its MCP servers publish.
 export const MEASURED_PUBLIC_CODEX_TOOLS = Object.freeze([
   // gpt-5.5 and gpt-5.6
-  'apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin',
+  'apply_patch', 'exec_command', 'view_image', 'write_stdin',
   // with an MCP server: every model, nested under exec on gpt-6; tool_search on gpt-5.5
   'list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource', 'tool_search',
   // gpt-6, top level
@@ -53,6 +57,12 @@ export const MEASURED_PUBLIC_CODEX_TOOLS = Object.freeze([
   'collaboration.wait_agent', 'exec', 'request_user_input_async', 'wait',
   // gpt-6, nested under exec
   'clock__curr_time',
+  // gpt-6.2 and later. The model's own catalog entry brings it, so no setting
+  // turns it off. It writes the message to Codex's own output and returns at
+  // once: no file but Codex's record of the turn, no connection, no other
+  // session. A seat posts a turn's last message, so a message sent this way is
+  // the answer if nothing follows it, and otherwise nobody sees it.
+  'send_message_to_user_async',
 ]);
 
 export const PUBLIC_CODEX_TOOLS_CODE = 'public_codex_tools';
@@ -420,6 +430,9 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
 export const publicCodexToolsError = ({
   version, model, tools, catalog = false, guest = false,
 }) => {
+  // On a version that was measured the tool comes with the model, so another
+  // Codex wouldn't help. On any other, the newest measured one is named.
+  const works = guest || MEASURED_CODEX_VERSIONS.includes(version) ? null : MEASURED_CODEX_VERSIONS.at(-1);
   const error = new Error('public seat refused this turn: '
     + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
     + `Codex ${version} offers ${model ? `${model} ` : ''}`
@@ -429,14 +442,18 @@ export const publicCodexToolsError = ({
       // The microVM runs the Codex this CLI pins, so only a CLI update changes it.
       ? 'The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI, or give the agent '
         + 'a model whose tools were measured, then start it again.'
-      : catalog
-        // The tool may come from the catalog or from Codex itself.
-        ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
-          + 'then start it again.'
-        : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
-          + 'then start the agent again.'));
+      : works
+        ? `Install Codex ${works}, the newest version this Commonly CLI was checked with `
+          + `(npm install -g @openai/codex@${works}), then start the agent again. `
+          + `Updating the Commonly CLI helps only if the new one was checked with Codex ${version}.`
+        : catalog
+          // The tool may come from the catalog or from Codex itself.
+          ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+            + 'then start it again.'
+          : 'Give the agent a model whose tools were measured, or update the Commonly CLI, then start it again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
   error.unmeasuredTools = tools;
+  if (works) error.workingVersion = works;
   return error;
 };
 
