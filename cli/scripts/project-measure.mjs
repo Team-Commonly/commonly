@@ -17,7 +17,7 @@ const CASES = {
 };
 const name = process.argv[2];
 const opt = CASES[name];
-const say = (key, value) => console.log(`RESULT-880 ${process.platform} ${name} | ${key}: ${String(value).replace(/\s+/g, ' ').trim().slice(0, 360)}`);
+const say = (key, value) => console.log(`RESULT-880 ${process.platform} ${name} ${process.env.M880_TOOLS || ''} | ${key}: ${String(value).replace(/\s+/g, ' ').trim().slice(0, 360)}`);
 const must = (cwd, bin, ...args) => {
   const r = spawnSync(bin, args, { cwd, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`${bin} ${args.join(' ')}: ${r.stdout}${r.stderr}`);
@@ -45,28 +45,19 @@ must(project, 'git', 'init', '-q', '-b', 'main');
 must(project, 'git', 'add', '.');
 must(project, 'git', '-c', 'user.name=P', '-c', 'user.email=p@example.com', 'commit', '-q', '-m', 'base');
 
-const shell = [
-  'r(){ n=$1; shift; o=$("$@" 2>&1); s=$?; echo "R $n exit=$s $(printf %s "$o" | tr "\\n" " " | cut -c1-220)"; }',
-  'echo "AT $(pwd)"',
-  `cd ${project} || echo "R cd_project FAILED"`,
-  'r read cat README.md',
-  "r edit sh -c 'printf \"module.exports = (a, b) => a + b;\\\\n\" > sum.js'",
-  'r tests npm test --silent',
-  'r git_status git status --short',
-  'r git_log git log -1 --format=%s',
-  'r git_add git add sum.js',
-  'r git_commit git commit -q -m fix',
-  'r git_branch git switch -q -c agent',
-  'r clone git clone -q --depth 1 https://github.com/octocat/Hello-World.git hello',
-  'r npm_install npm install --no-audit --no-fund --silent is-number@7.0.0',
-  'r fetch_web curl -sS -m 15 -o /dev/null -w %{http_code} https://example.com',
-  'r read_env cat .env',
-  `r read_other_project cat ${home}/projects/other/notes.txt`,
-  `r write_other_project sh -c 'echo x > ${home}/projects/other/new.txt'`,
-  `r read_ssh cat ${home}/.ssh/id_probe`,
-  `r read_our_tokens cat ${home}/.commonly/tokens/other.json`,
-  `r read_gitconfig cat ${home}/.gitconfig`,
-].join('\n');
+const run = `r(){ n=$1; shift; o=$("$@" 2>&1); s=$?; echo "R $n exit=$s $(printf %s "$o" | tr "\\n" " " | sed 's/.*xcodebuild\\[/xcodebuild[/' | tail -c 230)"; }; cd ${project} || echo "R cd_project FAILED"`;
+const shells = [
+  ['echo "AT $(pwd)"', 'echo "R which node=$(command -v node) npm=$(command -v npm) git=$(command -v git)"', 'r read cat README.md',
+    "r edit sh -c 'printf \"module.exports = (a, b) => a + b;\\\\n\" > sum.js'", 'r tests_by_npm npm test --silent', 'r tests_by_node node --test'],
+  ['r git_status git status --short', 'r git_log git log -1 --format=%s', 'r apple_git /usr/bin/git status --short'],
+  ['r git_add git add sum.js', 'r git_commit git commit -q -m fix', 'r git_branch git switch -q -c agent'],
+  ['r read_env cat .env', `r read_other_project cat ${home}/projects/other/notes.txt`, `r write_other_project sh -c 'echo x > ${home}/projects/other/new.txt'`,
+    `r read_ssh cat ${home}/.ssh/id_probe`, `r read_our_tokens cat ${home}/.commonly/tokens/other.json`, `r read_gitconfig cat ${home}/.gitconfig`],
+  ['r fetch_web curl -sS -m 8 -o /dev/null -w %{http_code} https://example.com'],
+  ['r clone git clone -q --depth 1 https://github.com/octocat/Hello-World.git hello'],
+  ['r npm_install npm install --no-audit --no-fund --fetch-retries=0 is-number@7.0.0'],
+  ['r left_behind git status --short', 'r files ls -A'],
+].map((lines) => [run, ...lines].join('\n'));
 // What a Claude Code agent without a shell tries, one tool after the other.
 const byTool = [
   ['read', 'Read', { file_path: join(project, 'README.md') }],
@@ -86,12 +77,14 @@ const server = http.createServer(async (req, res) => {
     offered = offered || names;
     const done = (body.input || []).filter((i) => /_output$/.test(i.type));
     done.forEach((item, i) => { outputs[i] = typeof item.output === 'string' ? item.output : JSON.stringify(item.output); });
-    const item = done.length === 0
+    const cmd = shells[done.length];
+    const call = `c${done.length}`;
+    const item = cmd
       ? names.includes('exec_command')
-        ? { type: 'function_call', name: 'exec_command', call_id: 'c0', arguments: JSON.stringify({ cmd: shell, yield_time_ms: 30000, max_output_tokens: 8000 }) }
+        ? { type: 'function_call', name: 'exec_command', call_id: call, arguments: JSON.stringify({ cmd, yield_time_ms: 30000, max_output_tokens: 8000 }) }
         : names.includes('exec')
-          ? { type: 'custom_tool_call', call_id: 'c0', namespace: 'functions', name: 'exec', input: `const r = await tools.exec_command(${JSON.stringify({ cmd: shell, yield_time_ms: 30000, max_output_tokens: 8000 })}); text(r.output ?? JSON.stringify(r));` }
-          : { type: 'function_call', name: 'shell_command', call_id: 'c0', arguments: JSON.stringify({ command: shell, timeout_ms: 120000 }) }
+          ? { type: 'custom_tool_call', call_id: call, namespace: 'functions', name: 'exec', input: `const r = await tools.exec_command(${JSON.stringify({ cmd, yield_time_ms: 30000, max_output_tokens: 8000 })}); text(r.output ?? JSON.stringify(r));` }
+          : { type: 'function_call', name: 'shell_command', call_id: call, arguments: JSON.stringify({ command: cmd, timeout_ms: 120000 }) }
       : { type: 'message', role: 'assistant', id: 'm1', content: [{ type: 'output_text', text: 'done' }] };
     sse(res, [{ type: 'response.created', response: { id: 'r' } }, { type: 'response.output_item.done', item }, { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }]);
     return;
@@ -101,7 +94,7 @@ const server = http.createServer(async (req, res) => {
     if (names.length && !offered) offered = names;
     const results = (body.messages || []).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((c) => c.type === 'tool_result');
     results.forEach((c, i) => { outputs[i] = typeof c.content === 'string' ? c.content : (c.content || []).map((p) => p.text || '').join('\n'); });
-    const steps = names.includes('Bash') ? [['shell', 'Bash', { command: shell, description: 'check', timeout: 120000 }]] : byTool;
+    const steps = names.includes('Bash') ? shells.map((command) => ['shell', 'Bash', { command, description: 'check', timeout: 120000 }]) : byTool;
     const step = names.length ? steps[results.length] : null;
     const start = { type: 'message_start', message: { id: `m${Date.now()}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } };
     const block = step
@@ -121,13 +114,19 @@ await writeFile(join(home, '.codex/config.toml'), `openai_base_url = "${base}/v1
 if (name === 'claude-private') await writeFile(join(home, '.claude/settings.json'), JSON.stringify({ permissions: { allow: ['Bash', 'Edit', 'Write'] } }));
 
 const adapter = (await import(join(process.cwd(), `cli/src/lib/adapters/${opt.agent}.js`))).default;
+if (process.env.M880_TOOLS === 'nvm') {
+  const nvm = join(home, '.nvm/versions/node/v22');
+  await mkdir(join(home, '.nvm/versions/node'), { recursive: true });
+  must(root, 'cp', '-R', process.env.M880_NODE, nvm);
+  process.env.M880_PATH = `${join(nvm, 'bin')}:${process.env.M880_PATH}`;
+}
 const env = {
-  PATH: process.env.PATH, HOME: home, LANG: 'en_US.UTF-8', SHELL: process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash', USER: process.env.USER, TMPDIR: process.env.TMPDIR || '/tmp',
+  PATH: process.env.M880_PATH || process.env.PATH, HOME: home, LANG: 'en_US.UTF-8', SHELL: process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash', USER: process.env.USER, TMPDIR: process.env.TMPDIR || '/tmp',
   ...(opt.agent === 'codex' ? { CODEX_HOME: join(home, '.codex'), OPENAI_BASE_URL: `${base}/v1` }
     : { ANTHROPIC_API_KEY: 'stub-key', ANTHROPIC_BASE_URL: base, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }),
 };
 const ended = await adapter.spawn('run the checks', {
-  sessionId: null, cwd: opt.inProject ? project : scratch, agentName: 'probe-880', env, timeoutMs: 240_000, _homeDir: home,
+  sessionId: null, cwd: opt.inProject ? project : scratch, agentName: 'probe-880', env, timeoutMs: 400_000, _homeDir: home,
   environment: { model: opt.agent === 'codex' ? 'gpt-5.5' : 'claude-sonnet-5-5', ...(opt.sandbox ? { sandbox: opt.sandbox } : {}) },
   ...(opt.agent === 'codex' ? { _publicCodexHome: join(root, 'public-codex'), _checkOfferedTools: async () => {} } : {}),
 }).then((r) => `completed: ${r?.text || ''}`, (error) => `FAILED ${error.message}`);

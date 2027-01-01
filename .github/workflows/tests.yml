@@ -5,13 +5,18 @@ permissions:
   contents: read
 jobs:
   project:
-    name: In a project folder, ${{ matrix.os }}
+    name: In a project folder, ${{ matrix.os }}, Node from ${{ matrix.tools }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04]
+        include:
+          - { os: macos-latest, tools: homebrew }
+          - { os: macos-latest, tools: nodejs-org }
+          - { os: macos-latest, tools: nvm }
+          - { os: ubuntu-24.04, tools: nodejs-org }
+          - { os: ubuntu-24.04, tools: nvm }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,10 +25,27 @@ jobs:
         with:
           node-version: '22'
       - run: |
-          npm i -g @openai/codex@0.162.1 @anthropic-ai/claude-code
           (cd cli && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
+          npm i -g @openai/codex@0.162.1 @anthropic-ai/claude-code >/dev/null
+          prefix=$(dirname "$(dirname "$(which node)")")
+          echo "M880_NODE=$prefix" >> "$GITHUB_ENV"
+          echo "M880_TOOLS=${{ matrix.tools }}" >> "$GITHUB_ENV"
+          system=/usr/bin:/bin:/usr/sbin:/sbin
+          case "${{ matrix.tools }}" in
+            homebrew)
+              brew list --versions node git || true
+              brew install node git >/dev/null 2>&1 || true
+              ls -l /opt/homebrew/bin/node /opt/homebrew/bin/npm /opt/homebrew/bin/git
+              /opt/homebrew/bin/npm --prefix /opt/homebrew i -g @openai/codex@0.162.1 @anthropic-ai/claude-code >/dev/null
+              echo "M880_PATH=/opt/homebrew/bin:$system" >> "$GITHUB_ENV" ;;
+            nodejs-org)
+              for d in bin lib include share; do [ ! -e "$prefix/$d" ] || { sudo mkdir -p "/usr/local/$d"; sudo cp -R "$prefix/$d/." "/usr/local/$d/"; }; done
+              ls -l /usr/local/bin/node /usr/local/bin/npm
+              echo "M880_PATH=/usr/local/bin:$system" >> "$GITHUB_ENV" ;;
+            nvm) echo "M880_PATH=$system" >> "$GITHUB_ENV" ;;
+          esac
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y bubblewrap >/dev/null; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - run: |
-          for c in claude-read claude-write claude-private claude-scratch codex-scratch codex-in-project codex-private; do
+          for c in claude-write codex-in-project codex-private; do
             echo "== $c"; node cli/scripts/project-measure.mjs $c || echo "RESULT-880 $c | script: FAILED"
           done
