@@ -82,6 +82,12 @@ The backend writes `seat-registered` itself; the browser cannot post it (the rou
 
 Read back `step`, `userId` and `at` (server time). The field is `at`, not `createdAt`; a count on `createdAt` sees nothing. Rows from the browser have a Mongo-generated `_id`.
 
+Since F826 a person with no computer sees the add-a-computer line first, and the
+listener command waits behind "Get my connect command for one agent instead". An
+agent added to a computer writes no `seat-created`, so that count and the copy
+counts don't compare across F826's deploy: fewer of them doesn't mean fewer
+people connected.
+
 Before TASK-483, the client never emitted `page-viewed` or `seat-created`.
 Historical counts of those events cannot measure page or command exposure.
 A selected-text copy from a command or key block brings up the hosted offer (F847) but does not claim that a complete

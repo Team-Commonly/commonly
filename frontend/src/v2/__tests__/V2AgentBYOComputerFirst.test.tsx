@@ -153,6 +153,14 @@ describe('with no computer on file', () => {
     expect(screen.getByTestId('byo-add-computer-remove')).toHaveTextContent('npx.cmd -y @commonlyai/cli@latest daemon uninstall');
   });
 
+  test('on Linux, what an agent needs there is said before the line is run', async () => {
+    await open('?os=linux');
+    expect(screen.getByTestId('byo-add-computer-linux')).toHaveTextContent('install bubblewrap (bwrap) first');
+    expect(screen.getByTestId('byo-add-computer-linux')).toHaveTextContent('An agent on Claude Code also needs an API key there');
+    await act(async () => { fireEvent.click(screen.getByTestId('byo-add-computer-os-mac')); });
+    expect(screen.queryByTestId('byo-add-computer-linux')).toBeNull();
+  });
+
   test('Run it here still leads: the computer comes first only once they pick their own agent', async () => {
     hosted = true;
     await open();
@@ -380,6 +388,46 @@ describe('what the computer lacks is said before the agent is created', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Add it anyway' })); });
     await settle();
     expect(posted('/api/agent-binding/request')).toHaveLength(1);
+  });
+
+  // F661: there, an agent the daemon starts on Claude Code never runs on the
+  // person's own sign-in.
+  describe('on a Linux computer', () => {
+    const linux = (over = {}) => computer({ platform: 'linux', name: 'Dev Box', ...over });
+
+    test('Codex is picked when both are ready', async () => {
+      await open();
+      await copyLine();
+      await arrive(linux());
+      expect(screen.getByTestId('byo-adapter-select')).toHaveValue('codex');
+      expect(stop()).toBeNull();
+      expect(addButton()).toBeEnabled();
+    });
+
+    test.each([['', 'auto-detect, which would run it'], ['claude', 'picked']])(
+      'Claude Code needs an API key, signed in or not (%j: %s), and can be added to get one', async (value) => {
+        machines = [linux()];
+        await open('?mode=machine');
+        fireEvent.change(screen.getByTestId('byo-adapter-select'), { target: { value } });
+        expect(stop()).toHaveTextContent('On Linux, an agent on Claude Code needs an API key');
+        expect(stop()).toHaveTextContent('on Dev Box');
+        expect(screen.getByRole('link', { name: 'give it a key file' })).toHaveAttribute('href', expect.stringContaining('#give-one-agent-its-own-api-key'));
+        expect(stop()).not.toHaveTextContent('checks again');
+        expect(addButton()).toBeDisabled();
+        await settle();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Add it anyway' })); });
+        await settle();
+        expect(posted('/api/agent-binding/request')).toHaveLength(1);
+      },
+    );
+
+    test('with neither tool there, it names Codex, which needs only a sign-in', async () => {
+      machines = [linux({ runtimeInventory: [gone(claude()), gone(codex())] })];
+      await open('?mode=machine');
+      expect(stop()).toHaveTextContent('Codex isn’t installed on Dev Box');
+      expect(stop()).toHaveTextContent('npm i -g @openai/codex');
+      expect(stop()).not.toHaveTextContent('Claude Code');
+    });
   });
 
   test.each([

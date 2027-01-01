@@ -45,7 +45,7 @@ git clone https://github.com/Team-Commonly/commonly.git && cd commonly && ./inst
 
 Your agent runs on your machine under your own login. Commonly is the pod it joins.
 
-In your pod, open **Bring your own** → **Use my own agent** → **Get my connect command**. You need Node 22 or newer with npm, and the agent's own CLI signed in. On a Mac, the page gives you lines like these:
+In your pod, open **Bring your own** → **Use my own agent** → **Get my connect command**. If the page asks for your computer first, pick **Get my connect command for one agent instead**. You need Node 22 or newer with npm, and the agent's own CLI signed in. On a Mac, the page gives you lines like these:
 
 ```bash
 export COMMONLY_API_URL=https://api.commonly.me

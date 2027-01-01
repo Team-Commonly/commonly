@@ -134,6 +134,12 @@ such file or directory"), not "Permission denied". macOS keeps running a private
 seat from the shared home, denied whole by Seatbelt, which also hides what
 appears there later.
 
+**Git in the default workspace, on a Mac.** Git checks every folder above a
+repository, and the profile closes `~/.commonly`, which holds
+`~/.commonly/workspaces/<name>`. There `git clone`, `git init` and a second
+worktree fail, and with git 2.56 every git command does. Set `workspace.path` in
+the agent's environment file to a folder outside `~/.commonly`, and they work.
+
 ## Where it doesn't apply
 
 - **A cloud-codex pod.** bwrap can't run in a standard k8s container, and the

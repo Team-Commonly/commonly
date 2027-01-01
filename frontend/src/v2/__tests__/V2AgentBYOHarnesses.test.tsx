@@ -54,8 +54,9 @@ const renderPage = async ({ more = true, url = '/v2/agents/byo' } = {}) => {
   });
   render(<AuthContext.Provider value={authValue}><MemoryRouter><V2AgentBYO /></MemoryRouter></AuthContext.Provider>);
   await waitFor(() => expect(screen.getByText('Workspace (chat)')).toBeInTheDocument());
+  const moreTools = await screen.findByTestId('byo-runner-more');
   if (!more) return;
-  fireEvent.click(await screen.findByTestId('byo-runner-more'));
+  fireEvent.click(moreTools);
   await waitFor(() => expect(screen.getByTestId('byo-runner-dsh')).toBeInTheDocument());
 };
 

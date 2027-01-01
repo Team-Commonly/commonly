@@ -7,31 +7,44 @@ type SetupTool = 'claude' | 'codex';
 const SETUP_TOOLS: SetupTool[] = ['claude', 'codex'];
 const isSetupTool = (id: string): id is SetupTool => (SETUP_TOOLS as string[]).includes(id);
 
-export type ToolGap = { id: SetupTool; lacks: 'install' | 'signIn' };
+export type ToolGap = { id: SetupTool; lacks: 'install' | 'signIn' | 'key' };
+
+// On Linux, an agent the daemon starts on Claude Code never runs on the
+// person's own sign-in (F661), so it can't answer before it has a key file,
+// and the daemon can't report whether it will get one.
+const needsKey = (id: string, platform?: string | null): boolean => id === 'claude' && platform === 'linux';
 
 /**
  * The tool to preselect on a computer that just connected: the one asked for
  * when it is there, else the first that can answer now, else the one the
  * daemon would pick.
  */
-export const harnessToStart = (inventory: HarnessDeviceRow[] = [], wanted = ''): string => {
+export const harnessToStart = (
+  inventory: HarnessDeviceRow[] = [], wanted = '', platform: string | null = null,
+): string => {
   const has = (id: string) => inventory.some((row) => row.harness === id && row.installed);
   if (wanted && has(wanted)) return wanted;
-  return SETUP_TOOLS.find((id) => has(id) && !harnessSignedOut(inventory, id)) || autoDetectedHarness(inventory);
+  return SETUP_TOOLS.find((id) => has(id) && !harnessSignedOut(inventory, id) && !needsKey(id, platform))
+    || autoDetectedHarness(inventory);
 };
 
 /**
  * What stops `picked` ('' is auto-detect) on this computer, or nothing. With
- * neither tool there, auto-detect lacks both. A tool the computer didn't check
- * holds nothing back, and neither does one this page has no setup steps for.
+ * neither tool there, auto-detect lacks both, except on Linux, where only Codex
+ * is suggested: Claude Code would need a key as well. A tool the computer
+ * didn't check holds nothing back, and neither does one this page has no setup
+ * steps for.
  */
-export const toolGaps = (inventory: HarnessDeviceRow[] = [], picked = ''): ToolGap[] => {
+export const toolGaps = (
+  inventory: HarnessDeviceRow[] = [], picked = '', platform: string | null = null,
+): ToolGap[] => {
   const runs = picked || autoDetectedHarness(inventory);
   if (runs && !isSetupTool(runs)) return [];
-  const ids = runs ? [runs as SetupTool] : SETUP_TOOLS;
+  const ids = runs ? [runs as SetupTool] : SETUP_TOOLS.filter((id) => !needsKey(id, platform));
   if (!ids.every((id) => inventory.some((row) => row.harness === id))) return [];
   return ids.flatMap((id): ToolGap[] => {
     if (!inventory.some((row) => row.harness === id && row.installed)) return [{ id, lacks: 'install' }];
+    if (needsKey(id, platform)) return [{ id, lacks: 'key' }];
     return harnessSignedOut(inventory, id) ? [{ id, lacks: 'signIn' }] : [];
   });
 };

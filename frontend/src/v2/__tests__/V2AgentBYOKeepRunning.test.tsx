@@ -52,8 +52,9 @@ let machines = [];
 let connected = false;
 
 // With no computer on file, the form waits behind a link (F826). A list that
-// couldn't be read shows the form at once: `listRead: false`.
-const issue = async (buttonName = /^Get my connect command/, { queue = true, listRead = true } = {}) => {
+// couldn't be read, or a link that names a persona, shows the form at once:
+// `formWaits: false`.
+const issue = async (buttonName = /^Get my connect command/, { queue = true, formWaits = true } = {}) => {
   if (queue) {
     axios.post
       .mockResolvedValueOnce({ data: { ok: true } })
@@ -65,7 +66,7 @@ const issue = async (buttonName = /^Get my connect command/, { queue = true, lis
     </AuthContext.Provider>,
   );
   fireEvent.click(await screen.findByTestId('byo-mode-byo'));
-  if (listRead && machines.length === 0) fireEvent.click(await screen.findByTestId('byo-single-command'));
+  if (formWaits && machines.length === 0) fireEvent.click(await screen.findByTestId('byo-single-command'));
   const install = await screen.findByRole('button', { name: buttonName });
   await waitFor(() => expect(install).toBeEnabled());
   fireEvent.click(install);
@@ -159,7 +160,7 @@ describe('Keep an agent running on this computer', () => {
     setUserAgent(MAC);
     const listOk = axios.get.getMockImplementation();
     axios.get.mockImplementation((url) => (url === '/api/machines' ? Promise.reject(new Error('offline')) : listOk(url)));
-    await issue(undefined, { listRead: false });
+    await issue(undefined, { formWaits: false });
     await goGreen();
     expect(screen.queryByTestId('byo-keep-running')).toBeNull();
   });
@@ -982,7 +983,7 @@ describe('Keep an agent running on this computer', () => {
         } })
         : listOk(url)));
       try {
-        await issue();
+        await issue(undefined, { formWaits: false });
         const install = axios.post.mock.calls.find(([url]) => url === '/api/registry/install')[1];
         expect(install).toMatchObject({ agentName: 'sam-claude', displayName: 'Scout' });
         expect(install.instanceId).toBeUndefined();
