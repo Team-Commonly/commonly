@@ -54,7 +54,7 @@ import {
   FALLBACK_HARNESSES, GRANT_TESTED_QWEN_VERSION, HarnessCatalogEntry, HarnessDeviceRow, KNOWN_HARNESS_IDS, autoDetectedHarness, connectorGrantBlock, harnessDeviceDetail, harnessDeviceNote, harnessLabel, harnessSignedOut,
   orderHarnessIds,
 } from '../utils/harnessCatalog';
-import { harnessToStart, toolGaps, toolSetupCommands } from '../utils/harnessSetup';
+import { harnessToStart, needsKey, toolGaps, toolSetupCommands } from '../utils/harnessSetup';
 import V2HarnessChoice from './V2HarnessChoice';
 import { InstallNarrowing, V2InstallNarrowingNotice, installNarrowingFromError } from './V2OutsiderGrantNarrowing';
 import './V2AgentBYO.css';
@@ -1085,6 +1085,8 @@ const V2AgentBYO: React.FC = () => {
   // F458: running, but its harness reported signed out, so it can't answer yet:
   // that harness's id, or '' while it can.
   const [placedSignedOut, setPlacedSignedOut] = useState('');
+  // F826: running on Claude Code on Linux, where only its own API key counts.
+  const [placedNeedsKey, setPlacedNeedsKey] = useState(false);
   const [reconnectRequest, setReconnectRequest] = useState<{
     agentName: string; instanceId: string; requestedAt: string; state: 'waiting' | 'connected' | 'slow';
   } | null>(null);
@@ -1331,6 +1333,7 @@ const V2AgentBYO: React.FC = () => {
     let ticks = 0;
     setPlacedState('waiting');
     setPlacedSignedOut('');
+    setPlacedNeedsKey(false);
     const timer = setInterval(async () => {
       ticks += 1;
       try {
@@ -1356,6 +1359,13 @@ const V2AgentBYO: React.FC = () => {
           // one it listened with, whatever the form said; an older daemon
           // names none, so fall back to the form's, then the daemon's pick.
           const harness = seat.adapter || placed.harness || autoDetectedHarness(machine?.runtimeInventory);
+          // Signing in changes nothing there, and the daemon can't report a key,
+          // so there is nothing more to wait for.
+          if (needsKey(harness, machine.platform)) {
+            setPlacedNeedsKey(true);
+            clearInterval(timer);
+            return;
+          }
           const signedOut = Boolean(harness) && harnessSignedOut(machine?.runtimeInventory, harness);
           setPlacedSignedOut(signedOut ? harness : '');
           if (!signedOut) clearInterval(timer);
@@ -3626,10 +3636,25 @@ const V2AgentBYO: React.FC = () => {
       {placed && (
         <div className="v2-byo__result" data-testid="byo-machine-result" ref={resultRef}>
           <div className="v2-byo__result-hero">
-            <V2Avatar name={placed.agentName} size="lg" kind={AGENT_KIND} seed={`${placed.agentName}:default`} online={placedState === 'running' && !placedSignedOut} />
+            <V2Avatar name={placed.agentName} size="lg" kind={AGENT_KIND} seed={`${placed.agentName}:default`} online={placedState === 'running' && !placedSignedOut && !placedNeedsKey} />
             <h2>{t('agentByo.machine.heading')} <code>{placed.agentName}</code></h2>
           </div>
-          {placedState === 'running' && placedSignedOut ? (
+          {placedState === 'running' && placedNeedsKey ? (
+            <p className="v2-byo__stopped" data-testid="byo-machine-needs-key">
+              <Trans
+                i18nKey="agentByo.machine.linuxKey"
+                components={{
+                  machine: <>{placed.machineName}</>,
+                  tool: <>{harnessLabel(harnessCatalog, 'claude')}</>,
+                  guide: (
+                    <a className="v2-byo__link" href={KEY_FILE_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+                      {t('agentByo.machine.toolStop.keyGuide')}
+                    </a>
+                  ),
+                }}
+              />
+            </p>
+          ) : placedState === 'running' && placedSignedOut ? (
             <p className="v2-byo__stopped" data-testid="byo-machine-signed-out">
               {t('agentByo.machine.signedOut', { machine: placed.machineName,
                 harness: harnessLabel(harnessCatalog, placedSignedOut), command: placedSignedOut })}

@@ -194,9 +194,10 @@ describe("the owner's machine list carries the daemon's CLI version", () => {
     const byName = Object.fromEntries(body.machines.map((m) => [m.name, m]));
     expect(byName.laptop.cliVersion).toBe('0.1.328');
     expect(byName['old box'].cliVersion).toBeNull();
-    // Only the version: the platform, OS and arch stay off the list.
-    expect(byName.laptop).not.toHaveProperty('host');
-    expect(byName.laptop).not.toHaveProperty('platform');
+    // The version and the platform (F826): the OS release and arch stay off the list.
+    expect(byName.laptop.platform).toBe('darwin');
+    expect(byName['old box'].platform).toBeNull();
+    for (const key of ['host', 'osMajor', 'arch']) expect(byName.laptop).not.toHaveProperty(key);
   });
 });
 

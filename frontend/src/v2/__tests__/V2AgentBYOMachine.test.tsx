@@ -1031,6 +1031,41 @@ describe('a signed-out harness on the placed computer', () => {
     }
   });
 
+  // F826: there, an agent never runs on the person's own sign-in, so a sign-in
+  // line would send them to do something that doesn't help.
+  test.each([false, true])('on Linux an agent on Claude Code is told about the key, signed in or not (%s)', async (signedIn) => {
+    const claude = { harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn };
+    const linux = { ...machineRow, platform: 'linux', runtimeInventory: [claude] };
+    mockGet({ catalog: CATALOG, machines: [linux] });
+    axios.post.mockResolvedValue({ data: {} });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    await waitFor(() => expect(screen.getByText('Add it anyway')).toBeEnabled());
+    jest.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByText('Add it anyway'));
+      await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
+      const { agentName } = axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1];
+      const seat = { agentName, instanceId: 'default', state: 'running', adapter: 'claude' };
+      mockGet({ catalog: CATALOG, machines: [{ ...linux, agentStates: [seat] }] });
+      await act(async () => { jest.advanceTimersByTime(4_000); });
+      const line = screen.getByTestId('byo-machine-needs-key');
+      expect(line).toHaveTextContent('Running on Sam’s MacBook. On Linux, an agent on Claude Code needs an API key to answer, '
+        + 'because it can’t use your own sign-in. If it doesn’t have one yet, give it a key file on that computer.');
+      expect(line.querySelector('a')).toHaveAttribute('href', expect.stringContaining('#give-one-agent-its-own-api-key'));
+      expect(screen.queryByTestId('byo-machine-signed-out')).toBeNull();
+      expect(screen.queryByTestId('byo-machine-running')).toBeNull();
+      // No report would change the line, so the page stops asking.
+      const reads = () => axios.get.mock.calls.filter(([url]) => url === '/api/machines').length;
+      const before = reads();
+      await act(async () => { jest.advanceTimersByTime(20_000); });
+      expect(reads()).toBe(before);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('the picker and the running line say so, and a sign-in clears it', async () => {
     const out = { harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: false };
     mockGet({ catalog: CATALOG, machines: [{ ...machineRow, runtimeInventory: [out] }] });

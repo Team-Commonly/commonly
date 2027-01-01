@@ -33,13 +33,13 @@ interface MachineView {
   // instance of an agent only to a computer whose daemon keeps a key per
   // instance (F427).
   cliVersion: string | null;
-  // F641: only on a computer revoked with a reason (the list otherwise carries
-  // nothing of the host but its CLI version, F427): the OS its daemon last
-  // reported (Node's process.platform name, or null from a CLI too old to say)
-  // and whether its owner opted out of the sandbox there, so the notice gives
-  // back that computer's own setup line.
+  // The OS its daemon last reported (Node's process.platform name), or null from
+  // a CLI too old to say. On the owner's list only. The Bring your own page names
+  // what that system needs (F826), and F641's notice gives back its setup line.
   platform?: string | null;
-  // null: unknown (no daemon reported it since the field existed).
+  // F641: only on a computer revoked with a reason: whether its owner opted out
+  // of the sandbox there. null: unknown (no daemon reported it since the field
+  // existed).
   unsandboxedOptIn?: boolean | null;
   // F641: why an operator revoked this computer's key, as a stable code, while
   // no live key has replaced it. Absent for a revoke that gave no reason.
@@ -329,13 +329,12 @@ export async function listMachinesForOwner(ownerUserId: Types.ObjectId | string)
   );
   return {
     machines: machines.map((machine) => {
-      const view = serializeMachine(machine, now);
+      const view = { ...serializeMachine(machine, now), platform: normalizeHostReport(machine.host)?.platform ?? null };
       const revokedReason = reasons.get(view.machineId);
       if (!revokedReason) return view;
       return {
         ...view,
         revokedReason,
-        platform: normalizeHostReport(machine.host)?.platform ?? null,
         unsandboxedOptIn: typeof machine.hostUnsandboxedOptIn === 'boolean' ? machine.hostUnsandboxedOptIn : null,
       };
     }),
