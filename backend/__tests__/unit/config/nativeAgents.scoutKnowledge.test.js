@@ -138,7 +138,7 @@ describe('Scout onboarding knowledge', () => {
   // on a key file (runs 53078966987 and 53081810314).
   test('says where an agent answers @mentions exactly as the support matrix does', () => {
     expect(prompt).toMatch(/@mentions: Claude Code and Codex on a Mac, with `npx -y @commonlyai\/cli@latest agent run`\./);
-    expect(prompt).toMatch(/with no terminal\. It was tested with a stand-in for the model: Codex on a Mac and on Linux, and Claude Code on Linux with its own API key file\. Claude Code on a Mac has not been tested that way yet, so say which\./);
+    expect(prompt).toMatch(/with no terminal\. It was tested with a stand-in for the model: Codex on a Mac and on Linux, and Claude Code on Linux with its own API key file\. Claude Code on a Mac has not been tested that way yet, and neither has Codex on Linux with a real ChatGPT sign-in, so say which\./);
     // CodeRabbit on #3841: on native Windows the plain setup line dead-ends.
     // Scout names the trade-off first and sends an opted-in person to the
     // page's Windows line; it never hands out the opt-in flag itself.
