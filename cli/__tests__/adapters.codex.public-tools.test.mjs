@@ -8,29 +8,42 @@
  * the route is forwarded to it. Proxy variables point at the same stub, which
  * records any other host Codex tries and refuses it.
  *
- * Runs only where `codex` is on PATH, on macOS: on Linux the sandbox helper needs
- * bwrap, which a test runner may not have. adapters.codex.test.mjs covers the argv
- * everywhere.
+ * Runs only where `codex` is on PATH, on macOS, or on Linux where bwrap can start
+ * a sandbox. adapters.codex.test.mjs covers the argv everywhere.
  */
 
 import { jest } from '@jest/globals';
 import { spawnSync } from 'child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
+import {
+  mkdtemp, mkdir, readFile, readdir, rm, writeFile,
+} from 'fs/promises';
 import http from 'http';
-import { tmpdir } from 'os';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import codex from '../src/lib/adapters/codex.js';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS, PUBLIC_CODEX_TOOLS_CODE, checkOfferedTools, readOfferedTools, unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
+import { meetsMinimumVersion } from '../src/lib/adapters/tested-version.js';
 
 // Each test starts Codex at least once.
 jest.setTimeout(60000);
 
-const hasCodex = process.platform === 'darwin'
-  && spawnSync('codex', ['--version'], { encoding: 'utf8' }).status === 0;
-if (!hasCodex) console.warn('adapters.codex.public-tools: no codex on this Mac or platform, real-binary checks skipped');
+const mac = process.platform === 'darwin';
+const canSandbox = mac || (process.platform === 'linux'
+  && spawnSync('bwrap', ['--unshare-user', '--unshare-net', '--ro-bind', '/', '/', 'true']).status === 0);
+const installed = canSandbox ? spawnSync('codex', ['--version'], { encoding: 'utf8' }) : null;
+const hasCodex = installed?.status === 0;
+if (!hasCodex) console.warn('adapters.codex.public-tools: no codex here, or no sandbox for it, real-binary checks skipped');
 const describeWithCodex = hasCodex ? describe : describe.skip;
+// A Codex whose own catalog has gpt-6.2. 0.162.1's hasn't, and 0.172.0 is the
+// oldest later one tried.
+const testWithNewModels = hasCodex && meetsMinimumVersion(installed.stdout.trim().split(' ').at(-1), '0.172.0')
+  ? test : test.skip;
+// Codex refuses to put its sandbox helper under Linux's temp folder.
+const ROOT_PARENT = mac ? tmpdir() : homedir();
+// How a read the sandbox refuses ends: Seatbelt says no, bwrap has no such file.
+const REFUSED = mac ? /operation not permitted/i : /no such file|permission denied|not permitted/i;
 
 const message = (text) => ({
   type: 'message', role: 'assistant', id: 'm1', content: [{ type: 'output_text', text }],
@@ -90,6 +103,15 @@ const outputOf = (body, callId) => JSON.stringify(
   (body.input || []).find((item) => item.call_id === callId && /output/.test(item.type))?.output ?? null,
 );
 
+// A model names a tool's namespace when it calls it. `body` is the request that
+// offered the tool.
+const callOffered = (body, name, callId, args) => {
+  const offered = [...(body.tools || []), ...(body.input || [])
+    .filter((item) => item.type === 'additional_tools').flatMap((item) => item.tools)];
+  const namespace = offered.find((tool) => tool.type === 'namespace' && tool.tools.some((inner) => inner.name === name))?.name;
+  return { type: 'function_call', ...(namespace ? { namespace } : {}), name, call_id: callId, arguments: JSON.stringify(args) };
+};
+
 const runExec = (callId, source) => ({
   type: 'custom_tool_call', call_id: callId, namespace: 'functions', name: 'exec', input: source,
 });
@@ -133,11 +155,12 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     expect([...hosts]).toEqual([`127.0.0.1:${model.port}`]);
     expect(model.refused).not.toContain('api.openai.com:443');
     model.sessionId = result.newSessionId;
+    model.answer = result.text;
     return model.requests;
   };
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), 'commonly-codex-tools-'));
+    root = await mkdtemp(join(ROOT_PARENT, 'commonly-codex-tools-'));
     await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
     await writeFile(
       join(root, 'operator', 'auth.json'),
@@ -154,7 +177,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
   test('gpt-5.5 is offered the shell, file edits and view_image, and no other Codex built-in', async () => {
     const [first] = await runTurn({ modelName: 'gpt-5.5', reply: () => null });
     expect(toolNames(first.body).sort()).toEqual(
-      ['apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin'],
+      ['apply_patch', 'exec_command', 'view_image', 'write_stdin'],
     );
   });
 
@@ -171,7 +194,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     const names = toolNames(requests[0].body);
     const nested = outputOf(requests.at(-1).body, 'list');
     for (const tool of ['exec_command', 'apply_patch', 'view_image']) expect(nested).toContain(tool);
-    for (const tool of ['web__run', 'create_goal', 'get_goal', 'update_goal']) {
+    for (const tool of ['web__run', 'create_goal', 'get_goal', 'update_goal', 'list_agent_models', 'request_user_input"']) {
       expect(nested).not.toContain(tool);
       expect(names).not.toContain(tool);
     }
@@ -194,7 +217,8 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     });
     const last = requests.at(-1).body;
     expect(outputOf(last, 'inside')).toContain('data:image/png;base64,');
-    expect(outputOf(last, 'outside')).toContain('Operation not permitted');
+    expect(outputOf(last, 'outside')).toMatch(REFUSED);
+    expect(outputOf(last, 'outside')).not.toContain('data:image');
   });
 
   test('a denied folder stays closed to the shell and view_image', async () => {
@@ -202,7 +226,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
       'base64',
     );
-    const denied = await mkdtemp('/private/tmp/commonly-codex-denied-');
+    const denied = await mkdtemp(`${mac ? '/private' : ''}/tmp/commonly-codex-denied-`);
     try {
       const file = join(denied, 'a.png');
       await writeFile(file, png);
@@ -219,9 +243,9 @@ describeWithCodex('a public codex seat, on the real binary', () => {
         ][index] || null,
       });
       const last = requests.at(-1).body;
-      expect(outputOf(last, 'view')).toContain('Operation not permitted');
+      expect(outputOf(last, 'view')).toMatch(REFUSED);
       expect(outputOf(last, 'view')).not.toContain('data:image');
-      expect(outputOf(last, 'shell')).toContain('operation not permitted');
+      expect(outputOf(last, 'shell')).toMatch(REFUSED);
     } finally {
       await rm(denied, { recursive: true, force: true });
     }
@@ -254,7 +278,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
       '#!/bin/bash',
       'out=()',
       'while [ $# -gt 0 ]; do',
-      '  if [ "$1" = -c ] && [[ "$2" =~ ^(web_search=|features\\.|agents\\.) ]]; then shift 2; continue; fi',
+      '  if [ "$1" = -c ] && [[ "$2" =~ ^(web_search=|features\\.|agents\\.|tools\\.) ]]; then shift 2; continue; fi',
       '  out+=("$1"); shift',
       'done',
       `exec ${JSON.stringify(spawnSync('which', ['codex'], { encoding: 'utf8' }).stdout.trim())} "${"${out[@]}"}"`,
@@ -269,7 +293,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
 
     const requests = await runTurn({ modelName: 'gpt-5.5', sessionId: model.sessionId });
     expect(toolNames(requests.at(-1).body).sort()).toEqual(
-      ['apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin'],
+      ['apply_patch', 'exec_command', 'view_image', 'write_stdin'],
     );
   });
 
@@ -345,9 +369,60 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     expect(JSON.stringify(found.tools)).not.toContain('spawn_agent');
   });
 
+  const filesHolding = async (text) => {
+    const found = [];
+    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+      const file = join(entry.parentPath, entry.name);
+      if (entry.isFile() && (await readFile(file)).includes(text)) found.push(file.slice(root.length + 1));
+    }
+    return found;
+  };
+
+  // F881: gpt-6.2 and later can send a message in the middle of a turn. Nobody
+  // is at the computer to read it, and it must go nowhere else either.
+  testWithNewModels('a message a gpt-6.2 model sends mid-turn reaches nothing, and the turn\'s own answer is posted', async () => {
+    const requests = await runTurn({
+      modelName: 'gpt-6.2-sol',
+      reply: (index, body) => (index === 0
+        ? [callOffered(body, 'send_message_to_user_async', 'send', { message: 'MID-TURN-TEXT' })]
+        : [message('the answer')]),
+    });
+    expect(toolNames(requests[0].body)).toContain('send_message_to_user_async');
+    expect(outputOf(requests.at(-1).body, 'send')).toContain('accepted');
+    expect(requests).toHaveLength(2);
+    expect(requests.filter((request) => request.subagent)).toEqual([]);
+    expect(model.refused).toEqual([]);
+    expect(model.answer).toBe('the answer');
+    // Codex's own record of the turn, in the seat's Codex home, and no other file.
+    const files = await filesHolding('MID-TURN-TEXT');
+    expect(files.filter((file) => !file.startsWith('public/'))).toEqual([]);
+  });
+
+  testWithNewModels('with nothing said after it, that message is the turn\'s answer', async () => {
+    await runTurn({
+      modelName: 'gpt-6.2-sol',
+      reply: (index, body) => (index === 0
+        ? [message('before it'), callOffered(body, 'send_message_to_user_async', 'send', { message: 'MID-TURN-TEXT' })]
+        : []),
+    });
+    expect(model.answer).toBe('MID-TURN-TEXT');
+  });
+
+  // With no model named, the one this Codex starts on: the newest people get.
+  test('no model is offered a way to ask the person at the computer that waits for them', async () => {
+    for (const modelName of [undefined, 'gpt-5.5']) {
+      let offered;
+      // eslint-disable-next-line no-await-in-loop
+      await runTurn({ modelName, reply: () => null, check: async (opts) => { offered = await readOfferedTools(opts); } });
+      expect(offered.filter((name) => /request_user_input$/.test(name))).toEqual([]);
+    }
+  });
+
   // F769: before a public seat's turn, the adapter reads what this Codex offers
   // it, through a dry turn of its own against a stub, with a stub MCP server.
-  test.each(['gpt-5.5', 'gpt-5.6', 'gpt-6-astra'])('the start check reads %s\'s tools, all of them measured', async (modelName) => {
+  test.each([
+    undefined, 'gpt-5.5', 'gpt-5.6', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra',
+  ])('the start check reads %s\'s tools, all of them measured', async (modelName) => {
     let offered;
     await runTurn({
       modelName,

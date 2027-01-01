@@ -16,6 +16,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
 import {
+  MEASURED_CODEX_VERSIONS,
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
   TOOL_CHECK_KEY,
@@ -753,7 +754,26 @@ describe('publicCodexToolsError', () => {
   test('names several tools', () => {
     const error = publicCodexToolsError({ version: '0.170.0', model: null, tools: ['a', 'b'] });
     expect(error.message).toContain('Codex 0.170.0 offers tools this seat has not been checked with: a, b.');
-    expect(error.message).toContain('update the Commonly CLI');
+    expect(error.message).toContain('Updating the Commonly CLI helps only if');
+  });
+
+  const works = MEASURED_CODEX_VERSIONS.at(-1);
+
+  test.each([['older', '0.170.0'], ['newer', '0.190.0'], ['newer alpha', '0.190.0-alpha.2']])(
+    'on an %s version that was not measured, it names the newest one that was', (_label, version) => {
+      const error = publicCodexToolsError({ version, model: null, tools: ['a'] });
+      expect(error.workingVersion).toBe(works);
+      expect(error.message).toContain(`Install Codex ${works}`);
+      expect(error.message).toContain(`npm install -g @openai/codex@${works}`);
+      expect(error.message).toContain(`checked with Codex ${version}.`);
+    },
+  );
+
+  test.each(MEASURED_CODEX_VERSIONS)('on %s, which was measured, it names the model instead', (version) => {
+    const error = publicCodexToolsError({ version, model: 'gpt-9', tools: ['a'] });
+    expect(error.workingVersion).toBeUndefined();
+    expect(error.message).toContain('Give the agent a model whose tools were measured');
+    expect(error.message).not.toContain('npm install');
   });
 });
 

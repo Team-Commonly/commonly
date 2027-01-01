@@ -2540,12 +2540,13 @@ describe('codex adapter — a public seat runs with Commonly\'s tools only', () 
     'features.plugins=false',
     'features.apps=false',
     'analytics.enabled=false',
+    'tools.experimental_request_user_input.enabled=false',
   ];
   const configFlags = (args) => args.map((a, i) => (a === '-c' ? args[i + 1] : null)).filter(Boolean);
 
   const zeroDepth = 'agents.max_depth=0';
 
-  const spawnSeat = async ({ sandbox, sessionId = null }) => {
+  const spawnSeat = async ({ sandbox, sessionId = null, version }) => {
     const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
     const root = await mkdtemp(join(tmpdir(), 'commonly-codex-builtins-'));
     try {
@@ -2557,6 +2558,7 @@ describe('codex adapter — a public seat runs with Commonly\'s tools only', () 
         agentName: 'builtins-test-agent',
         _publicCodexHome: join(root, 'public'),
         _spawnImpl: impl,
+        ...(version ? { _codexVersion: version } : {}),
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -2576,6 +2578,21 @@ describe('codex adapter — a public seat runs with Commonly\'s tools only', () 
     const args = await spawnSeat({ sandbox: { trust: 'public', mode: 'workspace' }, sessionId: 'thread-1' });
     expect(args.slice(args.indexOf('exec'), args.indexOf('exec') + 3)).toEqual(['exec', 'resume', 'thread-1']);
     expect(configFlags(args)).toEqual(expect.arrayContaining(builtinFlags));
+  });
+
+  // Codex refuses to start on `--disable` with a name it doesn't know, and from
+  // 0.175.0 on `-c` refuses a feature that came later.
+  const gates = 'statsig_gates';
+  const modelList = 'model_catalog_lookup';
+  test.each([
+    ['0.159.3', []], ['0.174.0', []], ['0.175.0', [gates]], ['0.176.0', [gates, modelList]], ['0.180.0', [gates, modelList]],
+  ])('Codex %s is asked to turn off only the features it has: %j', async (version, has) => {
+    for (const sessionId of [null, 'thread-1']) {
+      const args = await spawnSeat({ sandbox: { trust: 'public', mode: 'workspace' }, sessionId, version });
+      const disabled = args.flatMap((arg, i) => (arg === '--disable' ? [args[i + 1]] : []));
+      expect(disabled).toEqual(has);
+      expect(configFlags(args).some((flag) => flag.includes(modelList) || flag.includes(gates))).toBe(false);
+    }
   });
 
   test('agent depth 0 goes to every public seat', async () => {

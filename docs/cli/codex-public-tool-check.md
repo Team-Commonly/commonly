@@ -79,19 +79,27 @@ model and effort, before the seat's VM boots or its HOME is touched.
   (microVM guest)`), so a host Codex of the same number is read separately.
 
 Measured by the Windows smoke (step 3b) with Codex 0.172.0 in the guest:
-`spike-model`, gpt-5.5 and gpt-6.1-sol, the last with its tools nested under
-`exec`, are all read and all pass. A seat turn's own check costs one dry turn,
-about one VM boot.
+`spike-model`, gpt-5.5, gpt-6.1-sol, whose tools are nested under `exec`, and
+gpt-6.2-sol, the model this Codex starts on, are all read and all pass. A seat
+turn's own check costs one dry turn, about one VM boot.
 
 ## What a refusal does
 
 The seat's turn throws `public_codex_tools` before Codex starts. Its log names
 each unmeasured tool, the Codex version and the model. The pod hears a line that
-names neither: Codex offers a tool the seat hasn't been tested with, and
-whoever runs it needs to update the Commonly CLI or install a Codex version it
-has been tested with. The event waits, like one refused for its Codex version.
-A microVM seat's log names the one fix that applies: its Codex changes only
-with the Commonly CLI.
+names none of them, and says what whoever runs the seat can do. That depends on
+the Codex installed:
+
+- **A version that isn't in `MEASURED_CODEX_VERSIONS`.** The line and the log
+  name the newest version in it, which is known to work. They also say that
+  updating the Commonly CLI may not help: in the first days after a Codex
+  release, the newest CLI may not have been checked with it either.
+- **A version that is in it.** The tool comes with the model, so another Codex
+  wouldn't help: give the seat another model, or update the Commonly CLI.
+- **A microVM seat.** Its Codex changes only with the Commonly CLI, and the log
+  says so.
+
+The event waits, like one refused for its Codex version.
 
 A check that couldn't read the tools gets no line of its own. It is retried.
 That includes a check that couldn't set itself up (its scratch folder, its
@@ -109,13 +117,41 @@ this check.
 
 ## The measured set
 
-`MEASURED_PUBLIC_CODEX_TOOLS`, measured on codex-cli 0.162.1 through the public
-flags, with an MCP server, for gpt-5.5, gpt-5.6 and gpt-6 models. To admit a
-new tool, measure what it can reach under the public profile, turn it off in
-`PUBLIC_BUILTIN_TOOL_FLAGS` if a stranger shouldn't have it, and add it to the
-set only once it is safe to offer. `adapters.codex.public-tools.test.mjs` runs
-the check on the real binary for each model, where `codex` is installed on
-macOS.
+`MEASURED_PUBLIC_CODEX_TOOLS`, measured on the versions in
+`MEASURED_CODEX_VERSIONS` (codex-cli 0.159.3, 0.162.1 and 0.180.0, on macOS and
+Linux) through the public flags, with an MCP server, for the model each starts on
+and for gpt-5.5, gpt-5.6 and gpt-6 models. To admit a new tool, turn it off in
+`PUBLIC_BUILTIN_TOOL_FLAGS` if Codex has a switch for it. If it has none, measure
+what the tool can reach under the public profile, and add it to the set only once
+it is safe to offer. Then add the Codex version to `MEASURED_CODEX_VERSIONS`.
+A switch for a feature that came in 0.175.0 or later goes in
+`PUBLIC_BUILTIN_TOOL_FEATURES`, with the version it came in: from 0.175.0 on, `-c`
+refuses a key it doesn't know, and `--disable` refuses an unknown name on every
+version.
+
+One of those features isn't a tool. From 0.175.0 on, Codex asks OpenAI for
+feature decisions when it starts, even with `analytics.enabled=false`
+(`statsig_gates`). A public seat runs with that off, so a decision that changes
+later can't change what was measured, and a turn on an API key contacts only its
+model route.
+
+`adapters.codex.public-tools.test.mjs` runs the check on the real binary for each
+model, where `codex` is installed, on macOS and on Linux with bwrap.
+
+New since 0.162.1, all of them in 0.180.0:
+
+| Tool | What it does | Here |
+|---|---|---|
+| `list_agent_models` | lists models for agents the turn starts | off: `--disable model_catalog_lookup`, from Codex 0.176.0 on |
+| `message_user.request_user_input` | asks the person at the computer, as `request_user_input` did under its old name | off: `tools.experimental_request_user_input.enabled=false` |
+| `send_message_to_user_async` | writes a message to Codex's own output in the middle of a turn | in the set: the catalog entry of gpt-6.2 and later brings it (0.172.0 has it too), and Codex has no switch for it |
+
+Measured on gpt-6.2 and on 0.180.0's default model (gpt-6.3): a message sent with
+`send_message_to_user_async` is written to Codex's own record of the turn and to
+no other file. It opens no connection and starts no other session. Codex tells the
+model it was accepted, but the seat posts only the last message of a turn. So one
+sent before the answer is never seen in the pod, and one with nothing after it is
+the turn's answer.
 
 ## Limits
 
