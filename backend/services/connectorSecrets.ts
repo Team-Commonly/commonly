@@ -118,6 +118,7 @@ const upsertEncrypted = async (
   spec: ConnectorSecretKindSpec,
   encrypted: Pick<IConnectorSecret, 'ciphertext' | 'iv' | 'tag' | 'keyId'>,
   writeGeneration?: number,
+  suppliedBy?: string | null,
 ): Promise<IConnectorSecret> => {
   // The filter carries `kind` as well as `integrationId`, on BOTH the upsert and
   // the retry. Filtered on `integrationId` alone the second kind does not
@@ -136,7 +137,13 @@ const upsertEncrypted = async (
       ],
     };
   const update = {
-    $set: { provider: spec.provider, ...encrypted, ...(writeGeneration === undefined ? {} : { writeGeneration }) },
+    $set: {
+      provider: spec.provider,
+      ...encrypted,
+      ...(writeGeneration === undefined ? {} : { writeGeneration }),
+      ...(suppliedBy ? { suppliedBy } : {}),
+    },
+    ...(suppliedBy === null ? { $unset: { suppliedBy: 1 } } : {}),
   };
   try {
     return await ConnectorSecret.findOneAndUpdate(
@@ -163,15 +170,20 @@ export class ConnectorSecretStaleWrite extends Error {
   }
 }
 
+/**
+ * `suppliedBy` names the person whose token this is, and null says it's the
+ * connector owner's. Left out, the record stays as it is.
+ */
 export const put = async (
   integrationId: string,
   spec: ConnectorSecretKindSpec,
   material: string,
   writeGeneration?: number,
+  suppliedBy?: string | null,
 ): Promise<string> => {
   if (!material) throw new ConnectorSecretConfigurationError('Connector secret material must not be empty.');
   const secret = await upsertEncrypted(
-    asObjectId(integrationId), spec, encrypt(material, parseKeyRing()), writeGeneration,
+    asObjectId(integrationId), spec, encrypt(material, parseKeyRing()), writeGeneration, suppliedBy,
   );
   return String(secret._id);
 };
@@ -221,6 +233,21 @@ export const writeGenerationOf = async (ref: string): Promise<number | null> => 
     Pick<IConnectorSecret, 'writeGeneration'> | null;
   if (!secret) throw new ConnectorSecretNotFoundError(ref);
   return typeof secret.writeGeneration === 'number' ? secret.writeGeneration : null;
+};
+
+/**
+ * Store `next` in `ref` only while it still holds `held`. It never creates one:
+ * false when the secret is gone or holds something else, with nothing written.
+ * For a token refresh, whose answer can come back after the token it was made
+ * from was replaced or removed.
+ */
+export const replaceIfHolding = async (ref: string, held: string, next: string): Promise<boolean> => {
+  if (!next) throw new ConnectorSecretConfigurationError('Connector secret material must not be empty.');
+  const secret = await ConnectorSecret.findById(ref) as IConnectorSecret | null;
+  const ring = parseKeyRing();
+  if (!secret || decrypt(secret, ring) !== held) return false;
+  const replaced = await ConnectorSecret.updateOne({ _id: secret._id, iv: secret.iv }, { $set: encrypt(next, ring) });
+  return replaced.matchedCount === 1;
 };
 
 export const revoke = async (ref: string | undefined): Promise<void> => {
@@ -281,6 +308,7 @@ module.exports = {
   putIfAbsent,
   get,
   writeGenerationOf,
+  replaceIfHolding,
   revoke,
   revokeOwnWrite,
   writeMarkOf,

@@ -47,6 +47,8 @@ export const INTEGRATION_SECRET_CONFIG_KEYS = [
   'feedRefreshTokenRef',
   // The GroupMe access token's ref (`services/chatConnectorTokens`).
   'accessTokenRef',
+  // Who entered the GroupMe bot id, kept only so it can go with their account.
+  'botIdSuppliedBy',
 ] as const;
 
 export const toPublicIntegrationConfig = (

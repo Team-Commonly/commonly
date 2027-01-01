@@ -15,7 +15,7 @@ const { normalizeBufferMessage } = require('../integrations/normalizeBufferMessa
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
-const { storeFeedTokens } = require('./feedCredentials');
+const { replaceRefreshedFeedTokens } = require('./feedCredentials');
 // eslint-disable-next-line global-require
 const { refuseIfPodClosed, PodClosedError } = require('./podWriteFence');
 
@@ -48,6 +48,8 @@ interface IntegrationDoc {
     lastExternalId?: string;
     lastExternalTimestamp?: Date;
     maxBufferSize?: number;
+    feedAccessTokenRef?: string;
+    feedRefreshTokenRef?: string;
   };
 }
 
@@ -57,6 +59,8 @@ interface SyncMeta {
   lastExternalIdsByUser?: Record<string, string>;
   watchedUserIds?: string[];
   tokenRefreshed?: boolean;
+  // The tokens the sync read, which the refreshed ones replace.
+  refreshedFrom?: { accessToken?: string; refreshToken?: string };
   refreshedAccessToken?: string;
   refreshedRefreshToken?: string;
   refreshedTokenType?: string;
@@ -403,26 +407,22 @@ async function syncExternalFeeds(): Promise<FeedSyncResult[]> {
           }, {});
           updateSet['config.lastExternalIdsByUser'] = pruned;
         }
-        if (syncResult.meta?.tokenRefreshed) {
-          // The refreshed pair goes back through the connector-secret store; the
-          // row keeps only the refs (`services/feedCredentials`).
-          const refs = await storeFeedTokens(String(integration._id), integration.type, {
-            accessToken: syncResult.meta.refreshedAccessToken,
-            refreshToken: syncResult.meta.refreshedRefreshToken,
-          });
-          Object.entries(refs).forEach(([key, ref]) => { updateSet[`config.${key}`] = ref; });
-        }
-        if (syncResult.meta?.tokenRefreshed && syncResult.meta?.refreshedTokenType) {
-          updateSet['config.tokenType'] = syncResult.meta.refreshedTokenType;
-        }
-        if (syncResult.meta?.tokenRefreshed && syncResult.meta?.refreshedScope) {
-          updateSet['config.oauthScopes'] = String(syncResult.meta.refreshedScope)
-            .split(/\s+/)
-            .map((entry) => entry.trim())
-            .filter(Boolean);
-        }
-        if (syncResult.meta?.tokenRefreshed && syncResult.meta?.refreshedExpiresIn) {
-          const seconds = Number(syncResult.meta.refreshedExpiresIn);
+        // The refreshed pair goes back to the connector-secret store, where the
+        // row's refs already point (`services/feedCredentials`), and its details
+        // go on the row only if it was kept.
+        const refreshed = syncResult.meta?.tokenRefreshed ? syncResult.meta : null;
+        if (refreshed && await replaceRefreshedFeedTokens(integration.config, refreshed.refreshedFrom || {}, {
+          accessToken: refreshed.refreshedAccessToken,
+          refreshToken: refreshed.refreshedRefreshToken,
+        })) {
+          if (refreshed.refreshedTokenType) updateSet['config.tokenType'] = refreshed.refreshedTokenType;
+          if (refreshed.refreshedScope) {
+            updateSet['config.oauthScopes'] = String(refreshed.refreshedScope)
+              .split(/\s+/)
+              .map((entry) => entry.trim())
+              .filter(Boolean);
+          }
+          const seconds = Number(refreshed.refreshedExpiresIn);
           if (Number.isFinite(seconds) && seconds > 0) {
             updateSet['config.tokenExpiresAt'] = new Date(Date.now() + (seconds * 1000));
           }

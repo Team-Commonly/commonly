@@ -51,6 +51,9 @@ const PodInviteSchema = new Schema<IPodInvite>(
   { timestamps: true },
 );
 
+// Account deletion ends every link a person made.
+PodInviteSchema.index({ createdBy: 1 });
+
 PodInviteSchema.methods.isUsable = function isUsable(this: IPodInvite): boolean {
   if (this.revokedAt) return false;
   if (this.expiresAt && this.expiresAt.getTime() < Date.now()) return false;

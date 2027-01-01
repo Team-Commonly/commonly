@@ -473,6 +473,8 @@ AgentInstallationSchema.index({ installedBy: 1, status: 1 });
 // chosen but gains a FETCH stage (288 documents pulled to read a field the
 // index already holds).
 AgentInstallationSchema.index({ status: 1, agentName: 1, instanceId: 1, installedBy: 1, _id: 1 });
+// Account deletion finds the settings a person saved on any agent.
+AgentInstallationSchema.index({ 'config.suppliedBy.by': 1 }, { sparse: true });
 
 AgentInstallationSchema.statics.getInstalledAgents = function (podId: Types.ObjectId) {
   return this.find({ podId, status: 'active' }).lean();

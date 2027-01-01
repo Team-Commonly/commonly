@@ -8,9 +8,11 @@ jest.mock('../../../config/db-pg', () => ({
 jest.mock('../../../config/socket', () => ({
   getIO: () => ({ to: mockTo }),
 }));
+const mockMirror = jest.fn();
+jest.mock('../../../services/pgMirrorWrite', () => ({ mirrorPodCreated: (...args) => mockMirror(...args) }));
 
 const {
-  emitNotConnectedLine, emitOfflineLine, emitPausedLine, emitRemovedLine, emitStoppedLine, emitSystemActionLine,
+  emitConnectionEndedLine, emitNotConnectedLine, emitOfflineLine, emitPausedLine, emitRemovedLine, emitStoppedLine, emitSystemActionLine,
   hasOfflineLineSince, hasPausedLineSince, hasRemovedLineSince, hasStoppedLineSince,
   emitUnsandboxedPodLine, hasUnsandboxedLineSince, emitAgentsWaitingLine,
 } = require('../../../services/systemActionLineService');
@@ -41,6 +43,96 @@ it('persists one structured system row and broadcasts the same line without a wa
     payload: expect.objectContaining({ action: 'task-claimed', taskId: 'TASK-406' }),
     user: expect.objectContaining({ username: 'forge-agent', profile_picture: '/avatars/forge.png', isBot: true }),
   }));
+});
+
+const noSuchPod = () => Object.assign(new Error('fk'), { code: '23503' });
+
+it('says a connection ended without naming the person', async () => {
+  const line = { podId: 'pod-1', userId: 'user-1', label: 'Slack', connectionId: 'conn-1' };
+  await emitConnectionEndedLine(line);
+  const [, params] = mockQuery.mock.calls[0];
+  expect(params.slice(0, 3)).toEqual(['pod-1', 'user-1',
+    'Slack is no longer connected to this pod, because the person who connected it deleted their account.']);
+  expect(JSON.parse(params[3])).toEqual({ kind: 'system-action', action: 'connection-ended', actorName: 'Slack', connectionId: 'conn-1' });
+  expect(mockEmit).toHaveBeenCalledWith('newMessage', expect.objectContaining({
+    user: expect.objectContaining({ username: 'Deleted user' }),
+  }));
+
+  mockQuery.mockRejectedValueOnce(new Error('down'));
+  await expect(emitConnectionEndedLine(line)).rejects.toThrow('down');
+  expect(mockMirror).not.toHaveBeenCalled();
+});
+
+it('copies a pod Postgres does not have before saying a connection ended there', async () => {
+  const line = { podId: 'pod-1', userId: 'user-1', label: 'Slack', connectionId: 'conn-1' };
+  mockMirror.mockResolvedValueOnce(true);
+  mockQuery.mockRejectedValueOnce(noSuchPod());
+  await emitConnectionEndedLine(line);
+  expect(mockMirror).toHaveBeenCalledWith('pod-1');
+  expect(mockQuery).toHaveBeenCalledTimes(2);
+  expect(mockEmit).toHaveBeenCalledTimes(1);
+});
+
+it('asks for another try when the pod can\'t be copied, and gives up on one that is gone', async () => {
+  const line = { podId: 'pod-1', userId: 'user-1', label: 'Slack', connectionId: 'conn-1' };
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  mockQuery.mockRejectedValue(noSuchPod());
+  mockMirror.mockResolvedValueOnce(false);
+  await expect(emitConnectionEndedLine(line)).rejects.toThrow('could not be copied');
+  mockMirror.mockResolvedValueOnce(true); // nothing to copy any more
+  await expect(emitConnectionEndedLine(line)).resolves.toBeUndefined();
+  expect(mockEmit).not.toHaveBeenCalled();
+  console.warn.mockRestore();
+});
+
+it.each([
+  ['ingest-token-ended', 'An incoming-message token on Slack stopped working'],
+  ['chat-token-ended', 'Agents here can no longer read the Slack group'],
+  ['feed-token-ended', 'The Slack feed stopped'],
+  ['bot-id-ended', 'The Slack connector here needs a new bot ID'],
+  ['app-install-ended', 'Slack can no longer use this pod'],
+  ['invite-links-ended', 'Some invite links to this pod stopped working'],
+  ['agent-webhook-ended', 'Slack no longer gets this pod\'s events at its webhook'],
+  ['agent-keys-ended', 'A key or tool in Slack\'s settings stopped working'],
+])('says %s once, in its own words', async (action, text) => {
+  const line = { podId: 'pod-1', userId: 'user-1', label: 'Slack', connectionId: 'conn-1', action };
+  await emitConnectionEndedLine(line);
+  const [, params] = mockQuery.mock.calls[0];
+  expect(params[2]).toContain(text);
+  expect(JSON.parse(params[3]).action).toBe(action);
+  expect(params[4]).toBe(`${action}:pod-1:user-1:conn-1`);
+  // Its key is taken: an earlier try wrote the line.
+  mockQuery.mockRejectedValueOnce(Object.assign(new Error('taken'), { code: '23505' }));
+  await emitConnectionEndedLine(line);
+  expect(mockEmit).toHaveBeenCalledTimes(1);
+  expect(mockMirror).not.toHaveBeenCalled();
+});
+
+it('says a connection ended once for each connection, however often it is asked and by two workers at once', async () => {
+  const { newDb } = require('pg-mem');
+  const db = newDb();
+  db.public.none('CREATE TABLE system_line_keys (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)');
+  db.public.none(`CREATE TABLE messages (
+    id SERIAL PRIMARY KEY, pod_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    content TEXT NOT NULL, message_type TEXT NOT NULL, payload JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+  const { Pool } = db.adapters.createPg();
+  const pool = new Pool();
+  mockQuery.mockImplementation((sql, params) => pool.query(sql, params));
+  try {
+    const line = { podId: 'pod-1', userId: 'user-1', label: 'Slack', connectionId: 'conn-1' };
+    for (const next of [line, line, { ...line, connectionId: 'conn-2' }, { ...line, podId: 'pod-2' }, { ...line, userId: 'user-2' }, line]) {
+      await emitConnectionEndedLine(next);
+    }
+    // Not said before, so only the key keeps the two from both writing it.
+    const fresh = { ...line, connectionId: 'conn-3' };
+    await Promise.all([emitConnectionEndedLine(fresh), emitConnectionEndedLine(fresh)]);
+    const { rows } = await pool.query('SELECT pod_id FROM messages ORDER BY id');
+    expect(rows.map((row) => row.pod_id)).toEqual(['pod-1', 'pod-1', 'pod-2', 'pod-1', 'pod-1']);
+  } finally {
+    await pool.end();
+  }
 });
 
 it('executes the INSERT and reads the table-generated identity, timestamp and JSON payload back', async () => {

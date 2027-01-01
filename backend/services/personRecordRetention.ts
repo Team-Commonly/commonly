@@ -38,7 +38,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE = 500;
 // A request or socket already open when the account went can still write a row
 // (a closing socket stamps a visit), so the pass repeats for this long.
-const LATE_WRITE_MS = DAY_MS;
+export const LATE_WRITE_MS = DAY_MS;
 
 export const personRecordCutoff = (now = new Date()): Date => new Date(now.getTime() - PERSON_RECORD_DAYS * DAY_MS);
 

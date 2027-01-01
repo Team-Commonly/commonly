@@ -25,7 +25,7 @@ const connectorSecrets = require('../services/connectorSecrets');
 // eslint-disable-next-line global-require
 const { DISCORD_WEBHOOK_URL } = require('../services/connectorSecretKinds');
 // eslint-disable-next-line global-require
-const { isFeedType, takeFeedTokens, storeFeedTokens } = require('../services/feedCredentials');
+const { isFeedType, takeFeedTokens, storeFeedTokens, feedRefreshTokenRemoval } = require('../services/feedCredentials');
 const { isChatTokenType, takeChatTokens, storeGroupmeAccessToken } = require('../services/chatConnectorTokens');
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -1413,14 +1413,24 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     // appended (or closed) since the read above. Only write the requested
     // top-level fields; a gates map still replaces that one field as before.
     let written = incoming;
+    // A token someone else saves on this connector goes with their account, so
+    // the store keeps whose it is. The connector stays its maker's.
+    const suppliedBy = integration.createdBy?.toString() === requesterId ? null : requesterId;
+    let replacesSignIn = false;
+    let removeEarlierRefreshToken: (() => Promise<void>) | undefined;
     if (incoming && isFeedType(integration.type)) {
       // A supplied token is stored through connectorSecrets; the row takes the ref.
       const { rest, tokens } = takeFeedTokens(incoming);
-      written = { ...rest, ...await storeFeedTokens(String(integrationId), integration.type || '', tokens) };
+      // A new X access token on its own replaces the whole sign-in, as in the
+      // admin form, so the old one's refresh token and expiry go with it.
+      const typed = (token: unknown): boolean => typeof token === 'string' && token.trim() !== '';
+      replacesSignIn = integration.type === 'x' && typed(tokens.accessToken) && !typed(tokens.refreshToken);
+      if (replacesSignIn) removeEarlierRefreshToken = await feedRefreshTokenRemoval(currentConfig);
+      written = { ...rest, ...await storeFeedTokens(String(integrationId), integration.type || '', tokens, suppliedBy) };
     }
     if (incoming && isChatTokenType(integration.type)) {
       const { rest, accessToken } = takeChatTokens(integration.type, incoming);
-      written = { ...rest, ...await storeGroupmeAccessToken(String(integrationId), accessToken) };
+      written = { ...rest, ...await storeGroupmeAccessToken(String(integrationId), accessToken, suppliedBy) };
     }
     if (incoming && written) {
       Object.keys(written).forEach((key) => {
@@ -1434,6 +1444,17 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
           update.$unset = { 'config.connectCode': '', 'config.connectCodeExpiresAt': '' };
         }
       }
+      // Posting as a GroupMe bot takes only its id, so the id goes with whoever
+      // entered it, like the token above.
+      if (integration.type === 'groupme' && 'botId' in incoming
+        && String(nextConfig.botId ?? '') !== String(currentConfig.botId ?? '')
+        && (suppliedBy || currentConfig.botIdSuppliedBy)) {
+        update['config.botIdSuppliedBy'] = suppliedBy;
+      }
+    }
+    if (replacesSignIn) {
+      update.$unset = { ...update.$unset as Record<string, unknown> | undefined, 'config.feedRefreshTokenRef': 1 };
+      if (!incoming || !('tokenExpiresAt' in incoming)) update['config.tokenExpiresAt'] = null;
     }
     if (podId !== undefined) update.podId = podId;
     if (typeof status === 'string') update.status = status;
@@ -1445,6 +1466,8 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     // The selector is the canonical ObjectId parsed at the route boundary;
     // the access check above authorises that exact document before this write.
     const updated = await Integration.findByIdAndUpdate(integrationId, update, { returnDocument: 'after' });
+    // After the row let go of it: a row pointing at a deleted token can't sync.
+    await removeEarlierRefreshToken?.();
     // The write gate is not the read gate: canOperateIntegration admits the pod
     // creator, so an unprojected echo here would return the routing state the
     // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer). An

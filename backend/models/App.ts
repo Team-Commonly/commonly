@@ -75,7 +75,9 @@ const AppSchema = new Schema<IApp>(
     description: { type: String, default: '' },
     homepage: { type: String, default: '' },
     callbackUrl: { type: String, default: '' },
-    webhookUrl: { type: String, required: true },
+    // Emptied when the owner's account is deleted, and the app's installs still
+    // save it after that.
+    webhookUrl: { type: String, required(this: IApp) { return this.isNew; } },
     webhookSecretHash: { type: String, required: true },
     clientId: { type: String, required: true, unique: true },
     clientSecretHash: { type: String, required: true },
@@ -136,6 +138,7 @@ const AppSchema = new Schema<IApp>(
   { timestamps: true, collection: 'apps' },
 );
 
+AppSchema.index({ ownerId: 1 });
 AppSchema.index({ 'marketplace.published': 1, 'marketplace.category': 1 });
 AppSchema.index({ name: 'text', description: 'text', 'agent.purpose': 'text' });
 

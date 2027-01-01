@@ -37,7 +37,7 @@ jest.mock('../../../services/agentEventService', () => ({
 }));
 
 jest.mock('../../../services/feedCredentials', () => ({
-  storeFeedTokens: jest.fn(),
+  replaceRefreshedFeedTokens: jest.fn(),
 }));
 
 const mongoose = require('mongoose');
@@ -48,7 +48,7 @@ const { AgentInstallation } = require('../../../models/AgentRegistry');
 const registry = require('../../../integrations');
 const AgentEventService = require('../../../services/agentEventService');
 const externalFeedService = require('../../../services/externalFeedService');
-const { storeFeedTokens } = require('../../../services/feedCredentials');
+const { replaceRefreshedFeedTokens } = require('../../../services/feedCredentials');
 const { refuseIfPodClosed, PodClosedError } = require('../../../services/podWriteFence');
 
 describe('externalFeedService', () => {
@@ -255,7 +255,10 @@ describe('externalFeedService', () => {
     expect(AgentEventService.enqueue).not.toHaveBeenCalled();
   });
 
-  test('persists refreshed OAuth tokens even when no new external posts are returned', async () => {
+  test.each([
+    ['persists refreshed OAuth tokens even when no new external posts are returned', true],
+    ['leaves the row\'s token details alone when the stored tokens changed during the refresh', false],
+  ])('%s', async (_, stored) => {
     Integration.find.mockReturnValue({
       lean: jest.fn().mockResolvedValue([
         {
@@ -265,16 +268,18 @@ describe('externalFeedService', () => {
           status: 'connected',
           isActive: true,
           createdBy: OWNER_ID,
-          config: { messageBuffer: [], maxBufferSize: 1000 },
+          config: { messageBuffer: [], maxBufferSize: 1000, feedAccessTokenRef: 'ref-access' },
         },
       ]),
     });
+    const refreshedFrom = { accessToken: 'old-access-token', refreshToken: 'old-refresh-token' };
     registry.get.mockReturnValue({
       syncRecent: jest.fn().mockResolvedValue({
         messages: [],
         content: 'No new posts',
         meta: {
           tokenRefreshed: true,
+          refreshedFrom,
           refreshedAccessToken: 'new-access-token',
           refreshedRefreshToken: 'new-refresh-token',
           refreshedTokenType: 'bearer',
@@ -284,7 +289,7 @@ describe('externalFeedService', () => {
       }),
     });
 
-    storeFeedTokens.mockResolvedValue({ feedAccessTokenRef: 'ref-access', feedRefreshTokenRef: 'ref-refresh' });
+    replaceRefreshedFeedTokens.mockResolvedValue(stored);
 
     const results = await externalFeedService.syncExternalFeeds();
 
@@ -293,28 +298,27 @@ describe('externalFeedService', () => {
       messageCount: 0,
       content: 'No new posts',
     }));
-    // The refreshed pair goes through the connector-secret store; the row's
-    // update carries only the refs.
-    expect(storeFeedTokens).toHaveBeenCalledWith('int-3', 'x', {
-      accessToken: 'new-access-token',
-      refreshToken: 'new-refresh-token',
-    });
-    const [, { $set }] = Integration.findByIdAndUpdate.mock.calls[0];
-    expect($set).not.toHaveProperty('config.accessToken');
-    expect($set).not.toHaveProperty('config.refreshToken');
-    expect(Integration.findByIdAndUpdate).toHaveBeenCalledWith(
-      'int-3',
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'connected',
-          errorMessage: null,
-          'config.feedAccessTokenRef': 'ref-access',
-          'config.feedRefreshTokenRef': 'ref-refresh',
-          'config.tokenType': 'bearer',
-          'config.oauthScopes': ['tweet.read', 'users.read', 'offline.access'],
-        }),
-      }),
+    // The refreshed pair replaces the one the sync read, in the connector-secret
+    // store. The row's refs already point there.
+    expect(replaceRefreshedFeedTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ feedAccessTokenRef: 'ref-access' }),
+      refreshedFrom,
+      { accessToken: 'new-access-token', refreshToken: 'new-refresh-token' },
     );
+    const [id, { $set }] = Integration.findByIdAndUpdate.mock.calls[0];
+    expect(id).toBe('int-3');
+    expect($set).toMatchObject({ status: 'connected', errorMessage: null });
+    ['accessToken', 'refreshToken', 'feedAccessTokenRef', 'feedRefreshTokenRef']
+      .forEach((field) => expect($set).not.toHaveProperty([`config.${field}`]));
+    if (stored) {
+      expect($set).toMatchObject({
+        'config.tokenType': 'bearer',
+        'config.oauthScopes': ['tweet.read', 'users.read', 'offline.access'],
+        'config.tokenExpiresAt': expect.any(Date),
+      });
+    } else {
+      ['tokenType', 'oauthScopes', 'tokenExpiresAt'].forEach((field) => expect($set).not.toHaveProperty([`config.${field}`]));
+    }
   });
 
   test('marks integration as error when sync fails', async () => {

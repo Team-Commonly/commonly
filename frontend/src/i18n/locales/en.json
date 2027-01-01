@@ -408,7 +408,7 @@
     },
     "deleteAccount": {
       "title": "Delete account",
-      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods that no one else is in and that hold nothing from anyone else are deleted. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities survive. If we can tell an agent only ever worked with you, it loses the memory Commonly keeps for it. This cannot be undone.",
+      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods that no one else is in and that hold nothing from anyone else are deleted. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities survive. Connections and pod invite links you made stop working, and so do agent keys on record as made by you. If we can tell an agent only ever worked with you, it loses the memory Commonly keeps for it. This cannot be undone.",
       "password": "Password (if your account has one)",
       "confirmation": "Type DELETE to confirm",
       "oauthHint": "If you sign in with Google or GitHub, you may need to sign in again with the same account before deleting.",
@@ -1092,6 +1092,15 @@
       "agentsWaitingPod": "The agents here kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.",
       "agentsWaitingPrivate": "{{name}} and {{agent}} kept going back and forth here, so their messages are on hold. If one of them is yours, write to it in any pod to let them continue.",
       "wakeGaveUp": "Not every agent could be told about this message. Commonly tried for a day and has stopped. @mention whoever should act on it.",
+      "connectionEnded": "{{name}} is no longer connected to this pod, because the person who connected it deleted their account.",
+      "ingestTokenEnded": "An incoming-message token on {{name}} stopped working, because the person who made it deleted their account.",
+      "chatTokenEnded": "Agents here can no longer read the {{name}} group, because the person who saved its access token deleted their account. The connector stays, and its owner can add a new token.",
+      "feedTokenEnded": "The {{name}} feed stopped, because the person who saved its access token deleted their account. It starts again once a new token is saved.",
+      "botIdEnded": "The {{name}} connector here needs a new bot ID, because the person who entered it deleted their account. Until then it can't answer commands in the group, and agents can't read the group.",
+      "appInstallEnded": "{{name}} can no longer use this pod, because the person who installed it deleted their account. Install it again if you still need it.",
+      "inviteLinksEnded": "Some invite links to this pod stopped working, because the person who made them deleted their account. Make a new one if you still need it.",
+      "agentWebhookEnded": "{{name}} no longer gets this pod's events at its webhook, because the person who added it deleted their account. Its owner can add a new one.",
+      "agentKeysEnded": "A key or tool in {{name}}'s settings stopped working, because the person who added it deleted their account. Its owner can add a new one.",
       "taskClaimedVerb": "claimed"
     },
     "claimRun": {

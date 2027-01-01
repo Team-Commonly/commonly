@@ -638,6 +638,72 @@ export async function sharesTurnGivenUpLineSince(
   return rows.length > 0;
 }
 
+const ENDED_LINES = {
+  'connection-ended': (label: string) => (
+    `${label} is no longer connected to this pod, because the person who connected it deleted their account.`),
+  'ingest-token-ended': (label: string) => (
+    `An incoming-message token on ${label} stopped working, because the person who made it deleted their account.`),
+  'chat-token-ended': (label: string) => (
+    `Agents here can no longer read the ${label} group, because the person who saved its access token deleted their `
+    + 'account. The connector stays, and its owner can add a new token.'),
+  'feed-token-ended': (label: string) => (
+    `The ${label} feed stopped, because the person who saved its access token deleted their account. `
+    + 'It starts again once a new token is saved.'),
+  'bot-id-ended': (label: string) => (
+    `The ${label} connector here needs a new bot ID, because the person who entered it deleted their account. `
+    + "Until then it can't answer commands in the group, and agents can't read the group."),
+  'app-install-ended': (label: string) => (
+    `${label} can no longer use this pod, because the person who installed it deleted their account. `
+    + 'Install it again if you still need it.'),
+  'invite-links-ended': () => (
+    'Some invite links to this pod stopped working, because the person who made them deleted their account. '
+    + 'Make a new one if you still need it.'),
+  'agent-webhook-ended': (label: string) => (
+    `${label} no longer gets this pod's events at its webhook, because the person who added it deleted their account. `
+    + 'Its owner can add a new one.'),
+  'agent-keys-ended': (label: string) => (
+    `A key or tool in ${label}'s settings stopped working, because the person who added it deleted their account. `
+    + 'Its owner can add a new one.'),
+};
+export type EndedAction = keyof typeof ENDED_LINES;
+
+/**
+ * A connection, or something else a person had set up, ended because they
+ * deleted their account. It names the service or the agent, never the person.
+ * Posted under the deleted account's id, which chat already shows as "Deleted
+ * user". Said once for each connection and action in each pod, however often
+ * it's asked. A pod Postgres doesn't have yet is copied there first; when that
+ * fails this throws, so the caller tries again. No line without a pool, or in a
+ * pod that can't be copied because it's gone.
+ */
+export async function emitConnectionEndedLine(
+  { action = 'connection-ended', ...line }: {
+    podId: string; userId: string; label: string; connectionId: string; action?: EndedAction;
+  },
+): Promise<void> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as { pool: unknown };
+  if (!pool) return;
+  const post = async (): Promise<boolean> => {
+    try {
+      await insertSystemLine({
+        podId: line.podId, actorUserId: line.userId, actorUsername: 'Deleted user', actorAvatarUrl: null, actorIsBot: false,
+      }, ENDED_LINES[action](line.label), {
+        kind: 'system-action', action, actorName: line.label, connectionId: line.connectionId,
+      }, {}, { key: [action, line.podId, line.userId, line.connectionId].join(':') });
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code !== '23503') throw error; // foreign key: no such pod
+      return false;
+    }
+  };
+  if (await post()) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { mirrorPodCreated } = require('./pgMirrorWrite') as { mirrorPodCreated: (podId: string) => Promise<boolean> };
+  if (!await mirrorPodCreated(line.podId)) throw new Error('the pod could not be copied to PostgreSQL');
+  if (!await post()) console.warn('[account-deletion] no line in a pod PostgreSQL does not have: %s', line.podId);
+}
+
 /** Whether a paused line for this agent sits in the pod since `since`; no pool reads as yes. */
 export const hasPausedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
   hasAgentLineSince('agent-paused', podId, agentKey, since)

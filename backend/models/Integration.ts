@@ -92,6 +92,8 @@ export interface IIntegration extends Document {
     signingSecret?: string;
     secretToken?: string;
     botId?: string;
+    /** Who entered `botId`, when that isn't the connector's maker. */
+    botIdSuppliedBy?: string | null;
     groupId?: string;
     groupName?: string;
     groupUrl?: string;
@@ -282,6 +284,7 @@ const IntegrationSchema = new Schema<IIntegration>(
       signingSecret: String,
       secretToken: String,
       botId: String,
+      botIdSuppliedBy: String,
       groupId: String,
       groupName: String,
       groupUrl: String,
@@ -538,6 +541,9 @@ IntegrationSchema.index(
   { unique: true, partialFilterExpression: { type: 'hosted-mcp' } },
 );
 IntegrationSchema.index({ 'ingestTokens.tokenHash': 1 });
+// The account deletion sweep looks up the tokens a person made.
+IntegrationSchema.index({ 'ingestTokens.createdBy': 1 });
+IntegrationSchema.index({ 'config.botIdSuppliedBy': 1 }, { sparse: true });
 // Installable Slack Events API lookup: a global endpoint resolves a bound DM
 // solely by its workspace and channel, then still checks isActive.
 IntegrationSchema.index({ type: 1, 'config.teamId': 1, 'config.chatId': 1, isActive: 1 });

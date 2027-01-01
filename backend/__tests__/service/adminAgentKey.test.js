@@ -490,6 +490,27 @@ describe('when an admin is given an agent\'s key', () => {
         expect([kept.status, String(kept.installedBy)]).toEqual(['active', String(owner._id)]);
       });
 
+      it('records whose tool it is, and the admin list leaves that out', async () => {
+        await bot(NAME, admin._id);
+        const home = await pod([admin]);
+        const key = 'environment.mcp.tool';
+        const stored = async () => (await AgentInstallation.findOne({ podId: home._id }).lean()).config;
+        expect((await install(home)).status).toBe(200);
+        expect((await stored()).suppliedBy).toEqual([{ key, by: String(admin._id) }]);
+        // Installed again with the same tool, it stays with whoever is on record for it.
+        await AgentInstallation.collection.updateOne({ podId: home._id }, {
+          $set: { status: 'paused', 'config.suppliedBy': [{ key, by: String(owner._id) }] },
+        });
+        expect((await install(home)).status).toBe(200);
+        expect((await stored()).suppliedBy).toEqual([{ key, by: String(owner._id) }]);
+
+        const res = await send('get', '/admin/installations');
+        expect(res.status).toBe(200);
+        expect(res.body.installations).toHaveLength(1);
+        expect(res.body.installations[0].config.environment.mcp).toHaveLength(1);
+        expect(res.body.installations[0].config).not.toHaveProperty('suppliedBy');
+      });
+
       it('brings no direct chat back once the agent was removed meanwhile', async () => {
         const agent = await bot(NAME, admin._id);
         const home = await pod([admin]);

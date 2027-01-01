@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import GithubGigBinding from '../models/GithubGigBinding';
-import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
+import { createDualStore, pgTableAdapter, readAllMongo, storeMode, type DualStore } from './dualStore';
 
 const NAME = 'GithubGigBinding';
 
@@ -130,6 +130,29 @@ export async function removeGithubGigBinding(key: GithubGigBindingKey): Promise<
     return;
   }
   await githubGigBindingStore().removeWhere(keyFilter(key));
+}
+
+type FoundBinding = GithubGigBindingKey & { podId?: unknown; createdBy?: unknown };
+
+/**
+ * Every binding on these App installations, and every one this person made. pg
+ * has no column filter for the maker, and refuses the unbind until step 4.
+ */
+export async function findGithubGigBindingsOf(
+  { installationIds, createdBy }: { installationIds: string[]; createdBy?: string },
+): Promise<FoundBinding[]> {
+  const either = [
+    ...(installationIds.length ? [{ installationId: { $in: installationIds } }] : []),
+    ...(createdBy ? [{ createdBy }] : []),
+  ];
+  if (!either.length) return [];
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return GithubGigBinding.find({ $or: either }).lean() as unknown as Promise<FoundBinding[]>;
+  if (mode === 'pg') {
+    return installationIds.length
+      ? githubGigBindingStore().findWhere({ installationId: { $in: installationIds } }) as unknown as Promise<FoundBinding[]> : [];
+  }
+  return readAllMongo(githubGigBindingStore(), { $or: either }) as unknown as Promise<FoundBinding[]>;
 }
 
 /**
