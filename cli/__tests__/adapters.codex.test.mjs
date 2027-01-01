@@ -2582,14 +2582,16 @@ describe('codex adapter — a public seat runs with Commonly\'s tools only', () 
 
   // Codex refuses to start on `--disable` with a name it doesn't know, and from
   // 0.175.0 on `-c` refuses a feature that came later.
+  const gates = 'statsig_gates';
+  const modelList = 'model_catalog_lookup';
   test.each([
-    ['0.159.3', false], ['0.175.0', false], ['0.176.0', true], ['0.180.0', true],
-  ])('Codex %s is asked to turn the model list off: %s', async (version, asked) => {
+    ['0.159.3', []], ['0.174.0', []], ['0.175.0', [gates]], ['0.176.0', [gates, modelList]], ['0.180.0', [gates, modelList]],
+  ])('Codex %s is asked to turn off only the features it has: %j', async (version, has) => {
     for (const sessionId of [null, 'thread-1']) {
       const args = await spawnSeat({ sandbox: { trust: 'public', mode: 'workspace' }, sessionId, version });
       const disabled = args.flatMap((arg, i) => (arg === '--disable' ? [args[i + 1]] : []));
-      expect(disabled).toEqual(asked ? ['model_catalog_lookup'] : []);
-      expect(configFlags(args).some((flag) => flag.includes('model_catalog_lookup'))).toBe(false);
+      expect(disabled).toEqual(has);
+      expect(configFlags(args).some((flag) => flag.includes(modelList) || flag.includes(gates))).toBe(false);
     }
   });
 

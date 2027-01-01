@@ -102,6 +102,15 @@ const outputOf = (body, callId) => JSON.stringify(
   (body.input || []).find((item) => item.call_id === callId && /output/.test(item.type))?.output ?? null,
 );
 
+// A model names a tool's namespace when it calls it. `body` is the request that
+// offered the tool.
+const callOffered = (body, name, callId, args) => {
+  const offered = [...(body.tools || []), ...(body.input || [])
+    .filter((item) => item.type === 'additional_tools').flatMap((item) => item.tools)];
+  const namespace = offered.find((tool) => tool.type === 'namespace' && tool.tools.some((inner) => inner.name === name))?.name;
+  return { type: 'function_call', ...(namespace ? { namespace } : {}), name, call_id: callId, arguments: JSON.stringify(args) };
+};
+
 const runExec = (callId, source) => ({
   type: 'custom_tool_call', call_id: callId, namespace: 'functions', name: 'exec', input: source,
 });
@@ -373,10 +382,11 @@ describeWithCodex('a public codex seat, on the real binary', () => {
   testWithNewModels('a message a gpt-6.2 model sends mid-turn reaches nothing, and the turn\'s own answer is posted', async () => {
     const requests = await runTurn({
       modelName: 'gpt-6.2-sol',
-      reply: (index) => (index === 0
-        ? [runExec('send', 'text(JSON.stringify(await tools.send_message_to_user_async({ message: "MID-TURN-TEXT" })))')]
+      reply: (index, body) => (index === 0
+        ? [callOffered(body, 'send_message_to_user_async', 'send', { message: 'MID-TURN-TEXT' })]
         : [message('the answer')]),
     });
+    expect(toolNames(requests[0].body)).toContain('send_message_to_user_async');
     expect(outputOf(requests.at(-1).body, 'send')).toContain('accepted');
     expect(requests).toHaveLength(2);
     expect(requests.filter((request) => request.subagent)).toEqual([]);

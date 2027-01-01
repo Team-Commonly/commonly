@@ -901,7 +901,13 @@ const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
 // older Codex refuses to start on a name it doesn't know.
 // - `model_catalog_lookup` removes `list_agent_models`, which lists models for
 //   the agents a public seat can't start.
-const PUBLIC_BUILTIN_TOOL_FEATURES = Object.freeze([['model_catalog_lookup', '0.176.0']]);
+// - `statsig_gates` fetches feature decisions from OpenAI at start, whatever
+//   `analytics.enabled` says. Off, a public seat runs as the Codex that was
+//   measured, and an API-key turn talks only to its model route.
+const PUBLIC_BUILTIN_TOOL_FEATURES = Object.freeze([
+  ['statsig_gates', '0.175.0'],
+  ['model_catalog_lookup', '0.176.0'],
+]);
 const publicBuiltinToolFlags = (codexVersion) => [
   ...PUBLIC_BUILTIN_TOOL_FLAGS,
   ...PUBLIC_BUILTIN_TOOL_FEATURES
