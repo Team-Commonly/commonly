@@ -94,6 +94,11 @@ the Codex installed:
   name the newest version in it, which is known to work. They also say that
   updating the Commonly CLI may not help: in the first days after a Codex
   release, the newest CLI may not have been checked with it either.
+  The log also names the `codex` the seat starts, which is the first on its PATH,
+  and how to replace that copy: with npm, or on a Mac with OpenAI's installer if
+  the copy came from it. Any other copy, such as Homebrew's, is removed first and
+  npm's installed. A copy installed another way can land behind it and change
+  nothing.
 - **A version that is in it.** The tool comes with the model, so another Codex
   wouldn't help: give the seat another model, or update the Commonly CLI.
 - **A microVM seat.** Its Codex changes only with the Commonly CLI, and the log

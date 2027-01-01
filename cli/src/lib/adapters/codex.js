@@ -878,8 +878,10 @@ const writePublicCodexInstructions = async (publicHome, ctx, ops = hostHomeFileO
 // - `features.plugins`, `features.apps` and `analytics.enabled` turn off plugins,
 //   account apps and usage analytics, which a public seat has no use for.
 // - `tools.experimental_request_user_input` removes `request_user_input`, which
-//   waits for the person at the computer: nobody is there to answer. On 0.159.3
-//   and 0.162.1 a gpt-6 model keeps `request_user_input_async`, which doesn't wait.
+//   asks the person at the computer: nobody is there. On 0.159.3 and 0.162.1 a
+//   gpt-6 model keeps `request_user_input_async`. Neither holds a turn up: a
+//   call to the first is refused at once, the second is accepted and the turn
+//   goes on (measured with a stub model, private seats included).
 //
 // Measured against the tool list sent to the model, on codex-cli 0.159.3,
 // 0.162.1 and 0.180.0, on macOS and Linux (adapters.codex.public-tools.test.mjs).
