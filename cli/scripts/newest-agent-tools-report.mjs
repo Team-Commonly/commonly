@@ -48,7 +48,8 @@ export const nextStep = (issue, reads, runUrl) => {
   if (rows.length === 0) return issue ? { action: 'close', comment: `Nothing new left: ${runUrl}` } : { action: 'none' };
   const table = ['| Newest version | Tools not checked yet |', '|---|---|', ...rows, ''].join('\n');
   // The blank line ends the table, so a shorter one isn't found in a longer one.
-  if (issue?.body.includes(`${table}\n`)) return { action: 'none' };
+  // A browser may save an edit with Windows line ends.
+  if (issue?.body.replace(/\r/g, '').includes(`${table}\n`)) return { action: 'none' };
   const text = [
     table,
     ...(rows.some((row) => row.startsWith('| Codex'))

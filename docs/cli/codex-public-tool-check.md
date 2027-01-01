@@ -178,7 +178,8 @@ only `Glob`, `Grep` and `Read`.
   that list is in its job's log.
 - **A late or missing run** is normal for a GitHub schedule
   ([why](../runbooks/github-actions-schedule-is-best-effort.md)), so an old last
-  run doesn't mean there is nothing new.
+  run doesn't mean there is nothing new. To catch up, start a new run. Repeating
+  an old one can set the issue back to that day's version until the next run.
 
 Not read: the model list a ChatGPT sign-in fetches, the models Codex hides, and
 Claude Code on any other model.

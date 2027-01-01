@@ -50,6 +50,11 @@ describe('the issue about tools nobody has checked', () => {
     expect(nextStep(issueAfter(NEW_TOOL), NEW_TOOL, 'https://example.invalid/runs/2')).toEqual({ action: 'none' });
   });
 
+  test('nor does it after an edit that saved Windows line ends', () => {
+    const { number, body } = issueAfter(NEW_TOOL);
+    expect(nextStep({ number, body: body.replace(/\n/g, '\r\n') }, NEW_TOOL, RUN)).toEqual({ action: 'none' });
+  });
+
   test.each([
     ['another version', bothSystems('Codex', ['new_tool'], '9.2.0'), '| Codex 9.2.0 | `new_tool` |'],
     ['another tool', bothSystems('Codex', ['new_tool', 'second_tool']), '| Codex 9.1.0 | `new_tool`, `second_tool` |'],
@@ -88,23 +93,35 @@ describe('the calls to GitHub', () => {
       calls.push(args);
       return args[1] === 'list' ? JSON.stringify(open) : '';
     });
-    return { action, calls: calls.map((args) => args.slice(0, 3).join(' ')) };
+    return {
+      action,
+      calls: calls.map((args) => args.slice(0, 3).join(' ')),
+      // What people read: the text that follows --body or --comment.
+      texts: calls.flatMap((args) => args.filter((_, at) => ['--body', '--comment'].includes(args[at - 1]))),
+    };
   };
 
   test('makes the label, then the issue', () => {
-    expect(run([], NEW_TOOL)).toEqual({ action: 'open', calls: ['issue list --label', `label create ${LABEL}`, 'issue create --label'] });
+    expect(run([], NEW_TOOL)).toEqual({
+      action: 'open',
+      calls: ['issue list --label', `label create ${LABEL}`, 'issue create --label'],
+      texts: [nextStep(null, NEW_TOOL, RUN).body],
+    });
   });
 
   test('comments before it renews the text, so a failed comment is tried again', () => {
-    expect(run([issueAfter(NEW_TOOL)], [...bothSystems('Codex', ['other']), ...REST]))
-      .toEqual({ action: 'update', calls: ['issue list --label', 'issue comment 7', 'issue edit 7'] });
+    const other = [...bothSystems('Codex', ['other']), ...REST];
+    const { body, comment } = nextStep(issueAfter(NEW_TOOL), other, RUN);
+    expect(run([issueAfter(NEW_TOOL)], other))
+      .toEqual({ action: 'update', calls: ['issue list --label', 'issue comment 7', 'issue edit 7'], texts: [comment, body] });
   });
 
   test('closes the open one', () => {
-    expect(run([issueAfter(NEW_TOOL)], CLEAN)).toEqual({ action: 'close', calls: ['issue list --label', 'issue close 7'] });
+    expect(run([issueAfter(NEW_TOOL)], CLEAN))
+      .toEqual({ action: 'close', calls: ['issue list --label', 'issue close 7'], texts: [`Nothing new left: ${RUN}`] });
   });
 
   test('only looks when there is nothing to say', () => {
-    expect(run([], CLEAN)).toEqual({ action: 'none', calls: ['issue list --label'] });
+    expect(run([], CLEAN)).toEqual({ action: 'none', calls: ['issue list --label'], texts: [] });
   });
 });
