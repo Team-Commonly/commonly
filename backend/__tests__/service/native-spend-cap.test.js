@@ -591,6 +591,27 @@ describe('during a run', () => {
     expect(saved.totalTokens).toBe(saved.turns[0].totalTokens + saved.turns[1].totalTokens);
   });
 
+  test('a last save that fails still leaves a hosted run that posted nothing out of the hosted cap', async () => {
+    await spent(0.01);
+    const realSave = AgentRun.prototype.save;
+    jest.spyOn(AgentRun.prototype, 'save').mockImplementation(function save(...args) {
+      if (this.completedAt) return Promise.reject(new Error('validation failed'));
+      return realSave.apply(this, args);
+    });
+    // Stopped by the spend cap before it answered: the run costs no turn.
+    script = [
+      toolRound([call('c1', 'commonly_read_context')], promptFor(0.03)),
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
+    AgentRun.prototype.save.mockRestore();
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    expect(await agentPosts()).toEqual([SPEND_CAP_LINE]);
+    const saved = await AgentRun.findById(result.runId).lean();
+    expect(saved.completedAt).toBeInstanceOf(Date);
+    expect(saved.metered).toBe(false);
+  });
+
   test('a last save that fails still records the run\'s searches for later counts', async () => {
     mockSearch.on = true;
     const realSave = AgentRun.prototype.save;
